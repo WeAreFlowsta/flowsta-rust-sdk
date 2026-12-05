@@ -15,6 +15,8 @@ path = "src/main.rs"
 [dependencies]
 flowsta-vault-client = { path = "../flowsta-vault-client", version = "0.2.2" }
 flowsta-manifest = { path = "../flowsta-manifest", version = "0.1.0" }
+flowsta-agreements = { path = "../flowsta-agreements", version = "0.1.0" }
+flowsta-certificates = { path = "../flowsta-certificates", version = "0.1.0" }
 serde_json = "1.0"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

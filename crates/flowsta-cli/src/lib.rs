@@ -47,6 +47,8 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
   flowsta manifest verify <file> [--signer DID]... [--needed N]
                                       Check a manifest's signatures against the identities you trust
   flowsta manifest statement <file>   Print the statement a manifest's signatures cover
+  flowsta agreement check <file>      Is this a valid agreement (or the proof of one), and what does it say.
+                                      Nothing leaves this computer and the Vault is not needed
 
 Options for every command:
   --json            Print the answer as JSON
@@ -67,6 +69,7 @@ pub enum Command {
     ManifestSign { file: PathBuf, out: Option<PathBuf> },
     ManifestVerify { file: PathBuf, signers: Vec<String>, needed: usize },
     ManifestStatement { file: PathBuf },
+    AgreementCheck { file: PathBuf },
 }
 
 /// The options every command takes.
@@ -196,6 +199,11 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
             Command::ManifestStatement { file: file_of(rest)? }
         }
         ["manifest", ..] => return Err("manifest sign, manifest verify or manifest statement?".into()),
+        ["agreement", "check", rest @ ..] => {
+            allow(&[])?;
+            Command::AgreementCheck { file: file_of(rest)? }
+        }
+        ["agreement", ..] => return Err("agreement check <file>?".into()),
         [other, ..] => return Err(format!("unknown command {other}")),
     };
     Ok((command, options))
@@ -456,5 +464,6 @@ pub fn when(value: &Value) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60))
 }
 
+pub mod agreement;
 #[cfg(test)]
 mod tests;
