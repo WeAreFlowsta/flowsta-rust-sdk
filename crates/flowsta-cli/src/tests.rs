@@ -32,6 +32,11 @@ fn the_commands_read_as_written() {
     assert_eq!(command("manifest verify m.json"), Command::ManifestVerify { file: PathBuf::from("m.json"), signers: vec![], needed: 1 });
     assert_eq!(command("manifest statement m.json"), Command::ManifestStatement { file: PathBuf::from("m.json") });
     assert_eq!(command("agreement check a.flowsta-agreement"), Command::AgreementCheck { file: PathBuf::from("a.flowsta-agreement") });
+    assert_eq!(command("agreement propose a.json"), Command::AgreementPropose { file: PathBuf::from("a.json") });
+    assert_eq!(command("agreement status 0a1b"), Command::AgreementStatus { proposal: "0a1b".into() });
+    assert_eq!(command("agreement export 0a1b --out x.flowsta-agreement"), Command::AgreementExport { proposal: "0a1b".into(), out: Some(PathBuf::from("x.flowsta-agreement")) });
+    assert!(parse(&args("agreement status ../etc")).is_err());
+    assert!(parse(&args("agreement export")).is_err());
 }
 
 #[test]
@@ -300,6 +305,27 @@ mod agreements {
     }
 
     #[test]
+    fn only_an_unsigned_valid_agreement_is_proposed() {
+        use crate::agreement::{status_text, to_propose};
+        let document = design();
+        assert_eq!(to_propose(&document.to_string()).unwrap(), document);
+        let mut wrong = design();
+        wrong["blocks"][1]["who"] = json!(["nobody"]);
+        assert!(to_propose(&wrong.to_string()).unwrap_err().starts_with("Not a valid agreement"));
+        let agreement = format::check(&document).unwrap();
+        let signed = format::write_file(&document, &[record(&agreement, format::Act::Sign, &ACME, 1_799_200_000_000)]);
+        assert!(to_propose(&signed).unwrap_err().contains("already signed"));
+        let said = status_text(&json!({
+            "state": "partly_signed", "title": "Freelance web design", "hash": "ab",
+            "parties": [{ "role": "client", "kind": "person", "who": did(&ACME), "state": "signed" }, { "role": "contractor", "kind": "open", "who": "The designer", "state": "held_open" }],
+            "before_sending": []
+        }));
+        assert!(said.starts_with("Freelance web design: partly signed"), "{said}");
+        assert!(said.contains("contractor (The designer): held open"), "{said}");
+        assert!(status_text(&json!({ "state": "draft", "title": "T", "parties": [], "before_sending": [{ "at": "made_by", "says": "is missing." }] })).contains("Before it can be sent:\n  made_by is missing."));
+    }
+
+    #[test]
     fn a_proof_is_read_as_a_proof() {
         let document = design();
         let agreement = format::check(&document).unwrap();
@@ -311,5 +337,57 @@ mod agreements {
         assert_eq!(found.json["records"], 2);
         let empty = check_text(&format::write_proof(&document, &[], &[]), NOW);
         assert!(!empty.ok, "a proof with no signature proves nothing");
+    }
+}
+
+mod mcp {
+    use crate::mcp::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_handshake_and_the_list() {
+        let Step::Reply(hello) = step(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } })) else { panic!("no reply") };
+        assert_eq!(hello["result"]["protocolVersion"], "2025-03-26");
+        assert!(hello["result"]["capabilities"]["tools"].is_object());
+        let Step::Reply(newer) = step(&json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "2099-01-01" } })) else { panic!("no reply") };
+        assert_eq!(newer["result"]["protocolVersion"], VERSIONS[0]);
+        assert_eq!(step(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })), Step::Nothing);
+        let Step::Reply(list) = step(&json!({ "jsonrpc": "2.0", "id": "a", "method": "tools/list" })) else { panic!("no reply") };
+        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, [FORMAT_TOOL, CHECK_TOOL, PROPOSE_TOOL, STATUS_TOOL, EXPORT_TOOL]);
+        assert!(list["result"]["tools"].as_array().unwrap().iter().all(|t| t["inputSchema"]["type"] == "object"));
+        // No tool signs or sends.
+        assert!(names.iter().all(|n| !n.contains("sign") && !n.contains("send")));
+    }
+
+    #[test]
+    fn a_call_is_passed_on_and_a_wrong_one_is_refused() {
+        let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": CHECK_TOOL, "arguments": { "agreement": { "format": "x" } } } });
+        assert_eq!(step(&call), Step::Call { id: json!(7), name: CHECK_TOOL.into(), arguments: json!({ "agreement": { "format": "x" } }) });
+        let Step::Reply(unknown) = step(&json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "sign_everything" } })) else { panic!("no reply") };
+        assert_eq!(unknown["error"]["code"], -32602);
+        let Step::Reply(none) = step(&json!({ "jsonrpc": "2.0", "id": 9, "method": "resources/list" })) else { panic!("no reply") };
+        assert_eq!(none["error"]["code"], -32601);
+        assert_eq!(tool_result(&json!(7), false, "no")["result"]["isError"], true);
+        assert_eq!(tool_result(&json!(7), true, "yes")["result"]["content"][0]["text"], "yes");
+    }
+
+    #[test]
+    fn what_a_call_carries() {
+        assert_eq!(agreement_argument(&json!({ "agreement": { "a": 1 } })).unwrap(), "{\"a\":1}");
+        assert_eq!(agreement_argument(&json!({ "agreement": "{}" })).unwrap(), "{}");
+        assert!(agreement_argument(&json!({})).is_err());
+        assert_eq!(proposal_argument(&json!({ "proposal": "0a1b" })).unwrap(), "0a1b");
+        assert!(proposal_argument(&json!({ "proposal": "0a&x=1" })).is_err());
+        assert!(format_text().contains("flowsta.agreement.v1"));
+    }
+
+    #[test]
+    fn the_example_an_ai_is_shown_passes_the_check() {
+        let text = format_text();
+        let start = text.find("An example:\n").unwrap() + "An example:\n".len();
+        let end = text.find("\n\nThe JSON Schema:").unwrap();
+        let found = crate::agreement::check_text(&text[start..end], 0);
+        assert!(found.ok, "{}", found.text);
     }
 }

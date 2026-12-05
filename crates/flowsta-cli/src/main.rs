@@ -40,6 +40,10 @@ fn main() {
         }
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    if command == Command::Mcp {
+        runtime.block_on(mcp(&options));
+        return;
+    }
     match runtime.block_on(run(command, &options)) {
         Ok(answer) => {
             if options.json {
@@ -87,6 +91,30 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
             let checked = flowsta_cli::agreement::check_text(&text, now);
             Ok(Answer { ok: checked.ok, text: checked.text, json: checked.json })
+        }
+        Command::Mcp => Err("mcp runs by itself".into()),
+        Command::AgreementPropose { file } => agreement_propose(options, &file).await,
+        Command::AgreementStatus { proposal } => {
+            let s = open(options, None).await?;
+            s.ready_to_sign()?;
+            let status = s.read(&format!("/agreements/status?proposal={proposal}")).await?;
+            Ok(Answer { ok: true, text: flowsta_cli::agreement::status_text(&status), json: status })
+        }
+        Command::AgreementExport { proposal, out } => {
+            let s = open(options, None).await?;
+            s.ready_to_sign()?;
+            let answer = s.read(&format!("/agreements/export?proposal={proposal}")).await?;
+            let text = answer["file"].as_str().ok_or("The Vault's answer carried no file.")?;
+            // The name is the Vault's suggestion: only its last part is used.
+            let name = answer["name"].as_str().and_then(|n| Path::new(n).file_name()).map(std::path::PathBuf::from).unwrap_or_else(|| "Agreement.flowsta-agreement".into());
+            let path = out.unwrap_or(name);
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let draft = answer["draft"].as_bool().unwrap_or(false);
+            Ok(Answer {
+                ok: true,
+                text: format!("Written: {}{}", path.display(), if draft { " (a draft: nobody has signed it yet)" } else { "" }),
+                json: json!({ "ok": true, "written": path.display().to_string(), "draft": draft }),
+            })
         }
         Command::ManifestStatement { file } => {
             let manifest = read_manifest(&file)?;
@@ -200,6 +228,17 @@ impl Session {
         Err(Failed(refusal(code.as_u16(), &answer)))
     }
 
+    /// GET from the Vault, as this tool.
+    async fn read(&self, path: &str) -> Result<Value, Failed> {
+        let response = self.vault.get(&format!("{}{path}", self.url)).timeout(Duration::from_secs(15)).send().await.map_err(|e| Failed(format!("Flowsta Vault stopped answering: {e}")))?;
+        let code = response.status();
+        let answer: Value = response.json().await.unwrap_or(Value::Null);
+        if code.is_success() {
+            return Ok(answer);
+        }
+        Err(Failed(refusal(code.as_u16(), &answer)))
+    }
+
     /// POST to the Vault and wait as long as its dialog does.
     async fn ask(&self, path: &str, body: Value) -> Result<Value, Failed> {
         let response = self.vault.post(&format!("{}{path}", self.url), body).timeout(APPROVAL_WAIT).send().await.map_err(|e| {
@@ -218,6 +257,88 @@ impl Session {
     }
 }
 
+/// Serves the agreement tools to an AI program until its input closes.
+/// Standard output carries the protocol and nothing else.
+async fn mcp(options: &Options) {
+    use flowsta_cli::mcp::*;
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Err(_) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })),
+            Ok(message) => match step(&message) {
+                Step::Nothing => None,
+                Step::Reply(reply) => Some(reply),
+                Step::Call { id, name, arguments } => {
+                    let (ok, text) = match mcp_call(options, &name, &arguments).await {
+                        Ok(answer) => (answer.ok, answer.text),
+                        Err(Failed(why)) => (false, why),
+                    };
+                    Some(tool_result(&id, ok, &text))
+                }
+            },
+        };
+        if let Some(reply) = reply {
+            if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+async fn mcp_call(options: &Options, name: &str, arguments: &Value) -> Result<Answer, Failed> {
+    use flowsta_cli::mcp::*;
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    match name {
+        FORMAT_TOOL => Ok(Answer { ok: true, text: format_text(), json: Value::Null }),
+        CHECK_TOOL => {
+            let checked = flowsta_cli::agreement::check_text(&agreement_argument(arguments)?, now());
+            Ok(Answer { ok: checked.ok, text: checked.text, json: checked.json })
+        }
+        PROPOSE_TOOL => propose_text(options, &agreement_argument(arguments)?).await,
+        STATUS_TOOL => {
+            let s = open(options, None).await?;
+            s.ready_to_sign()?;
+            let status = s.read(&format!("/agreements/status?proposal={}", proposal_argument(arguments)?)).await?;
+            Ok(Answer { ok: true, text: flowsta_cli::agreement::status_text(&status), json: status })
+        }
+        EXPORT_TOOL => {
+            let s = open(options, None).await?;
+            s.ready_to_sign()?;
+            let answer = s.read(&format!("/agreements/export?proposal={}", proposal_argument(arguments)?)).await?;
+            let text = answer["file"].as_str().ok_or("The Vault's answer carried no file.")?.to_string();
+            Ok(Answer { ok: true, text, json: Value::Null })
+        }
+        _ => Err("Unknown tool.".into()),
+    }
+}
+
+async fn agreement_propose(options: &Options, file: &Path) -> Result<Answer, Failed> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    propose_text(options, &text).await
+}
+
+async fn propose_text(options: &Options, text: &str) -> Result<Answer, Failed> {
+    let document = flowsta_cli::agreement::to_propose(text)?;
+    let s = open(options, None).await?;
+    s.ready_to_sign()?;
+    let answer = s.ask("/agreements/propose", json!({ "document": document })).await?;
+    let proposal = answer["proposal"].as_str().ok_or("The Vault did not give the proposal an id.")?.to_string();
+    let title = answer["title"].as_str().unwrap_or("Untitled").to_string();
+    let mut lines = vec![format!("Proposed: {title}"), "It waits in your Vault's drafts. Nothing is signed or sent until you read it there and send it.".to_string(), format!("Proposal: {proposal}")];
+    let before: Vec<String> = answer["before_sending"].as_array().into_iter().flatten().map(|p| format!("  {} {}", p["at"].as_str().unwrap_or(""), p["says"].as_str().unwrap_or("")).trim_end().to_string()).collect();
+    if !before.is_empty() {
+        lines.push("Before it can be sent:".into());
+        lines.extend(before);
+    }
+    Ok(Answer { ok: true, text: lines.join("\n"), json: json!({ "ok": true, "proposal": proposal, "title": title, "before_sending": answer["before_sending"] }) })
+}
+
 /// What the Vault's refusal means for the person at the command line.
 fn refusal(code: u16, answer: &Value) -> String {
     let error = answer["error"].as_str().unwrap_or("");
@@ -230,6 +351,8 @@ fn refusal(code: u16, answer: &Value) -> String {
         "link_unknown" | "not_linked" | "app_not_linked" | "link_required" => NOT_CONNECTED.to_string(),
         "origin_not_registered" => format!("This tool's registration does not list the address it calls from ({ORIGIN}). Add it to the app at dev.flowsta.com."),
         "app_not_found" | "missing_client_id" => "That client id is not a registered app. Check it at dev.flowsta.com.".to_string(),
+        // A Vault from before agreements has no such address, and says so with no body.
+        "" if code == 404 => "This needs Flowsta Vault 2.0 or later.".to_string(),
         _ if !said.is_empty() => said.to_string(),
         _ if !error.is_empty() => format!("Flowsta Vault refused: {error}"),
         _ => format!("Flowsta Vault refused (HTTP {code})"),
