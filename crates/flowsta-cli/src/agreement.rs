@@ -95,6 +95,43 @@ pub fn check_text(text: &str, now: u64) -> Checked {
     Checked { ok: true, text: lines.join("\n"), json: out }
 }
 
+/// What `propose` sends: the document of a file that carries no signatures
+/// yet. What is wrong is said here, before the Vault is asked.
+pub fn to_propose(text: &str) -> Result<Value, String> {
+    let file = format::read_file(text).map_err(|problems| {
+        let mut lines = vec!["Not a valid agreement, so nothing was proposed:".to_string()];
+        lines.extend(problem_lines(&problems).into_iter().map(|line| format!("  {line}")));
+        lines.join("\n")
+    })?;
+    if !file.signed.is_empty() {
+        return Err("This agreement is already signed. Open the file in Flowsta Vault instead: a proposal is a draft nobody has signed.".into());
+    }
+    Ok(file.document)
+}
+
+/// The Vault's answer about a proposal, in words.
+pub fn status_text(status: &Value) -> String {
+    let word = |state: &str| match state {
+        "draft" => "a draft in your Vault, not sent yet".to_string(),
+        other => other.replace('_', " "),
+    };
+    let mut lines = vec![format!("{}: {}", status["title"].as_str().unwrap_or("Untitled"), word(status["state"].as_str().unwrap_or("")))];
+    if let Some(hash) = status["hash"].as_str() {
+        lines.push(format!("  hash {hash}"));
+    }
+    for party in status["parties"].as_array().into_iter().flatten() {
+        let who = party["who"].as_str().unwrap_or("");
+        let who = if party["kind"] == "open" { format!("({who})") } else { format::short(who) };
+        lines.push(format!("  {} {}: {}", party["role"].as_str().unwrap_or(""), who, party["state"].as_str().unwrap_or("").replace('_', " ")));
+    }
+    let before: Vec<&Value> = status["before_sending"].as_array().into_iter().flatten().collect();
+    if !before.is_empty() {
+        lines.push("Before it can be sent:".into());
+        lines.extend(before.iter().map(|p| format!("  {} {}", p["at"].as_str().unwrap_or(""), p["says"].as_str().unwrap_or("")).trim_end().to_string()).map(|line| format!("  {}", line.trim_start())));
+    }
+    lines.join("\n")
+}
+
 fn plural(n: usize, what: &str) -> String {
     if n == 1 {
         format!("1 {what}")

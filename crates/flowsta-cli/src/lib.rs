@@ -49,6 +49,12 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
   flowsta manifest statement <file>   Print the statement a manifest's signatures cover
   flowsta agreement check <file>      Is this a valid agreement (or the proof of one), and what does it say.
                                       Nothing leaves this computer and the Vault is not needed
+  flowsta agreement propose <file>    Hand an agreement to your Vault as a draft. Nothing is signed or sent:
+                                      you read it in the Vault and send it from there. Prints a proposal id
+  flowsta agreement status <id>       Where the agreement behind a proposal id stands
+  flowsta agreement export <id>       Write that agreement, with its signatures, as a file (--out <file>)
+  flowsta mcp                         The agreement commands as tools an AI program can call (the Model
+                                      Context Protocol, on standard input and output). No tool signs or sends
 
 Options for every command:
   --json            Print the answer as JSON
@@ -70,6 +76,10 @@ pub enum Command {
     ManifestVerify { file: PathBuf, signers: Vec<String>, needed: usize },
     ManifestStatement { file: PathBuf },
     AgreementCheck { file: PathBuf },
+    Mcp,
+    AgreementPropose { file: PathBuf },
+    AgreementStatus { proposal: String },
+    AgreementExport { proposal: String, out: Option<PathBuf> },
 }
 
 /// The options every command takes.
@@ -203,7 +213,24 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
             allow(&[])?;
             Command::AgreementCheck { file: file_of(rest)? }
         }
-        ["agreement", ..] => return Err("agreement check <file>?".into()),
+        ["mcp"] => {
+            allow(&[])?;
+            Command::Mcp
+        }
+        ["mcp", ..] => return Err("mcp takes nothing after it".into()),
+        ["agreement", "propose", rest @ ..] => {
+            allow(&[])?;
+            Command::AgreementPropose { file: file_of(rest)? }
+        }
+        ["agreement", "status", rest @ ..] => {
+            allow(&[])?;
+            Command::AgreementStatus { proposal: proposal_of(rest)? }
+        }
+        ["agreement", "export", rest @ ..] => {
+            allow(&["--out"])?;
+            Command::AgreementExport { proposal: proposal_of(rest)?, out: one(&named, "--out")?.map(PathBuf::from) }
+        }
+        ["agreement", ..] => return Err("agreement check, propose, status or export?".into()),
         [other, ..] => return Err(format!("unknown command {other}")),
     };
     Ok((command, options))
@@ -464,6 +491,17 @@ pub fn when(value: &Value) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60))
 }
 
+/// A proposal id as `flowsta agreement propose` printed it.
+fn proposal_of(rest: &[&str]) -> Result<String, String> {
+    match rest {
+        [id] if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(id.to_string()),
+        [_] => Err("that is not a proposal id".into()),
+        [] => Err("which proposal? Give the id flowsta agreement propose printed".into()),
+        _ => Err("one proposal at a time".into()),
+    }
+}
+
 pub mod agreement;
+pub mod mcp;
 #[cfg(test)]
 mod tests;

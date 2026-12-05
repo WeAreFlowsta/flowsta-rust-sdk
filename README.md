@@ -256,6 +256,10 @@ cargo install --git https://github.com/WeAreFlowsta/flowsta-rust-sdk flowsta-cli
 | `flowsta manifest sign <file>` | Signs a release or node manifest. A manifest that is already signed gains this signature beside the others. |
 | `flowsta manifest verify <file>` | Checks a manifest against the identities named with `--signer`, `--needed` of them. Needs no Vault. |
 | `flowsta agreement check <file>` | Says whether a file is a valid agreement (a bare document, an agreement file with its signatures, or the proof of one), what Flowsta Vault would enforce in it, what is missing before it can be sent, and where it stands from the signatures it carries. Needs no Vault; nothing leaves the computer. |
+| `flowsta agreement propose <file>` | Hands an agreement to your Vault as a draft, marked as written by a program. Nothing is signed or sent: you read it in the Vault and send it from there. Prints a proposal id. Needs Flowsta Vault 2.0. |
+| `flowsta agreement status <id>` | Where the agreement behind a proposal id stands: still a draft, or sent, and who has signed. The tool is told only about agreements it proposed. |
+| `flowsta agreement export <id>` | Writes that agreement as an agreement file, with the signatures on it (`--out <file>`). |
+| `flowsta mcp` | The agreement commands as tools an AI program can call (the Model Context Protocol, over standard input and output): the format, check, propose, status, export. No tool signs or sends. |
 | `flowsta manifest statement <file>` | Prints the statement a manifest's signatures cover. |
 
 Every command takes `--json`, and exits 0 only when the answer is the good
