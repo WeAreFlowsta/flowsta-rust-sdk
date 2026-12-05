@@ -126,6 +126,55 @@ preference, so the network seed never changes under a person's data.
 `app_secret::derived` is the plain call for any other label, for example a
 data key.
 
+### `flowsta-certificates`
+
+Checks that a signature was made by a device of a Flowsta identity, from
+the certificate the device shows. Each device of an identity has its own
+key; a certificate is the identity's signed statement that the key is one
+of its devices and what that device may do (sign in, sign, approve another
+device, read, or only pass copies on as a server).
+
+```toml
+[dependencies]
+flowsta-certificates = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
+```
+
+```rust
+use flowsta_certificates::{verify, Capability, Claim, NoRecords};
+
+let verified = verify(
+    &Claim {
+        identity: &identity_key,
+        signer: &device_key,
+        payload: &signed_bytes,
+        signature: &signature,
+        certificate: Some(&certificate),
+        needs: Capability::Sign,
+        at_ms: signed_at,
+    },
+    &NoRecords,
+)?;
+if !verified.fully_checked() {
+    // The signatures hold. Whether the device was removed since could not
+    // be looked up: decide what that is good enough for.
+}
+```
+
+Signatures alone show that the identity issued the certificate. Whether the
+device has been removed, and whether the identity had an enrollment key in
+force at the time of issue, are public records of the identity. The crate
+asks for them through the `Records` trait, so it has no network code and
+runs anywhere: pass `NoRecords` when there is nothing to ask, and the
+answer says which parts were not checked. "Could not look" is never
+treated as "not removed".
+
+It has four small dependencies (`ed25519-dalek`, `sha2`, `base64`, `serde`)
+and no Holochain crates. The tests hold a fixed certificate, so an
+implementation in another language can be checked against this one.
+
+Flowsta Vault does not hand apps a certificate yet. This crate is the
+checker, published first so it can be read and tested.
+
 ### Not here yet
 
 - The record the sign-in writes on the app's Holochain network, and reading
@@ -136,7 +185,7 @@ data key.
 
 ## Status
 
-Version 0.2.2. The API can still change before 1.0; pin a commit.
+`flowsta-vault-client` 0.2.2, `flowsta-certificates` 0.1.0. The API can still change before 1.0; pin a commit.
 
 Since 0.1: `VaultConfig` has a new field, `client_id` (add
 `client_id: None` to keep an app as it was); `VaultClient` carries a link
