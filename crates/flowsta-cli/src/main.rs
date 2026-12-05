@@ -313,9 +313,10 @@ async fn verify(options: &Options, file: &Path) -> Result<Answer, Failed> {
     let mut standing = 0;
     for sig in &all {
         let revoked = sig["revoked"].as_bool().unwrap_or(false);
-        let who = text_of(sig, &["username"]).map(|u| format!("@{u}")).or_else(|| text_of(sig, &["display_name"]));
+        let who = text_of(sig, &["signer_username", "username"]).map(|u| format!("@{u}")).or_else(|| text_of(sig, &["signer_display_name", "display_name"]));
+        let note = text_of(sig, &["comment"]);
         let did = text_of(sig, &["signer_did", "did"]).or_else(|| text_of(sig, &["signer"]).map(|k| format!("did:flowsta:{k}")));
-        let when = text_of(sig, &["signed_at", "timestamp", "created_at"]);
+        let when = when(&sig["signed_at"]);
         if !revoked {
             standing += 1;
         }
@@ -332,7 +333,10 @@ async fn verify(options: &Options, file: &Path) -> Result<Answer, Failed> {
             line.push_str("  WITHDRAWN");
         }
         lines.push(line);
-        rows.push(json!({ "name": who, "did": did, "signed_at": when, "withdrawn": revoked }));
+        if let Some(note) = &note {
+            lines.push(format!("    \"{note}\""));
+        }
+        rows.push(json!({ "name": who, "did": did, "signed_at": when, "note": note, "withdrawn": revoked }));
     }
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let head = match (all.len(), standing) {

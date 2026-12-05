@@ -23,10 +23,11 @@ pub const ORIGIN: &str = "flowsta-cli://tool";
 /// The name the Vault shows when the app's registration cannot be read.
 pub const APP_NAME: &str = "Flowsta command line";
 
-/// The client id the tool is registered under at dev.flowsta.com, once
-/// there is one. Until then `flowsta connect --client-id <id>` (or
-/// `FLOWSTA_CLI_CLIENT_ID`) names it, and the tool remembers it.
-pub const DEFAULT_CLIENT_ID: Option<&str> = None;
+/// The client id the tool is registered under at dev.flowsta.com. A build
+/// of the tool under another name connects as its own app with
+/// `flowsta connect --client-id <id>` (or `FLOWSTA_CLI_CLIENT_ID`), which
+/// the tool then remembers.
+pub const DEFAULT_CLIENT_ID: Option<&str> = Some("flowsta_app_97287abdc6fd7cf38c034ddc31dc43988bf6f730afa70c28633043ad39947b20");
 
 /// Where signatures are looked up.
 pub const DEFAULT_API: &str = "https://auth-api.flowsta.com";
@@ -368,6 +369,33 @@ pub fn signature_base64(answer: &str) -> Option<String> {
         base64::engine::general_purpose::STANDARD.decode(answer).ok()?
     };
     (bytes.len() == 64).then(|| base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// A moment as the lookup gives it (milliseconds since 1970, as a number
+/// or as digits), written `2026-12-05 14:32 UTC`. Text that is not all
+/// digits is passed through as it is.
+pub fn when(value: &Value) -> Option<String> {
+    let millis = match value {
+        Value::Number(n) => n.as_i64()?,
+        Value::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<i64>().ok()?,
+        Value::String(s) if !s.is_empty() => return Some(s.clone()),
+        _ => return None,
+    };
+    // Seconds were used by older records: anything below year 2001 in
+    // milliseconds is read as seconds.
+    let seconds = if millis < 1_000_000_000_000 { millis } else { millis / 1000 };
+    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // Days since 1970-01-01 to a date (the civil-from-days rule).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    Some(format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60))
 }
 
 #[cfg(test)]
