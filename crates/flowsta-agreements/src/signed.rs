@@ -1,0 +1,341 @@
+//! What is signed, the record of a signature, and where an agreement stands
+//! once its signatures are counted.
+
+use crate::check::{canonical_json, did_key, text_problem, Agreement, Block, Needed, Party};
+use base64::Engine as _;
+use flowsta_certificates::{verify, Capability, Claim, DeviceCertificate, Records, Verified, CLOCK_ALLOWANCE_MS};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// What a signed record does to an agreement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// The maker stands behind the document as sent.
+    Made,
+    /// A party agrees.
+    Sign,
+    /// A party says no.
+    Decline,
+    /// The maker takes it back before it is complete.
+    Withdraw,
+    /// A party the ending block allows ends it.
+    End,
+}
+
+impl Act {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Act::Made => "made",
+            Act::Sign => "sign",
+            Act::Decline => "decline",
+            Act::Withdraw => "withdraw",
+            Act::End => "end",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Act> {
+        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End].into_iter().find(|act| act.as_str() == text)
+    }
+}
+
+/// One signed record about an agreement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signed {
+    pub act: Act,
+    /// Who the act is for: the signer's own identity, or `team:<id>` when a
+    /// member signs for a team that is a party.
+    pub party: String,
+    /// The identity that signed.
+    pub signer: String,
+    /// The record's own time, Unix milliseconds.
+    pub at: u64,
+    /// The signer's username as it was when signing.
+    pub username: Option<String>,
+    /// A name as stated by the signer. Shown as exactly that.
+    pub stated_name: Option<String>,
+    pub note: Option<String>,
+    /// The key that signed, when it is a device's and not the identity's own.
+    pub device_key: Option<[u8; 32]>,
+    pub certificate: Option<DeviceCertificate>,
+    pub signature: Vec<u8>,
+}
+
+/// The text a record's signature is over:
+///
+/// ```text
+/// flowsta-agreement-<act>:v1:<agreement hash>:<party>:<signer>:<at>:<hash of the rest>
+/// ```
+///
+/// The last part is SHA-256, in hex, of the canonical JSON of an object
+/// holding `username`, `stated_name` and `note`, each only when present.
+#[allow(clippy::too_many_arguments)]
+pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>) -> String {
+    let mut rest = Map::new();
+    for (key, value) in [("username", username), ("stated_name", stated_name), ("note", note)] {
+        if let Some(value) = value {
+            rest.insert(key.to_string(), Value::String(value.to_string()));
+        }
+    }
+    let rest = hex::encode(Sha256::digest(canonical_json(&Value::Object(rest)).as_bytes()));
+    format!("flowsta-agreement-{}:v1:{agreement_hash}:{party}:{signer}:{at}:{rest}", act.as_str())
+}
+
+impl Signed {
+    /// The text this record's signature is over, for the given agreement.
+    pub fn statement(&self, agreement_hash: &str) -> String {
+        statement(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref())
+    }
+
+    /// The record as JSON, as a file carries it.
+    pub fn to_value(&self) -> Value {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let mut v = json!({ "act": self.act.as_str(), "signer": self.signer, "at": self.at, "signature": b64.encode(&self.signature) });
+        let map = v.as_object_mut().expect("an object");
+        if self.party != self.signer {
+            map.insert("party".into(), json!(self.party));
+        }
+        for (key, value) in [("username", &self.username), ("stated_name", &self.stated_name), ("note", &self.note)] {
+            if let Some(value) = value {
+                map.insert(key.into(), json!(value));
+            }
+        }
+        if let Some(key) = &self.device_key {
+            map.insert("device_key".into(), json!(b64.encode(key)));
+        }
+        if let Some(certificate) = &self.certificate {
+            map.insert("certificate".into(), serde_json::to_value(certificate).unwrap_or(Value::Null));
+        }
+        v
+    }
+
+    /// Reads a record from JSON. Checks its form only; [`check_signed`]
+    /// checks the signature.
+    pub fn from_value(v: &Value) -> Result<Signed, String> {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let map = v.as_object().ok_or("a signed record is an object")?;
+        const KNOWN: [&str; 10] = ["act", "party", "signer", "at", "username", "stated_name", "note", "device_key", "certificate", "signature"];
+        if let Some(key) = map.keys().find(|key| !KNOWN.contains(&key.as_str())) {
+            return Err(format!("\"{key}\" is not part of a signed record"));
+        }
+        let act = map.get("act").and_then(Value::as_str).and_then(Act::parse).ok_or("\"act\" must be made, sign, decline, withdraw or end")?;
+        let signer = map.get("signer").and_then(Value::as_str).filter(|did| did_key(did).is_some()).ok_or("\"signer\" must be a Flowsta identity")?.to_string();
+        let party = match map.get("party") {
+            None => signer.clone(),
+            Some(value) => {
+                let party = value.as_str().ok_or("\"party\" must be text")?;
+                let team = party.strip_prefix("team:").is_some_and(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+                if party != signer && !team {
+                    return Err("\"party\" must be the signer or \"team:<the team's id>\"".into());
+                }
+                party.to_string()
+            }
+        };
+        let at = map.get("at").and_then(Value::as_u64).filter(|at| *at <= 1 << 53).ok_or("\"at\" must be the time in Unix milliseconds")?;
+        let mut words = [None, None, None];
+        for (slot, (key, max, lines)) in words.iter_mut().zip([("username", 64, false), ("stated_name", 200, false), ("note", 1000, true)]) {
+            if let Some(value) = map.get(key) {
+                let text = value.as_str().ok_or(format!("\"{key}\" must be text"))?;
+                if let Some(why) = text_problem(text, max, lines) {
+                    return Err(format!("\"{key}\" {why}"));
+                }
+                *slot = Some(text.to_string());
+            }
+        }
+        let [username, stated_name, note] = words;
+        let device_key = match map.get("device_key") {
+            None => None,
+            Some(value) => Some(value.as_str().and_then(|text| b64.decode(text).ok()).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()).ok_or("\"device_key\" must be the 32 key bytes in base64")?),
+        };
+        let certificate = match map.get("certificate") {
+            None => None,
+            Some(value) => Some(serde_json::from_value::<DeviceCertificate>(value.clone()).map_err(|_| "\"certificate\" is not a device certificate")?),
+        };
+        let signature = map.get("signature").and_then(Value::as_str).and_then(|text| b64.decode(text).ok()).filter(|bytes| bytes.len() == 64).ok_or("\"signature\" must be the 64 signature bytes in base64")?;
+        Ok(Signed { act, party, signer, at, username, stated_name, note, device_key, certificate, signature })
+    }
+
+    /// The team this record is for, when it is for one.
+    pub fn team(&self) -> Option<&str> {
+        self.party.strip_prefix("team:")
+    }
+}
+
+/// A record whose signature holds, and how much of the check could be done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub signed: Signed,
+    pub verified: Verified,
+}
+
+/// Checks one signed record against an agreement:
+///
+/// - the signer is not an AI the agreement names (an AI never signs);
+/// - the record is one this signer may make: the maker for `made` and
+///   `withdraw`, a party for the rest (a record for a team must name a team
+///   that is a party; that the signer may sign for the team is the team's
+///   own rule, checked by whoever holds the team's record);
+/// - a signature is dated inside the time the agreement can be signed;
+/// - the signature is the identity's over [`statement`], or a device's with
+///   the device's certificate, as `flowsta-certificates` checks it.
+///
+/// The error is a sentence a person can be shown.
+pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Records) -> Result<Checked, String> {
+    let signed = Signed::from_value(record)?;
+    if agreement.names_ai(&signed.signer) {
+        return Err("This record is signed by an AI the agreement names. An AI never signs an agreement.".into());
+    }
+    let parties = agreement.parties();
+    let is_party = match signed.team() {
+        Some(team) => parties.iter().any(|p| matches!(p, Party::Team(id) if id == team)),
+        None => parties.iter().any(|p| matches!(p, Party::Person(did) if *did == signed.signer)),
+    };
+    match signed.act {
+        Act::Made | Act::Withdraw => {
+            if agreement.made_by.as_deref() != Some(signed.signer.as_str()) || signed.team().is_some() {
+                return Err("Only the maker of the agreement can make this record.".into());
+            }
+        }
+        Act::Sign | Act::Decline | Act::End => {
+            if !is_party {
+                return Err("This record is signed by someone who is not a party to the agreement.".into());
+            }
+        }
+    }
+    if signed.act == Act::Sign {
+        if !agreement.before_signing().is_empty() {
+            return Err("The agreement cannot be signed yet: it is not complete.".into());
+        }
+        let open_until = agreement.open_until.as_ref().map(|m| m.ms).unwrap_or(0);
+        let made_at = agreement.made_at.as_ref().map(|m| m.ms).unwrap_or(0);
+        if signed.at > open_until {
+            return Err("This signature is dated after the agreement stopped being open for signing.".into());
+        }
+        if signed.at.saturating_add(CLOCK_ALLOWANCE_MS) < made_at {
+            return Err("This signature is dated before the agreement was made.".into());
+        }
+    }
+    let identity = did_key(&signed.signer).ok_or("the signer is not a Flowsta identity")?;
+    let signer_key = signed.device_key.unwrap_or(identity);
+    let payload = signed.statement(&agreement.hash);
+    let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &signed.signature, certificate: signed.certificate.as_ref(), needs: Capability::Sign, at_ms: signed.at };
+    let verified = verify(&claim, records).map_err(|why| format!("The signature does not hold: {why}."))?;
+    Ok(Checked { signed, verified })
+}
+
+/// Where an agreement stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Nobody has signed yet.
+    Waiting,
+    PartlySigned,
+    InForce,
+    Declined,
+    Withdrawn,
+    /// It was not completed while it was open.
+    Expired,
+    /// In force, with an end already set by an ending.
+    Ending,
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartyState {
+    Waiting,
+    /// Signed, at this time.
+    Signed(u64),
+    Declined(u64),
+    /// The place is held open: nobody can sign for it yet.
+    HeldOpen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub state: State,
+    /// Each party once, in the order of the document.
+    pub parties: Vec<(Party, PartyState)>,
+    /// When the last party signed.
+    pub complete_at: Option<u64>,
+    /// When it ends or ended: its end date, or an ending and its notice.
+    pub ends_at: Option<u64>,
+}
+
+/// Works out where an agreement stands from records that passed
+/// [`check_signed`].
+///
+/// `team` answers for a team that is a party: given the team's id, an act,
+/// and the records members made for the team, it returns the time at which
+/// the team's own rule was met, or `None`. A caller with no access to the
+/// team's record passes a function that returns `None`, and a team party
+/// then reads as waiting.
+///
+/// A record's time is its writer's own. The seal's public date is what
+/// fixes when a signature was made; this function orders by what the
+/// records say.
+pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn Fn(&str, Act, &[&Checked]) -> Option<u64>) -> Standing {
+    let acted = |party: &Party, act: Act| -> Option<u64> {
+        match party {
+            Party::Person(did) => checked.iter().filter(|c| c.signed.act == act && c.signed.team().is_none() && c.signed.signer == *did).map(|c| c.signed.at).min(),
+            Party::Team(id) => {
+                let for_team: Vec<&Checked> = checked.iter().filter(|c| c.signed.act == act && c.signed.team() == Some(id.as_str())).collect();
+                if for_team.is_empty() { None } else { team(id, act, &for_team) }
+            }
+            Party::Open(_) => None,
+        }
+    };
+    let withdrawn = checked.iter().filter(|c| c.signed.act == Act::Withdraw).map(|c| c.signed.at).min();
+    let parties: Vec<(Party, PartyState)> = agreement
+        .parties()
+        .into_iter()
+        .map(|party| {
+            let state = match (party, acted(party, Act::Decline), acted(party, Act::Sign)) {
+                (Party::Open(_), _, _) => PartyState::HeldOpen,
+                (_, Some(declined), signed) if signed.is_none_or(|s| declined <= s) => PartyState::Declined(declined),
+                (_, _, Some(signed)) => PartyState::Signed(signed),
+                _ => PartyState::Waiting,
+            };
+            (party.clone(), state)
+        })
+        .collect();
+    let signed_times: Vec<u64> = parties.iter().filter_map(|(_, state)| if let PartyState::Signed(at) = state { Some(*at) } else { None }).collect();
+    let complete_at = (!parties.is_empty() && signed_times.len() == parties.len()).then(|| signed_times.iter().copied().max().unwrap_or(0)).filter(|complete| withdrawn.is_none_or(|w| w > *complete));
+
+    let Some(complete) = complete_at else {
+        let state = if withdrawn.is_some() {
+            State::Withdrawn
+        } else if parties.iter().any(|(_, state)| matches!(state, PartyState::Declined(_))) {
+            State::Declined
+        } else if agreement.open_until.as_ref().is_some_and(|until| now > until.ms) {
+            State::Expired
+        } else if signed_times.is_empty() {
+            State::Waiting
+        } else {
+            State::PartlySigned
+        };
+        return Standing { state, parties, complete_at: None, ends_at: None };
+    };
+
+    let end_date = agreement.blocks.iter().find_map(|b| if let Block::Dates { until, .. } = b { until.as_ref().map(|m| m.ms) } else { None });
+    let ended_by = agreement.blocks.iter().find_map(|b| {
+        let Block::Ending { who, notice_days } = b else { return None };
+        let holders = agreement.holders(&who.roles);
+        let mut times: Vec<u64> = holders.iter().filter_map(|party| acted(party, Act::End)).filter(|at| *at >= complete).collect();
+        times.sort_unstable();
+        let needed = match who.needed {
+            Needed::All => holders.len(),
+            Needed::Count(n) => n as usize,
+        };
+        (needed > 0 && times.len() >= needed).then(|| times[needed - 1].saturating_add(u64::from(*notice_days) * DAY_MS))
+    });
+    let ends_at = match (end_date, ended_by) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let state = match ends_at {
+        Some(end) if now >= end => State::Ended,
+        _ if ended_by.is_some() => State::Ending,
+        _ => State::InForce,
+    };
+    Standing { state, parties, complete_at: Some(complete), ends_at }
+}

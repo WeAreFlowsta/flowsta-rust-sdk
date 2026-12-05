@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowsta.com/schemas/flowsta.agreement.v1.schema.json",
+  "title": "Flowsta agreement, version 1",
+  "description": "A document people sign. It is made of blocks: who is agreeing, dates, how it ends, how it changes, and written clauses. It carries no code. An AI can be named in it and never signs it.",
+  "type": "object",
+  "required": ["format", "title", "blocks"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "flowsta.agreement.v1" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "made_by": { "$ref": "#/$defs/identity", "description": "Whoever sends the agreement. Needed before it is sent." },
+    "made_at": { "$ref": "#/$defs/moment", "description": "Needed before it is sent." },
+    "open_until": { "$ref": "#/$defs/moment", "description": "After this no signature can complete the agreement. Needed before it is sent." },
+    "public": {
+      "enum": ["sealed", "none", "open"],
+      "default": "sealed",
+      "description": "sealed: private, with public proof of the date. none: private, no public trace. open: parties and signatures public. What the agreement says is never public."
+    },
+    "blocks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "description": "Exactly one parties block. At most one of each other block, except clause.",
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/parties" },
+          { "$ref": "#/$defs/ais" },
+          { "$ref": "#/$defs/dates" },
+          { "$ref": "#/$defs/review" },
+          { "$ref": "#/$defs/witnesses" },
+          { "$ref": "#/$defs/ending" },
+          { "$ref": "#/$defs/changing" },
+          { "$ref": "#/$defs/clause" },
+          { "$ref": "#/$defs/reserved" }
+        ]
+      }
+    },
+    "if_words_and_rules_disagree": {
+      "enum": ["words", "rules"],
+      "description": "Required when the agreement has written clauses or attachments and also dates, review, witnesses, ending or changing."
+    },
+    "if_document_and_attachment_disagree": { "enum": ["document", "attachment"], "default": "document" },
+    "attachments": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": ["name", "sha256"],
+        "additionalProperties": false,
+        "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 255 }, "sha256": { "$ref": "#/$defs/hash" } }
+      }
+    },
+    "cover": {
+      "type": "object",
+      "description": "The maker pays for other parties' signatures. Needs made_by.",
+      "required": ["when", "up_to"],
+      "additionalProperties": false,
+      "properties": { "when": { "enum": ["signer_is_out", "always"] }, "up_to": { "type": "integer", "minimum": 1, "maximum": 1000 } }
+    },
+    "replaces": { "$ref": "#/$defs/hash", "description": "The hash of the version this one replaces." },
+    "written_by": { "const": "program", "description": "Set when a program wrote the document. Flowsta Vault sets it on every document that reaches it as a file or through the flowsta tool." },
+    "custom": { "type": "object", "description": "Anything else. Stored, never read. Numbers anywhere in a document are whole numbers from 0 up." }
+  },
+  "$defs": {
+    "identity": { "type": "string", "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$" },
+    "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "moment": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "description": "One moment, with its time and offset: 2027-01-10T09:00:00Z"
+    },
+    "role": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$" },
+    "party": {
+      "oneOf": [
+        { "$ref": "#/$defs/identity" },
+        { "type": "object", "required": ["person"], "additionalProperties": false, "properties": { "person": { "$ref": "#/$defs/identity" } } },
+        { "type": "object", "required": ["team"], "additionalProperties": false, "properties": { "team": { "$ref": "#/$defs/hash" } } },
+        { "type": "object", "required": ["open"], "additionalProperties": false, "properties": { "open": { "type": "string", "minLength": 1, "maxLength": 100 } }, "description": "A place held open for someone who has no identity yet." }
+      ]
+    },
+    "needed": { "oneOf": [{ "const": "all" }, { "type": "integer", "minimum": 1, "maximum": 100 }] },
+    "roles_list": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/role" } },
+    "parties": {
+      "type": "object",
+      "required": ["block", "roles"],
+      "additionalProperties": false,
+      "properties": {
+        "block": { "const": "parties" },
+        "roles": { "type": "object", "minProperties": 1, "propertyNames": { "$ref": "#/$defs/role" }, "additionalProperties": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/party" } } },
+        "signing_order": { "$ref": "#/$defs/roles_list" }
+      }
+    },
+    "ais": {
+      "type": "object",
+      "required": ["block", "named"],
+      "additionalProperties": false,
+      "properties": {
+        "block": { "const": "ais" },
+        "named": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": ["name", "answers_to", "may", "until"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "ai": { "$ref": "#/$defs/identity", "description": "The AI's own identity, when it has one. It cannot be a party, the maker or a witness." },
+              "answers_to": { "$ref": "#/$defs/identity", "description": "A person who is a party." },
+              "may": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "until": { "$ref": "#/$defs/moment" }
+            }
+          }
+        }
+      }
+    },
+    "dates": {
+      "type": "object",
+      "required": ["block"],
+      "minProperties": 2,
+      "additionalProperties": false,
+      "properties": { "block": { "const": "dates" }, "from": { "$ref": "#/$defs/moment" }, "until": { "$ref": "#/$defs/moment" } }
+    },
+    "review": {
+      "type": "object",
+      "required": ["block", "every_days"],
+      "additionalProperties": false,
+      "properties": { "block": { "const": "review" }, "every_days": { "type": "integer", "minimum": 1, "maximum": 3650 } }
+    },
+    "witnesses": {
+      "type": "object",
+      "required": ["block", "who"],
+      "additionalProperties": false,
+      "properties": { "block": { "const": "witnesses" }, "who": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/identity" } } }
+    },
+    "ending": {
+      "type": "object",
+      "required": ["block", "who"],
+      "additionalProperties": false,
+      "properties": {
+        "block": { "const": "ending" },
+        "who": { "$ref": "#/$defs/roles_list" },
+        "needed": { "$ref": "#/$defs/needed", "default": 1 },
+        "notice_days": { "type": "integer", "minimum": 0, "maximum": 3650, "default": 0 }
+      }
+    },
+    "changing": {
+      "type": "object",
+      "required": ["block", "who"],
+      "additionalProperties": false,
+      "properties": {
+        "block": { "const": "changing" },
+        "who": { "$ref": "#/$defs/roles_list" },
+        "needed": { "$ref": "#/$defs/needed", "default": "all" },
+        "to_tighten": {
+          "type": "object",
+          "description": "Who may make a change that only removes someone or shortens a date.",
+          "required": ["who"],
+          "additionalProperties": false,
+          "properties": { "who": { "$ref": "#/$defs/roles_list" }, "needed": { "$ref": "#/$defs/needed", "default": 1 } }
+        }
+      }
+    },
+    "clause": {
+      "type": "object",
+      "required": ["block", "text"],
+      "additionalProperties": false,
+      "properties": { "block": { "const": "clause" }, "heading": { "type": "string", "minLength": 1, "maxLength": 200 }, "text": { "type": "string", "minLength": 1, "maxLength": 20000 } }
+    },
+    "reserved": {
+      "type": "object",
+      "description": "Blocks the format keeps a place for. In this version each carries its sentence and nothing in it is enforced.",
+      "required": ["block", "text"],
+      "additionalProperties": false,
+      "properties": { "block": { "enum": ["roles", "who_may", "keeping", "payment", "shares"] }, "text": { "type": "string", "minLength": 1, "maxLength": 20000 }, "custom": { "type": "object" } }
+    }
+  }
+}
