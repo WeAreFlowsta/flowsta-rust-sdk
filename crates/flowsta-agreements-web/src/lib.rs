@@ -225,7 +225,7 @@ mod tests {
 
     fn record(agreement: &format::Agreement, seed: &[u8; 32], at: u64) -> Value {
         let signer = did(seed);
-        let mut signed = format::Signed { act: format::Act::Sign, party: signer.clone(), signer, at, username: Some("dana".into()), stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act: format::Act::Sign, party: signer.clone(), signer, at, username: Some(if *seed == DANA { "dana" } else { "acme" }.into()), stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
@@ -243,7 +243,7 @@ mod tests {
         let parties = found["parties"].as_array().unwrap();
         assert_eq!(parties.len(), 2);
         assert_eq!(parties.iter().filter(|p| p["state"] == "signed").count(), 1);
-        assert_eq!(found["records"][0]["username"], "dana");
+        assert_eq!(found["records"][0]["username"], "acme");
         assert_eq!(found["refused"], 0);
         assert_eq!(read(&document.to_string(), NOW)["state"], "waiting");
     }
