@@ -255,6 +255,7 @@ cargo install --git https://github.com/WeAreFlowsta/flowsta-rust-sdk flowsta-cli
 | `flowsta verify <file>` | Who has signed this file. Looks up the file's hash; the file is never sent. Needs no Vault. |
 | `flowsta manifest sign <file>` | Signs a release or node manifest. A manifest that is already signed gains this signature beside the others. |
 | `flowsta manifest verify <file>` | Checks a manifest against the identities named with `--signer`, `--needed` of them. Needs no Vault. |
+| `flowsta agreement check <file>` | Says whether a file is a valid agreement (a bare document, an agreement file with its signatures, or the proof of one), what Flowsta Vault would enforce in it, what is missing before it can be sent, and where it stands from the signatures it carries. Needs no Vault; nothing leaves the computer. |
 | `flowsta manifest statement <file>` | Prints the statement a manifest's signatures cover. |
 
 Every command takes `--json`, and exits 0 only when the answer is the good

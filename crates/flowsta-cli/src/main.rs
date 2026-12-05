@@ -82,6 +82,12 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
         Command::Verify { file } => verify(options, &file).await,
         Command::ManifestSign { file, out } => manifest_sign(options, &file, out.as_deref()).await,
         Command::ManifestVerify { file, signers, needed } => manifest_verify(&file, &signers, needed),
+        Command::AgreementCheck { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            let checked = flowsta_cli::agreement::check_text(&text, now);
+            Ok(Answer { ok: checked.ok, text: checked.text, json: checked.json })
+        }
         Command::ManifestStatement { file } => {
             let manifest = read_manifest(&file)?;
             let kind = kind_of(&manifest);

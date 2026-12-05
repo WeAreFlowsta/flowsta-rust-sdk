@@ -31,6 +31,7 @@ fn the_commands_read_as_written() {
     );
     assert_eq!(command("manifest verify m.json"), Command::ManifestVerify { file: PathBuf::from("m.json"), signers: vec![], needed: 1 });
     assert_eq!(command("manifest statement m.json"), Command::ManifestStatement { file: PathBuf::from("m.json") });
+    assert_eq!(command("agreement check a.flowsta-agreement"), Command::AgreementCheck { file: PathBuf::from("a.flowsta-agreement") });
 }
 
 #[test]
@@ -204,4 +205,111 @@ fn a_request_id_is_letters_digits_and_dashes() {
     assert!(!is_request_id(""));
     assert!(!is_request_id("a/b"));
     assert!(!is_request_id(&"a".repeat(97)));
+}
+
+mod agreements {
+    use crate::agreement::check_text;
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    use flowsta_agreements as format;
+    use serde_json::{json, Value};
+
+    const ACME: [u8; 32] = [1; 32];
+    const DANA: [u8; 32] = [2; 32];
+    const NOW: u64 = 1_799_600_000_000;
+
+    fn did(seed: &[u8; 32]) -> String {
+        let key = SigningKey::from_bytes(seed).verifying_key().to_bytes();
+        let mut raw = vec![0x84, 0x20, 0x24];
+        raw.extend_from_slice(&key);
+        raw.extend_from_slice(&[0; 4]);
+        format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+    }
+
+    fn design() -> Value {
+        json!({
+            "format": "flowsta.agreement.v1",
+            "title": "Freelance web design",
+            "made_by": did(&ACME),
+            "made_at": "2027-01-05T09:00:00Z",
+            "open_until": "2027-02-04T09:00:00Z",
+            "blocks": [
+                { "block": "parties", "roles": { "client": [did(&ACME)], "contractor": [did(&DANA)] } },
+                { "block": "ending", "who": ["client", "contractor"], "notice_days": 14 },
+                { "block": "clause", "text": "Dana delivers the site design in three stages." }
+            ],
+            "if_words_and_rules_disagree": "words"
+        })
+    }
+
+    fn record(agreement: &format::Agreement, act: format::Act, seed: &[u8; 32], at: u64) -> Value {
+        let signer = did(seed);
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+        signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+        signed.to_value()
+    }
+
+    #[test]
+    fn a_bare_document_is_checked_and_summed_up() {
+        let found = check_text(&design().to_string(), NOW);
+        assert!(found.ok, "{}", found.text);
+        assert!(found.text.starts_with("A valid agreement: Freelance web design"), "{}", found.text);
+        assert_eq!(found.json["hash"].as_str().map(str::len), Some(64));
+        assert!(found.json["enforced"].as_array().is_some_and(|lines| !lines.is_empty()));
+        assert!(found.json.get("state").is_none());
+    }
+
+    #[test]
+    fn a_wrong_document_is_refused_in_sentences() {
+        let mut document = design();
+        document["blocks"][1]["who"] = json!(["nobody"]);
+        let found = check_text(&document.to_string(), NOW);
+        assert!(!found.ok);
+        assert!(found.text.starts_with("Not a valid agreement:"), "{}", found.text);
+        assert!(found.json["problems"].as_array().is_some_and(|p| !p.is_empty()));
+        assert!(!check_text("not json", NOW).ok);
+    }
+
+    #[test]
+    fn what_is_missing_before_sending_is_listed() {
+        let mut document = design();
+        document.as_object_mut().unwrap().remove("made_by");
+        let found = check_text(&document.to_string(), NOW);
+        assert!(found.ok, "a draft is still a valid agreement");
+        assert!(found.text.contains("Before it can be sent:"), "{}", found.text);
+        assert!(found.json["before_sending"].as_array().is_some_and(|p| !p.is_empty()));
+    }
+
+    #[test]
+    fn a_file_with_signatures_says_where_it_stands() {
+        let document = design();
+        let agreement = format::check(&document).unwrap();
+        let at = 1_799_200_000_000;
+        let one = record(&agreement, format::Act::Sign, &ACME, at);
+        let partly = check_text(&format::write_file(&document, &[one.clone()]), NOW);
+        assert_eq!(partly.json["state"], "partly signed", "{}", partly.text);
+        let both = check_text(&format::write_file(&document, &[one.clone(), record(&agreement, format::Act::Sign, &DANA, at + 1)]), NOW);
+        assert_eq!(both.json["state"], "in force", "{}", both.text);
+        assert_eq!(both.json["records"], 2);
+        // A record that does not hold is counted, never believed.
+        let mut forged = one;
+        forged["at"] = json!(at + 5);
+        let found = check_text(&format::write_file(&document, &[forged]), NOW);
+        assert_eq!(found.json["records"], 0);
+        assert_eq!(found.json["records_refused"], 1);
+    }
+
+    #[test]
+    fn a_proof_is_read_as_a_proof() {
+        let document = design();
+        let agreement = format::check(&document).unwrap();
+        let at = 1_799_200_000_000;
+        let signed = [record(&agreement, format::Act::Sign, &ACME, at), record(&agreement, format::Act::Sign, &DANA, at + 1)];
+        let found = check_text(&format::write_proof(&document, &signed, &[]), NOW);
+        assert!(found.ok, "{}", found.text);
+        assert!(found.text.starts_with("The proof of: Freelance web design"), "{}", found.text);
+        assert_eq!(found.json["records"], 2);
+        let empty = check_text(&format::write_proof(&document, &[], &[]), NOW);
+        assert!(!empty.ok, "a proof with no signature proves nothing");
+    }
 }
