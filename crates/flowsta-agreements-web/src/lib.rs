@@ -66,6 +66,7 @@ fn records(checked: &[format::Checked]) -> Value {
                 "username": c.signed.username,
                 "stated_name": c.signed.stated_name,
                 "note": c.signed.note,
+                "covered": c.signed.covered,
                 "by_device": c.signed.device_key.is_some(),
             })
         })
@@ -225,7 +226,7 @@ mod tests {
 
     fn record(agreement: &format::Agreement, seed: &[u8; 32], at: u64) -> Value {
         let signer = did(seed);
-        let mut signed = format::Signed { act: format::Act::Sign, party: signer.clone(), signer, at, username: Some(if *seed == DANA { "dana" } else { "acme" }.into()), stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act: format::Act::Sign, party: signer.clone(), signer, at, username: Some(if *seed == DANA { "dana" } else { "acme" }.into()), stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
