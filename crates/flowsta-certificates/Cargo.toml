@@ -1,0 +1,18 @@
+[package]
+name = "flowsta-certificates"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.93"
+license = "MIT"
+description = "Check that a signature was made by a device of a Flowsta identity, from the certificate the device shows"
+repository = "https://github.com/WeAreFlowsta/flowsta-rust-sdk"
+keywords = ["flowsta", "identity", "certificate", "ed25519"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+base64 = "0.22"
+sha2 = "0.10"
+ed25519-dalek = "2.2"
+
+[dev-dependencies]
+serde_json = "1.0"
