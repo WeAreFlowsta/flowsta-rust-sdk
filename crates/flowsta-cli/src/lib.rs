@@ -1,0 +1,374 @@
+//! The parts of the `flowsta` command-line tool that do not talk to anyone:
+//! its own key, what it remembers, reading its arguments, hashing a file.
+//!
+//! The tool holds no identity key. It asks the Flowsta Vault running on the
+//! same computer, the person approves in the Vault's own dialog, and the
+//! tool gets the answer. What it keeps in its folder is a key of its own
+//! (so the Vault can tell this program from another), the client id it was
+//! registered under, and the link token the Vault gave it when the person
+//! connected it.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use flowsta_manifest::Kind;
+use serde_json::Value;
+
+/// The origin every request to the Vault carries. Not an http origin, so
+/// the Vault treats the tool as a program on this computer and asks for
+/// its link token on every call.
+pub const ORIGIN: &str = "flowsta-cli://tool";
+
+/// The name the Vault shows when the app's registration cannot be read.
+pub const APP_NAME: &str = "Flowsta command line";
+
+/// The client id the tool is registered under at dev.flowsta.com, once
+/// there is one. Until then `flowsta connect --client-id <id>` (or
+/// `FLOWSTA_CLI_CLIENT_ID`) names it, and the tool remembers it.
+pub const DEFAULT_CLIENT_ID: Option<&str> = None;
+
+/// Where signatures are looked up.
+pub const DEFAULT_API: &str = "https://auth-api.flowsta.com";
+
+pub const USAGE: &str = "flowsta: ask the Flowsta Vault on this computer to sign, and check signatures.
+The Vault holds the keys. Every signature is approved in the Vault's own window.
+
+  flowsta status                      Is the Vault running and unlocked, and as whom
+  flowsta connect [--client-id ID]    Connect this tool to the Vault (once; approve it there)
+  flowsta sign <file> [--note TEXT] [--no-publish]
+                                      Sign a file as you. The file stays here: only its hash is sent
+  flowsta verify <file>               Who has signed this file (looks up its hash, never the file)
+  flowsta manifest sign <file> [--out FILE]
+                                      Sign a release or node manifest, or add your signature to one
+  flowsta manifest verify <file> [--signer DID]... [--needed N]
+                                      Check a manifest's signatures against the identities you trust
+  flowsta manifest statement <file>   Print the statement a manifest's signatures cover
+
+Options for every command:
+  --json            Print the answer as JSON
+  --vault-port N    Talk to the Vault on this port only
+  --api URL         Where to look up signatures (default https://auth-api.flowsta.com)
+  --help, --version";
+
+/// What the person asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Version,
+    Status,
+    Connect { client_id: Option<String> },
+    Sign { file: PathBuf, note: Option<String>, publish: bool },
+    Verify { file: PathBuf },
+    ManifestSign { file: PathBuf, out: Option<PathBuf> },
+    ManifestVerify { file: PathBuf, signers: Vec<String>, needed: usize },
+    ManifestStatement { file: PathBuf },
+}
+
+/// The options every command takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub json: bool,
+    pub vault_port: Option<u16>,
+    pub api: String,
+}
+
+/// Read the arguments (without the program's name).
+pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
+    let mut options = Options { json: false, vault_port: None, api: DEFAULT_API.to_string() };
+    let mut words: Vec<&str> = Vec::new();
+    let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut flags: Vec<&str> = Vec::new();
+    const WITH_VALUE: [&str; 7] = ["--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed"];
+    const ALONE: [&str; 4] = ["--json", "--no-publish", "--help", "--version"];
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if WITH_VALUE.contains(&a) {
+            let value = args.get(i + 1).ok_or(format!("{a} needs a value"))?;
+            named.entry(a).or_default().push(value.clone());
+            i += 2;
+        } else if ALONE.contains(&a) || a == "-h" || a == "-V" {
+            flags.push(a);
+            i += 1;
+        } else if a.starts_with("--") {
+            return Err(format!("unknown option {a}"));
+        } else {
+            words.push(a);
+            i += 1;
+        }
+    }
+    let one = |named: &BTreeMap<&str, Vec<String>>, name: &str| -> Result<Option<String>, String> {
+        match named.get(name).map(|v| v.as_slice()) {
+            None => Ok(None),
+            Some([v]) => Ok(Some(v.clone())),
+            Some(_) => Err(format!("{name} was given more than once")),
+        }
+    };
+    options.json = flags.contains(&"--json");
+    if let Some(port) = one(&named, "--vault-port")? {
+        options.vault_port = Some(port.parse().map_err(|_| format!("--vault-port {port} is not a port"))?);
+    }
+    if let Some(api) = one(&named, "--api")? {
+        if !api.starts_with("https://") && !api.starts_with("http://localhost") && !api.starts_with("http://127.0.0.1") {
+            return Err("--api must be an https address".into());
+        }
+        options.api = api.trim_end_matches('/').to_string();
+    }
+    if flags.contains(&"--help") || flags.contains(&"-h") || words.first() == Some(&"help") {
+        return Ok((Command::Help, options));
+    }
+    if flags.contains(&"--version") || flags.contains(&"-V") {
+        return Ok((Command::Version, options));
+    }
+    // An option that belongs to another command is a mistake worth saying.
+    let allow = |names: &[&str]| -> Result<(), String> {
+        for name in named.keys().chain(flags.iter()) {
+            if !["--json", "--vault-port", "--api"].contains(name) && !names.contains(name) {
+                return Err(format!("{name} does not go with this command"));
+            }
+        }
+        Ok(())
+    };
+    let file_of = |rest: &[&str]| -> Result<PathBuf, String> {
+        match rest {
+            [file] => Ok(PathBuf::from(file)),
+            [] => Err("which file?".into()),
+            _ => Err("one file at a time".into()),
+        }
+    };
+    let none = |rest: &[&str]| if rest.is_empty() { Ok(()) } else { Err(format!("unexpected: {}", rest.join(" "))) };
+    let command = match words.as_slice() {
+        [] => Command::Help,
+        ["status", rest @ ..] | ["whoami", rest @ ..] => {
+            allow(&[])?;
+            none(rest)?;
+            Command::Status
+        }
+        ["connect", rest @ ..] => {
+            allow(&["--client-id"])?;
+            none(rest)?;
+            Command::Connect { client_id: one(&named, "--client-id")? }
+        }
+        ["sign", rest @ ..] => {
+            allow(&["--note", "--no-publish"])?;
+            let note = one(&named, "--note")?;
+            if note.as_deref().is_some_and(|n| n.chars().count() > 280) {
+                return Err("a note is 280 characters at most".into());
+            }
+            Command::Sign { file: file_of(rest)?, note, publish: !flags.contains(&"--no-publish") }
+        }
+        ["verify", rest @ ..] => {
+            allow(&[])?;
+            Command::Verify { file: file_of(rest)? }
+        }
+        ["manifest", "sign", rest @ ..] => {
+            allow(&["--out"])?;
+            Command::ManifestSign { file: file_of(rest)?, out: one(&named, "--out")?.map(PathBuf::from) }
+        }
+        ["manifest", "verify", rest @ ..] => {
+            allow(&["--signer", "--needed"])?;
+            let signers = named.get("--signer").cloned().unwrap_or_default();
+            let needed = match one(&named, "--needed")? {
+                None => 1,
+                Some(n) => n.parse::<usize>().ok().filter(|n| *n >= 1).ok_or(format!("--needed {n} is not a number from 1 up"))?,
+            };
+            if signers.is_empty() && named.contains_key("--needed") {
+                return Err("--needed counts the identities named with --signer: name at least one".into());
+            }
+            Command::ManifestVerify { file: file_of(rest)?, signers, needed }
+        }
+        ["manifest", "statement", rest @ ..] => {
+            allow(&[])?;
+            Command::ManifestStatement { file: file_of(rest)? }
+        }
+        ["manifest", ..] => return Err("manifest sign, manifest verify or manifest statement?".into()),
+        [other, ..] => return Err(format!("unknown command {other}")),
+    };
+    Ok((command, options))
+}
+
+/// The tool's own folder: `FLOWSTA_CLI_HOME`, else `flowsta/cli` under the
+/// account's settings folder.
+pub fn home(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    if let Some(dir) = env("FLOWSTA_CLI_HOME").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let base = if cfg!(windows) {
+        env("APPDATA").map(PathBuf::from)
+    } else {
+        env("XDG_CONFIG_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    base.map(|b| b.join("flowsta").join("cli")).ok_or_else(|| "no home folder to keep the tool's key in; set FLOWSTA_CLI_HOME".to_string())
+}
+
+/// Write a file only this account can read.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("no folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::io::Write::write_all(&mut f, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    }
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The tool's own key as the Vault names an app: `uhCAk...`, the 39 bytes
+/// of a Holochain agent key (3-byte prefix, the Ed25519 key, 4 bytes
+/// worked out from the key).
+pub fn agent_key(public: &[u8; 32]) -> String {
+    use base64::Engine;
+    use blake2::digest::{Update, VariableOutput};
+    let mut hasher = blake2::Blake2bVar::new(16).expect("16 is a blake2b size");
+    hasher.update(public);
+    let mut hash = [0u8; 16];
+    hasher.finalize_variable(&mut hash).expect("16 bytes out");
+    let mut location = [hash[0], hash[1], hash[2], hash[3]];
+    for i in (4..16).step_by(4) {
+        for j in 0..4 {
+            location[j] ^= hash[i + j];
+        }
+    }
+    let mut raw = Vec::with_capacity(39);
+    raw.extend_from_slice(&[0x84, 0x20, 0x24]);
+    raw.extend_from_slice(public);
+    raw.extend_from_slice(&location);
+    format!("u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+}
+
+/// The tool's key, made on first use and kept in its folder. It signs
+/// nothing a person relies on: it is how the Vault knows this program.
+pub fn tool_agent_key(home: &Path) -> Result<String, String> {
+    let path = home.join("tool.key");
+    let seed: [u8; 32] = match std::fs::read_to_string(&path) {
+        Ok(text) => hex::decode(text.trim()).ok().and_then(|b| b.try_into().ok()).ok_or(format!("{} is not this tool's key; move it away and connect again", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+            write_private(&path, format!("{}\n", hex::encode(seed)).as_bytes())?;
+            seed
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    Ok(agent_key(&ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes()))
+}
+
+/// What the tool remembers between runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The client id the tool connects as.
+    pub client_id: Option<String>,
+    /// The link token the Vault gave, by the identity that gave it: a
+    /// Vault with several identities has a connection under each.
+    pub links: BTreeMap<String, String>,
+}
+
+impl Kept {
+    pub fn path(home: &Path) -> PathBuf {
+        home.join("connection.json")
+    }
+
+    pub fn load(home: &Path) -> Kept {
+        let Some(v) = std::fs::read_to_string(Kept::path(home)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            return Kept::default();
+        };
+        Kept {
+            client_id: v["client_id"].as_str().filter(|c| !c.is_empty()).map(String::from),
+            links: v["links"].as_object().map(|m| m.iter().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect()).unwrap_or_default(),
+        }
+    }
+
+    pub fn save(&self, home: &Path) -> Result<(), String> {
+        let v = serde_json::json!({ "client_id": self.client_id, "links": self.links });
+        write_private(&Kept::path(home), format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()).as_bytes())
+    }
+}
+
+/// The client id to use: the one given now, else the one remembered, else
+/// the one in the environment, else the tool's own.
+pub fn client_id(given: Option<&str>, kept: &Kept, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    given
+        .map(String::from)
+        .or_else(|| env("FLOWSTA_CLI_CLIENT_ID"))
+        .or_else(|| kept.client_id.clone())
+        .or_else(|| DEFAULT_CLIENT_ID.map(String::from))
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+}
+
+/// The SHA-256 of a file, as lowercase hex, read in pieces.
+pub fn file_sha256(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| format!("{}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Which kind of manifest this is: a release manifest names an app.
+pub fn kind_of(manifest: &Value) -> Kind {
+    if manifest.get("app").is_some() {
+        Kind::Release
+    } else {
+        Kind::Node
+    }
+}
+
+/// A manifest read from a file.
+pub fn read_manifest(path: &Path) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
+    if !v.is_object() {
+        return Err(format!("{} is not a manifest", path.display()));
+    }
+    Ok(v)
+}
+
+/// Where a signed manifest is written when no place is named: over the
+/// file when it already carried a signature (a signature is being added),
+/// else beside it as `<name>.signed.json`.
+pub fn signed_path(input: &Path, had_signature: bool) -> PathBuf {
+    if had_signature {
+        return input.to_path_buf();
+    }
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("manifest");
+    input.with_file_name(format!("{stem}.signed.json"))
+}
+
+/// The signature the Vault answered with, as standard base64 (an older
+/// Vault answered in hex).
+pub fn signature_base64(answer: &str) -> Option<String> {
+    use base64::Engine;
+    let bytes = if answer.len() == 128 && answer.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex::decode(answer).ok()?
+    } else {
+        base64::engine::general_purpose::STANDARD.decode(answer).ok()?
+    };
+    (bytes.len() == 64).then(|| base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+#[cfg(test)]
+mod tests;
