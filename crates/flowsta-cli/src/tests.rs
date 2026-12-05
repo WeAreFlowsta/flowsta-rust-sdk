@@ -19,8 +19,10 @@ fn the_commands_read_as_written() {
     assert_eq!(command("whoami"), Command::Status);
     assert_eq!(command("connect"), Command::Connect { client_id: None });
     assert_eq!(command("connect --client-id flowsta_app_1"), Command::Connect { client_id: Some("flowsta_app_1".into()) });
-    assert_eq!(command("sign a.pdf"), Command::Sign { file: PathBuf::from("a.pdf"), note: None, publish: true });
-    assert_eq!(command("sign --no-publish a.pdf --note final"), Command::Sign { file: PathBuf::from("a.pdf"), note: Some("final".into()), publish: false });
+    assert_eq!(command("sign a.pdf"), Command::Sign { file: PathBuf::from("a.pdf"), note: None, publish: true, later: false });
+    assert_eq!(command("sign a.pdf --later"), Command::Sign { file: PathBuf::from("a.pdf"), note: None, publish: true, later: true });
+    assert_eq!(command("request sign-1796445144-00ff"), Command::Request { id: "sign-1796445144-00ff".into() });
+    assert_eq!(command("sign --no-publish a.pdf --note final"), Command::Sign { file: PathBuf::from("a.pdf"), note: Some("final".into()), publish: false, later: false });
     assert_eq!(command("verify a.pdf"), Command::Verify { file: PathBuf::from("a.pdf") });
     assert_eq!(command("manifest sign m.json --out s.json"), Command::ManifestSign { file: PathBuf::from("m.json"), out: Some(PathBuf::from("s.json")) });
     assert_eq!(
@@ -59,6 +61,11 @@ fn a_mistake_is_said_not_guessed() {
         "manifest verify m.json --needed 0",
         "manifest verify m.json --needed 2",
         "connect --no-publish",
+        "verify a --later",
+        "request",
+        "request a b",
+        "request ../status",
+        "request a?b=c",
     ] {
         assert!(parse(&args(line)).is_err(), "{line}");
     }
@@ -174,4 +181,27 @@ fn a_moment_is_written_for_a_person() {
     assert_eq!(when(&serde_json::json!("2026-12-05T03:52:24Z")).as_deref(), Some("2026-12-05T03:52:24Z"));
     assert_eq!(when(&serde_json::Value::Null), None);
     assert_eq!(when(&serde_json::json!("")), None);
+}
+
+#[test]
+fn where_a_request_stands() {
+    assert_eq!(Standing::of("waiting_unlock"), Standing::WaitingForUnlock);
+    assert_eq!(Standing::of("awaiting_approval"), Standing::WaitingForYou);
+    assert_eq!(Standing::of("preparing"), Standing::Working);
+    assert_eq!(Standing::of("publishing"), Standing::Working);
+    assert_eq!(Standing::of("a stage from a later Vault"), Standing::Working);
+    assert_eq!(Standing::of("done"), Standing::Done);
+    assert_eq!(Standing::of("failed"), Standing::Failed);
+    assert!(Standing::Done.settled() && Standing::Failed.settled());
+    assert!(!Standing::WaitingForYou.settled() && !Standing::Working.settled());
+    assert_eq!(Standing::WaitingForUnlock.word(), "waiting");
+    assert_eq!(Standing::Done.word(), "signed");
+}
+
+#[test]
+fn a_request_id_is_letters_digits_and_dashes() {
+    assert!(is_request_id("sign-1796445144-5f3a9c0e5f3a9c0e5f3a9c0e5f3a9c0e"));
+    assert!(!is_request_id(""));
+    assert!(!is_request_id("a/b"));
+    assert!(!is_request_id(&"a".repeat(97)));
 }
