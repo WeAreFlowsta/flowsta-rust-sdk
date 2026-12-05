@@ -164,3 +164,14 @@ fn a_signature_in_hex_or_base64_comes_out_as_base64() {
     assert_eq!(signature_base64("short"), None);
     assert_eq!(signature_base64(&base64::engine::general_purpose::STANDARD.encode([7u8; 63])), None);
 }
+
+#[test]
+fn a_moment_is_written_for_a_person() {
+    assert_eq!(when(&serde_json::json!("1796445144000")).as_deref(), Some("2026-12-05 04:32 UTC"));
+    assert_eq!(when(&serde_json::json!(1796445144000i64)).as_deref(), Some("2026-12-05 04:32 UTC"));
+    assert_eq!(when(&serde_json::json!(1796445144)).as_deref(), Some("2026-12-05 04:32 UTC"), "seconds");
+    assert_eq!(when(&serde_json::json!(951782400000i64)).as_deref(), Some("2000-02-29 00:00 UTC"), "a leap day");
+    assert_eq!(when(&serde_json::json!("2026-12-05T03:52:24Z")).as_deref(), Some("2026-12-05T03:52:24Z"));
+    assert_eq!(when(&serde_json::Value::Null), None);
+    assert_eq!(when(&serde_json::json!("")), None);
+}
