@@ -175,6 +175,28 @@ implementation in another language can be checked against this one.
 Flowsta Vault does not hand apps a certificate yet. This crate is the
 checker, published first so it can be read and tested.
 
+
+### `flowsta-manifest`
+
+What is signed when a Flowsta manifest is signed, and the check that enough
+trusted identities signed it. Two kinds: a release manifest (one release of
+one app on one channel) and a node manifest (what a Flowsta node runs).
+
+- `canonical_json`, `statement`: the bytes and the short statement a
+  signature covers, the same as the JavaScript tools give.
+- `verify(kind, &manifest, &trusted, threshold)`: passes when at least
+  `threshold` different identities from `trusted` signed. The first
+  signature keeps its old place in `signature`, later ones sit in
+  `signature.also`, so a checker from before still reads the manifest.
+- `attach`: put a checked signature on a manifest.
+
+It knows nothing about what a manifest says (files, versions, images):
+each checker keeps its own rules for that.
+
+```toml
+flowsta-manifest = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
+```
+
 ### Not here yet
 
 - The record the sign-in writes on the app's Holochain network, and reading
@@ -185,7 +207,7 @@ checker, published first so it can be read and tested.
 
 ## Status
 
-`flowsta-vault-client` 0.2.2, `flowsta-certificates` 0.1.0. The API can still change before 1.0; pin a commit.
+`flowsta-vault-client` 0.2.2, `flowsta-certificates` 0.1.0, `flowsta-manifest` 0.1.0. The API can still change before 1.0; pin a commit.
 
 Since 0.1: `VaultConfig` has a new field, `client_id` (add
 `client_id: None` to keep an app as it was); `VaultClient` carries a link
