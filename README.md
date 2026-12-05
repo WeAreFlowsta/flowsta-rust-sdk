@@ -207,6 +207,8 @@ match check(&document) {
 | `statement`, `check_signed` | What a signature on an agreement is over, and the check of one signed record (made, signed, declined, withdrawn, ended), by the identity's own key or by a device with its certificate. |
 | `standing` | Where an agreement stands from its records: waiting, partly signed, in force, declined, withdrawn, expired, ending, ended. |
 | `read_file`, `write_file` | The document with its signed records, as one file. |
+| `write_proof`, `read_proof`, `check_proof` | The proof of an agreement, as one file: the document, its signed records, and for each seal shown the way from a signature to the seal's public record. `Proven::says` writes what it proves as sentences. |
+| `sealed_of_signature` | The 32 bytes a seal of a signature is worked out from. |
 
 An AI can be named in an agreement, with what it may do, until when, and the
 party who answers for it. It never signs: a document that lists a named AI

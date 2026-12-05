@@ -447,3 +447,73 @@ fn a_seals_public_record_is_checked() {
     assert!(check_seal(&PublicSeal { sealed_at: at + 1, ..own.clone() }, &NoRecords).is_err());
     assert!(check_seal(&PublicSeal { root: [0xac; 32], ..own }, &NoRecords).is_err());
 }
+
+#[test]
+fn a_proof_shows_who_signed_what_and_each_seals_date() {
+    let agreement = check(&design()).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let records = vec![record(&agreement, Act::Made, &ACME, t), record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Sign, &DANA, t + DAY)];
+    let signature = |record: &Value| Signed::from_value(record).unwrap().signature;
+
+    // Dana sealed her signature with two other things that day.
+    let key = [9u8; 32];
+    let sealed = sealed_of_signature(&agreement.hash, &signature(&records[2]));
+    // Fixed: the Vault seals this value and every checker works it out the same way.
+    assert_eq!(hex::encode(sealed_of_signature("aa", &[1, 2, 3])), "a291a68b7d06c2945f7061c576fd26499d1864210c8484667c5477e82c7bd16b");
+    let things = [[5u8; 32], sealed, [6u8; 32]];
+    let leaves: Vec<[u8; 32]> = things.iter().map(|thing| seal_leaf(thing, &seal_secret(&key, thing))).collect();
+    let (root, steps) = seal_tree(&leaves, 1).unwrap();
+    let sealed_at = t + 2 * DAY;
+    let shown = ShownSeal { signer: did(&DANA), root, sealed_at, proof: SealProof { secret: seal_secret(&key, &sealed), steps } };
+
+    let text = write_proof(&design(), &records, &[shown.clone()]);
+    assert!(text.starts_with("{\n  \"needs\": \"This is the proof of a Flowsta agreement."));
+    let file = read_proof(&text).unwrap();
+    assert_eq!((file.agreement.hash.clone(), file.signed.len(), file.seals.clone()), (agreement.hash.clone(), 3, vec![shown.clone()]));
+
+    let identity = public_key(&DANA);
+    let on_record = PublicSeal { root, identity, sealed_at, writer: identity, signature: SigningKey::from_bytes(&DANA).sign(seal_statement(&root, &identity, sealed_at).as_bytes()).to_bytes().to_vec(), certificate: None };
+    let found = |_: &[u8; 32]| vec![on_record.clone()];
+    let nothing = |_: &[u8; 32]| Vec::new();
+    let someone_elses = |_: &[u8; 32]| {
+        let other = public_key(&SAM);
+        vec![PublicSeal { identity: other, writer: other, signature: SigningKey::from_bytes(&SAM).sign(seal_statement(&root, &other, sealed_at).as_bytes()).to_bytes().to_vec(), ..on_record.clone() }]
+    };
+
+    let proven = check_proof(&file, &NoRecords, Some(&found));
+    assert_eq!((proven.records.len(), proven.refused), (3, 0));
+    assert_eq!(proven.seals, vec![(did(&DANA), SealFinding::Sealed { sealed_at, removal_checked: true })], "sealed by the identity's own key: no device to have been removed");
+    // Sealed by a device: whether it was still hers is known only with her records.
+    let certificate = DeviceCertificate::issue(&DANA, public_key(&DEVICE), "install-1", &[Capability::Login, Capability::Sign], t);
+    let by_device = PublicSeal { writer: public_key(&DEVICE), signature: SigningKey::from_bytes(&DEVICE).sign(seal_statement(&root, &identity, sealed_at).as_bytes()).to_bytes().to_vec(), certificate: Some(certificate), ..on_record.clone() };
+    let found_device = |_: &[u8; 32]| vec![by_device.clone()];
+    assert_eq!(check_proof(&file, &NoRecords, Some(&found_device)).seals[0].1, SealFinding::Sealed { sealed_at, removal_checked: false });
+    assert_eq!(check_proof(&file, &Book { removed_at: None }, Some(&found_device)).seals[0].1, SealFinding::Sealed { sealed_at, removal_checked: true });
+    assert_eq!(check_proof(&file, &Book { removed_at: Some(sealed_at - 1) }, Some(&found_device)).seals[0].1, SealFinding::NotOnRecord, "sealed after the device was removed proves no date");
+    assert_eq!(check_proof(&file, &NoRecords, None).seals[0].1, SealFinding::NotLookedUp);
+    assert_eq!(check_proof(&file, &NoRecords, Some(&nothing)).seals[0].1, SealFinding::NotOnRecord);
+    assert_eq!(check_proof(&file, &NoRecords, Some(&someone_elses)).seals[0].1, SealFinding::NotOnRecord, "another identity's seal of the same root is not hers");
+
+    // The same seal shown for Acme's signature, or for a text that was changed, leads nowhere.
+    let for_acme = ProofFile { seals: vec![ShownSeal { signer: did(&ACME), ..shown.clone() }], ..file.clone() };
+    assert_eq!(check_proof(&for_acme, &NoRecords, Some(&found)).seals[0].1, SealFinding::DoesNotLead);
+    let for_sam = ProofFile { seals: vec![ShownSeal { signer: did(&SAM), ..shown.clone() }], ..file.clone() };
+    assert_eq!(check_proof(&for_sam, &NoRecords, Some(&found)).seals[0].1, SealFinding::NoSignature);
+    let mut altered = records.clone();
+    altered[2]["at"] = json!(t + DAY + 1);
+    let changed = ProofFile { signed: altered, ..file.clone() };
+    let proven_changed = check_proof(&changed, &NoRecords, Some(&found));
+    assert_eq!((proven_changed.refused, proven_changed.seals[0].1.clone()), (1, SealFinding::NoSignature));
+
+    let says = proven.says(&|did: &str| if did == crate::tests::did(&DANA) { "@dana".into() } else { "@acme".into() });
+    assert_eq!(says.len(), 5);
+    assert!(says[2].starts_with("@dana signed exactly this text (2027-01-07 12:00 UTC"));
+    assert!(says[3].starts_with("@dana's signature was sealed on the public record on 2027-01-08 12:00 UTC"), "{}", says[3]);
+    assert!(says[4].starts_with("This does not prove the agreement is still in force"));
+    assert!(proven_changed.says(&|_: &str| "x".into()).iter().any(|line| line.starts_with("1 record in the file could not be checked and was left out.")));
+
+    // What a proof file refuses.
+    assert!(read_proof(&write_file(&design(), &records)).is_err(), "an agreement file is not a proof");
+    assert!(read_proof(&text.replace("\"seals\"", "\"extra\": 1, \"seals\"")).unwrap_err()[0].says.contains("not part of a proof file"));
+    assert!(read_proof(&text.replace(&hex::encode(root), "zz")).unwrap_err()[0].at.starts_with("seals[0]"));
+}
