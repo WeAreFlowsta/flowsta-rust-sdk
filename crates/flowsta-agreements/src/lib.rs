@@ -50,6 +50,12 @@
 //! [`check_signed`], and [`standing`] works out from the records where the
 //! agreement stands.
 //!
+//! # Seals
+//!
+//! A seal is public proof of a date that shows neither what was sealed nor
+//! with whom. [`seal_leaf`], [`seal_tree`] and [`SealProof`] are the
+//! arithmetic; [`check_seal`] checks a seal's public record.
+//!
 //! # Kept for later
 //!
 //! The blocks `roles`, `who_may`, `keeping`, `payment` and `shares` have a
@@ -59,6 +65,7 @@
 mod check;
 mod file;
 mod moment;
+mod seal;
 mod signed;
 mod summary;
 #[cfg(test)]
@@ -67,6 +74,7 @@ mod tests;
 pub use check::*;
 pub use file::*;
 pub use moment::{utc_text, Moment};
+pub use seal::*;
 pub use signed::*;
 pub use summary::*;
 
