@@ -195,6 +195,7 @@ impl Proven {
                 Act::Decline => format!("{who} declined it ({when}, by their own clock)."),
                 Act::Withdraw => format!("{who} withdrew it ({when}, by their own clock)."),
                 Act::End => format!("{who} ended it ({when}, by their own clock)."),
+                Act::Review => format!("{who} looked at it again ({when}, by their own clock)."),
             });
         }
         if self.refused > 0 {

@@ -599,3 +599,48 @@ fn a_cover_cannot_be_claimed_where_none_was_given() {
     on_a_decline["covered"] = json!(true);
     assert!(Signed::from_value(&on_a_decline).is_err());
 }
+
+#[test]
+fn a_review_is_asked_each_period_and_answered_by_a_record() {
+    let mut document = design();
+    document["blocks"].as_array_mut().unwrap().insert(2, json!({ "block": "review", "every_days": 30 }));
+    document["blocks"][1] = json!({ "block": "dates", "from": "2027-01-10T00:00:00Z" });
+    let agreement = check(&document).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let both = vec![record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Sign, &DANA, t + DAY)];
+    let look = |records: &[Value], now: u64| {
+        let checked = checked(&agreement, records);
+        review(&agreement, &checked, &standing(&agreement, &checked, now, &no_teams), now)
+    };
+    let complete = t + DAY;
+
+    // Not in force: nothing to review. No review block: nothing either.
+    assert_eq!(look(&both[..1], t), None);
+    let plain = check(&design()).unwrap();
+    let plain_records = [record(&plain, Act::Sign, &ACME, t), record(&plain, Act::Sign, &DANA, t + DAY)];
+    let plain_checked = checked(&plain, &plain_records);
+    assert_eq!(review(&plain, &plain_checked, &standing(&plain, &plain_checked, t + 2 * DAY, &no_teams), t + 2 * DAY), None);
+
+    // In the first period nobody has been asked; the first asking is 30 days after it came into force.
+    let first = look(&both, complete + 5 * DAY).unwrap();
+    assert_eq!((first.asked_at, first.next_at), (None, complete + 30 * DAY));
+    assert!(first.looked.iter().all(|(_, at)| at.is_none()));
+
+    // Day 31: asked. Dana looks; Acme has not.
+    let mut records = both.clone();
+    records.push(record(&agreement, Act::Review, &DANA, complete + 31 * DAY));
+    let asked = look(&records, complete + 32 * DAY).unwrap();
+    assert_eq!((asked.asked_at, asked.next_at), (Some(complete + 30 * DAY), complete + 60 * DAY));
+    assert_eq!(asked.looked.iter().map(|(_, at)| *at).collect::<Vec<_>>(), [None, Some(complete + 31 * DAY)]);
+    // It stays in force whoever looks or does not.
+    assert_eq!(standing(&agreement, &checked(&agreement, &records), complete + 32 * DAY, &no_teams).state, State::InForce);
+
+    // The next period asks again: last period's look does not answer it.
+    let again = look(&records, complete + 61 * DAY).unwrap();
+    assert_eq!(again.asked_at, Some(complete + 60 * DAY));
+    assert!(again.looked.iter().all(|(_, at)| at.is_none()));
+
+    // Only a party can say they looked.
+    let stranger = record(&agreement, Act::Review, &[9; 32], complete + 31 * DAY);
+    assert!(check_signed(&agreement, &stranger, &NoRecords).is_err());
+}
