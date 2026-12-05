@@ -197,6 +197,36 @@ each checker keeps its own rules for that.
 flowsta-manifest = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
 ```
 
+### `flowsta`, the command-line tool (`flowsta-cli`)
+
+A program that asks the Flowsta Vault running on the same computer to sign,
+and checks signatures. It holds no identity key: every signature is
+approved in the Vault's own window, and the tool waits for the answer.
+
+```sh
+cargo install --git https://github.com/WeAreFlowsta/flowsta-rust-sdk flowsta-cli
+```
+
+| Command | What it does |
+|---|---|
+| `flowsta status` | Is the Vault running and unlocked, and is this tool connected. |
+| `flowsta connect` | Connects the tool to the Vault, once. The person allows it in the Vault. |
+| `flowsta sign <file>` | Signs a file as the person. Only the file's SHA-256 leaves the tool. `--note` adds a note, `--no-publish` returns the signature without publishing it. |
+| `flowsta verify <file>` | Who has signed this file. Looks up the file's hash; the file is never sent. Needs no Vault. |
+| `flowsta manifest sign <file>` | Signs a release or node manifest. A manifest that is already signed gains this signature beside the others. |
+| `flowsta manifest verify <file>` | Checks a manifest against the identities named with `--signer`, `--needed` of them. Needs no Vault. |
+| `flowsta manifest statement <file>` | Prints the statement a manifest's signatures cover. |
+
+Every command takes `--json`, and exits 0 only when the answer is the good
+one (signed, verified, connected), so a script can stand on it.
+
+The tool keeps three things in its own folder (`~/.config/flowsta/cli`, or
+`FLOWSTA_CLI_HOME`), readable by this account only: a key of its own, which
+is how the Vault tells this program from another and which signs nothing a
+person relies on; the client id it connects as; and the link token the
+Vault gave it. Removing the tool under Connections in the Vault ends what
+it can ask for.
+
 ### Not here yet
 
 - The record the sign-in writes on the app's Holochain network, and reading
@@ -207,7 +237,7 @@ flowsta-manifest = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", r
 
 ## Status
 
-`flowsta-vault-client` 0.2.2, `flowsta-certificates` 0.1.0, `flowsta-manifest` 0.1.0. The API can still change before 1.0; pin a commit.
+`flowsta-vault-client` 0.2.2, `flowsta-certificates` 0.1.0, `flowsta-manifest` 0.1.0, `flowsta-cli` 0.1.0. The API can still change before 1.0; pin a commit.
 
 Since 0.1: `VaultConfig` has a new field, `client_id` (add
 `client_id: None` to keep an app as it was); `VaultClient` carries a link

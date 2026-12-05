@@ -1,0 +1,166 @@
+use super::*;
+use std::path::PathBuf;
+
+fn args(line: &str) -> Vec<String> {
+    line.split_whitespace().map(String::from).collect()
+}
+
+fn command(line: &str) -> Command {
+    parse(&args(line)).unwrap().0
+}
+
+#[test]
+fn the_commands_read_as_written() {
+    assert_eq!(command(""), Command::Help);
+    assert_eq!(command("--help"), Command::Help);
+    assert_eq!(command("sign --help"), Command::Help);
+    assert_eq!(command("--version"), Command::Version);
+    assert_eq!(command("status"), Command::Status);
+    assert_eq!(command("whoami"), Command::Status);
+    assert_eq!(command("connect"), Command::Connect { client_id: None });
+    assert_eq!(command("connect --client-id flowsta_app_1"), Command::Connect { client_id: Some("flowsta_app_1".into()) });
+    assert_eq!(command("sign a.pdf"), Command::Sign { file: PathBuf::from("a.pdf"), note: None, publish: true });
+    assert_eq!(command("sign --no-publish a.pdf --note final"), Command::Sign { file: PathBuf::from("a.pdf"), note: Some("final".into()), publish: false });
+    assert_eq!(command("verify a.pdf"), Command::Verify { file: PathBuf::from("a.pdf") });
+    assert_eq!(command("manifest sign m.json --out s.json"), Command::ManifestSign { file: PathBuf::from("m.json"), out: Some(PathBuf::from("s.json")) });
+    assert_eq!(
+        command("manifest verify m.json --signer did:flowsta:a --signer did:flowsta:b --needed 2"),
+        Command::ManifestVerify { file: PathBuf::from("m.json"), signers: vec!["did:flowsta:a".into(), "did:flowsta:b".into()], needed: 2 }
+    );
+    assert_eq!(command("manifest verify m.json"), Command::ManifestVerify { file: PathBuf::from("m.json"), signers: vec![], needed: 1 });
+    assert_eq!(command("manifest statement m.json"), Command::ManifestStatement { file: PathBuf::from("m.json") });
+}
+
+#[test]
+fn the_options_for_every_command() {
+    let (_, o) = parse(&args("status --json --vault-port 27778 --api https://staging.example/")).unwrap();
+    assert_eq!(o, Options { json: true, vault_port: Some(27778), api: "https://staging.example".into() });
+    let (_, o) = parse(&args("status")).unwrap();
+    assert_eq!(o, Options { json: false, vault_port: None, api: DEFAULT_API.into() });
+    assert!(parse(&args("status --api http://elsewhere.example")).is_err(), "a lookup goes over https");
+    assert!(parse(&args("status --api http://localhost:3000")).is_ok());
+    assert!(parse(&args("status --vault-port many")).is_err());
+}
+
+#[test]
+fn a_mistake_is_said_not_guessed() {
+    for line in [
+        "sign",
+        "sign a b",
+        "sign a --out b",
+        "verify a --note x",
+        "status extra",
+        "manifest",
+        "manifest sing m.json",
+        "frobnicate",
+        "sign a --frob",
+        "sign a --note",
+        "sign a --note x --note y",
+        "manifest verify m.json --needed 0",
+        "manifest verify m.json --needed 2",
+        "connect --no-publish",
+    ] {
+        assert!(parse(&args(line)).is_err(), "{line}");
+    }
+    let long = "x".repeat(281);
+    assert!(parse(&["sign".into(), "a".into(), "--note".into(), long]).is_err());
+}
+
+#[test]
+fn the_tools_key_is_written_as_the_vault_names_an_app() {
+    // The key 00 01 .. 1f as the Holochain client library writes it: the
+    // last four bytes are worked out from the 32 before them.
+    let public: [u8; 32] = std::array::from_fn(|i| i as u8);
+    assert_eq!(agent_key(&public), "uhCAkAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh-yNE02");
+}
+
+#[test]
+fn the_key_is_made_once_and_kept_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("cli");
+    let first = tool_agent_key(&home).unwrap();
+    assert!(first.starts_with("uhCAk") && first.len() == 53);
+    assert_eq!(tool_agent_key(&home).unwrap(), first, "the same key on the next run");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(home.join("tool.key")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    std::fs::write(home.join("tool.key"), "not a key").unwrap();
+    assert!(tool_agent_key(&home).is_err(), "a damaged key is said, never silently replaced");
+}
+
+#[test]
+fn what_is_kept_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(Kept::load(dir.path()), Kept::default());
+    let mut kept = Kept { client_id: Some("flowsta_app_1".into()), links: Default::default() };
+    kept.links.insert("uhCAkOne".into(), "token-one".into());
+    kept.links.insert("uhCAkTwo".into(), "token-two".into());
+    kept.save(dir.path()).unwrap();
+    assert_eq!(Kept::load(dir.path()), kept);
+    std::fs::write(Kept::path(dir.path()), "{ not json").unwrap();
+    assert_eq!(Kept::load(dir.path()), Kept::default());
+}
+
+#[test]
+fn the_client_id_given_now_wins() {
+    let kept = Kept { client_id: Some("kept".into()), links: Default::default() };
+    let none = |_: &str| None;
+    let env = |name: &str| (name == "FLOWSTA_CLI_CLIENT_ID").then(|| "from-env".to_string());
+    assert_eq!(client_id(Some("given"), &kept, &env).as_deref(), Some("given"));
+    assert_eq!(client_id(None, &kept, &env).as_deref(), Some("from-env"));
+    assert_eq!(client_id(None, &kept, &none).as_deref(), Some("kept"));
+    assert_eq!(client_id(None, &Kept::default(), &none).as_deref(), DEFAULT_CLIENT_ID);
+    assert_eq!(client_id(Some("  "), &Kept::default(), &none), None);
+}
+
+#[test]
+fn the_tools_folder() {
+    let set = |name: &str| (name == "FLOWSTA_CLI_HOME").then(|| "/somewhere/else".to_string());
+    assert_eq!(home(&set).unwrap(), PathBuf::from("/somewhere/else"));
+    #[cfg(not(windows))]
+    {
+        let plain = |name: &str| (name == "HOME").then(|| "/home/someone".to_string());
+        assert_eq!(home(&plain).unwrap(), PathBuf::from("/home/someone/.config/flowsta/cli"));
+        let xdg = |name: &str| (name == "XDG_CONFIG_HOME").then(|| "/cfg".to_string());
+        assert_eq!(home(&xdg).unwrap(), PathBuf::from("/cfg/flowsta/cli"));
+    }
+    assert!(home(&|_| None).is_err());
+}
+
+#[test]
+fn a_file_is_hashed_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, b"abc").unwrap();
+    assert_eq!(file_sha256(&path).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    let big = dir.path().join("big");
+    std::fs::write(&big, vec![0u8; 200_000]).unwrap();
+    assert_eq!(file_sha256(&big).unwrap().len(), 64);
+    assert!(file_sha256(dir.path()).is_err(), "a folder is not a file");
+    assert!(file_sha256(&dir.path().join("missing")).is_err());
+}
+
+#[test]
+fn a_manifest_that_names_an_app_is_a_release() {
+    assert_eq!(kind_of(&serde_json::json!({ "app": "com.example.app", "channel": "stable" })), Kind::Release);
+    assert_eq!(kind_of(&serde_json::json!({ "channel": "stable", "generations": [] })), Kind::Node);
+}
+
+#[test]
+fn where_the_signed_manifest_goes() {
+    assert_eq!(signed_path(&PathBuf::from("manifest/stable.json"), false), PathBuf::from("manifest/stable.signed.json"));
+    assert_eq!(signed_path(&PathBuf::from("manifest/stable.signed.json"), true), PathBuf::from("manifest/stable.signed.json"));
+}
+
+#[test]
+fn a_signature_in_hex_or_base64_comes_out_as_base64() {
+    use base64::Engine;
+    let bytes = [7u8; 64];
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    assert_eq!(signature_base64(&b64).as_deref(), Some(b64.as_str()));
+    assert_eq!(signature_base64(&hex::encode(bytes)).as_deref(), Some(b64.as_str()));
+    assert_eq!(signature_base64("short"), None);
+    assert_eq!(signature_base64(&base64::engine::general_purpose::STANDARD.encode([7u8; 63])), None);
+}
