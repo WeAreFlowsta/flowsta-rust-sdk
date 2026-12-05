@@ -275,6 +275,26 @@ mod tests {
         assert_eq!(read(&format::write_proof(&document, &[], &[]), NOW)["proves"], false);
     }
 
+    /// The two files `web/check.mjs` reads through the built module: an
+    /// agreement file one party signed, and the proof of it signed by both.
+    /// Write them again with `FLOWSTA_WRITE_FIXTURES=1 cargo test -p flowsta-agreements-web`.
+    #[test]
+    fn the_fixtures_the_page_check_reads_are_current() {
+        let document = design();
+        let agreement = format::check(&document).unwrap();
+        let (one, two) = (record(&agreement, &ACME, 1_799_200_000_000), record(&agreement, &DANA, 1_799_200_000_001));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/fixtures");
+        for (name, text) in [("design.flowsta-agreement", format::write_file(&document, &[one.clone()])), ("design.flowsta-proof", format::write_proof(&document, &[one, two], &[]))] {
+            let path = dir.join(name);
+            if std::env::var_os("FLOWSTA_WRITE_FIXTURES").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(&path, &text).unwrap();
+            }
+            let kept = std::fs::read_to_string(&path).unwrap_or_default();
+            assert_eq!(kept.replace("\r\n", "\n"), text, "{name} is out of date");
+        }
+    }
+
     #[test]
     fn the_browser_door_answers_the_same() {
         let text = design().to_string();
