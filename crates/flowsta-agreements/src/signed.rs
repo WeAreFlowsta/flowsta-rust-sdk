@@ -56,6 +56,9 @@ pub struct Signed {
     /// A name as stated by the signer. Shown as exactly that.
     pub stated_name: Option<String>,
     pub note: Option<String>,
+    /// On a signature: it draws on the maker's cover, because the signer
+    /// had none of their own signatures left (the agreement's `cover`).
+    pub covered: bool,
     /// The key that signed, when it is a device's and not the identity's own.
     pub device_key: Option<[u8; 32]>,
     pub certificate: Option<DeviceCertificate>,
@@ -69,14 +72,18 @@ pub struct Signed {
 /// ```
 ///
 /// The last part is SHA-256, in hex, of the canonical JSON of an object
-/// holding `username`, `stated_name` and `note`, each only when present.
+/// holding `username`, `stated_name` and `note`, each only when present,
+/// and `"covered": true` when the signature draws on the maker's cover.
 #[allow(clippy::too_many_arguments)]
-pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>) -> String {
+pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool) -> String {
     let mut rest = Map::new();
     for (key, value) in [("username", username), ("stated_name", stated_name), ("note", note)] {
         if let Some(value) = value {
             rest.insert(key.to_string(), Value::String(value.to_string()));
         }
+    }
+    if covered {
+        rest.insert("covered".into(), Value::Bool(true));
     }
     let rest = hex::encode(Sha256::digest(canonical_json(&Value::Object(rest)).as_bytes()));
     format!("flowsta-agreement-{}:v1:{agreement_hash}:{party}:{signer}:{at}:{rest}", act.as_str())
@@ -85,7 +92,7 @@ pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: 
 impl Signed {
     /// The text this record's signature is over, for the given agreement.
     pub fn statement(&self, agreement_hash: &str) -> String {
-        statement(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref())
+        statement(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered)
     }
 
     /// The record as JSON, as a file carries it.
@@ -101,6 +108,9 @@ impl Signed {
                 map.insert(key.into(), json!(value));
             }
         }
+        if self.covered {
+            map.insert("covered".into(), json!(true));
+        }
         if let Some(key) = &self.device_key {
             map.insert("device_key".into(), json!(b64.encode(key)));
         }
@@ -115,7 +125,7 @@ impl Signed {
     pub fn from_value(v: &Value) -> Result<Signed, String> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let map = v.as_object().ok_or("a signed record is an object")?;
-        const KNOWN: [&str; 10] = ["act", "party", "signer", "at", "username", "stated_name", "note", "device_key", "certificate", "signature"];
+        const KNOWN: [&str; 11] = ["act", "party", "signer", "at", "username", "stated_name", "note", "covered", "device_key", "certificate", "signature"];
         if let Some(key) = map.keys().find(|key| !KNOWN.contains(&key.as_str())) {
             return Err(format!("\"{key}\" is not part of a signed record"));
         }
@@ -144,6 +154,11 @@ impl Signed {
             }
         }
         let [username, stated_name, note] = words;
+        let covered = match map.get("covered") {
+            None => false,
+            Some(Value::Bool(true)) if act == Act::Sign => true,
+            Some(_) => return Err("\"covered\" can only be true, on a signature".into()),
+        };
         let device_key = match map.get("device_key") {
             None => None,
             Some(value) => Some(value.as_str().and_then(|text| b64.decode(text).ok()).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()).ok_or("\"device_key\" must be the 32 key bytes in base64")?),
@@ -153,7 +168,7 @@ impl Signed {
             Some(value) => Some(serde_json::from_value::<DeviceCertificate>(value.clone()).map_err(|_| "\"certificate\" is not a device certificate")?),
         };
         let signature = map.get("signature").and_then(Value::as_str).and_then(|text| b64.decode(text).ok()).filter(|bytes| bytes.len() == 64).ok_or("\"signature\" must be the 64 signature bytes in base64")?;
-        Ok(Signed { act, party, signer, at, username, stated_name, note, device_key, certificate, signature })
+        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, device_key, certificate, signature })
     }
 
     /// The team this record is for, when it is for one.
@@ -177,6 +192,8 @@ pub struct Checked {
 ///   that is a party; that the signer may sign for the team is the team's
 ///   own rule, checked by whoever holds the team's record);
 /// - a signature is dated inside the time the agreement can be signed;
+/// - a signature that draws on the maker's cover is on an agreement that
+///   has one, and is not the maker's own;
 /// - the signature is the identity's over [`statement`], or a device's with
 ///   the device's certificate, as `flowsta-certificates` checks it.
 ///
@@ -214,6 +231,9 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
         }
         if signed.at.saturating_add(CLOCK_ALLOWANCE_MS) < made_at {
             return Err("This signature is dated before the agreement was made.".into());
+        }
+        if signed.covered && (agreement.cover.is_none() || agreement.made_by.as_deref() == Some(signed.signer.as_str())) {
+            return Err("This signature says the maker covers it, and the agreement gives it no such cover.".into());
         }
     }
     let identity = did_key(&signed.signer).ok_or("the signer is not a Flowsta identity")?;
@@ -338,4 +358,67 @@ pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn
         _ => State::InForce,
     };
     Standing { state, parties, complete_at: Some(complete), ends_at }
+}
+
+/// One signature that counts on someone's allowance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counted {
+    /// The party the signature is for (an identity, or `team:<id>`).
+    pub party: String,
+    /// The identity that signed.
+    pub signer: String,
+    /// The identity whose allowance it counts on: the signer, or the maker
+    /// under the agreement's cover.
+    pub payer: String,
+}
+
+/// Whose allowance each signature on an agreement counts on.
+///
+/// Nothing counts until the agreement has come into force: an agreement
+/// that is declined, withdrawn or runs out costs nobody anything. Then
+/// every party's signature counts as one. It counts on the signer, unless
+/// the agreement carries the maker's cover and either the cover is for
+/// everyone or the signature says the signer had none left; the maker
+/// covers at most `up_to` signatures, the earliest first, and never needs
+/// a cover for their own.
+///
+/// Every holder of the same records works out the same list, so each
+/// Vault counts its own rows and no server is told who covered whom.
+pub fn counted(agreement: &Agreement, checked: &[Checked], team: &dyn Fn(&str, Act, &[&Checked]) -> Option<u64>) -> Vec<Counted> {
+    // Whether it ever came into force does not depend on the time asked at.
+    let standing = standing(agreement, checked, 0, team);
+    if standing.complete_at.is_none() {
+        return Vec::new();
+    }
+    let maker = agreement.made_by.as_deref();
+    // The signature that counts for each party: its earliest.
+    let mut rows: Vec<&Checked> = standing
+        .parties
+        .iter()
+        .filter_map(|(party, _)| {
+            checked
+                .iter()
+                .filter(|c| c.signed.act == Act::Sign)
+                .filter(|c| match party {
+                    Party::Person(did) => c.signed.team().is_none() && c.signed.signer == *did,
+                    Party::Team(id) => c.signed.team() == Some(id.as_str()),
+                    Party::Open(_) => false,
+                })
+                .min_by(|a, b| (a.signed.at, &a.signed.signer).cmp(&(b.signed.at, &b.signed.signer)))
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.signed.at, &a.signed.signer).cmp(&(b.signed.at, &b.signed.signer)));
+    let mut covered = 0u32;
+    rows.into_iter()
+        .map(|c| {
+            let by_maker = match (&agreement.cover, maker) {
+                (Some(cover), Some(maker)) if c.signed.signer != maker && (cover.everyone || c.signed.covered) && covered < cover.up_to => {
+                    covered += 1;
+                    Some(maker.to_string())
+                }
+                _ => None,
+            };
+            Counted { party: c.signed.party.clone(), signer: c.signed.signer.clone(), payer: by_maker.unwrap_or_else(|| c.signed.signer.clone()) }
+        })
+        .collect()
 }

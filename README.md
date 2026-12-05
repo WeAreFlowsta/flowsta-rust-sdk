@@ -206,6 +206,7 @@ match check(&document) {
 | `summary` | The sentences a person reads before signing. |
 | `statement`, `check_signed` | What a signature on an agreement is over, and the check of one signed record (made, signed, declined, withdrawn, ended), by the identity's own key or by a device with its certificate. |
 | `standing` | Where an agreement stands from its records: waiting, partly signed, in force, declined, withdrawn, expired, ending, ended. |
+| `counted` | Whose signature allowance each signature counts on, once the agreement is in force: the signer's own, or the maker's under the agreement's `cover`. Every holder of the records works out the same list, so no server is told who covered whom. |
 | `read_file`, `write_file` | The document with its signed records, as one file. |
 | `write_proof`, `read_proof`, `check_proof` | The proof of an agreement, as one file: the document, its signed records, and for each seal shown the way from a signature to the seal's public record. `Proven::says` writes what it proves as sentences. |
 | `sealed_of_signature` | The 32 bytes a seal of a signature is worked out from. |

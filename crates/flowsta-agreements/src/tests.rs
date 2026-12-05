@@ -55,7 +55,7 @@ fn refused(change: impl FnOnce(&mut Value), expect: &str) {
 
 fn record(agreement: &Agreement, act: Act, seed: &[u8; 32], at: u64) -> Value {
     let signer = did(seed);
-    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
     signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     signed.to_value()
 }
@@ -306,7 +306,7 @@ fn a_device_signs_with_its_certificate() {
         at: t,
         username: Some("dana".into()),
         stated_name: Some("Dana Okafor".into()),
-        note: None,
+        note: None, covered: false,
         device_key: Some(public_key(&DEVICE)),
         certificate: Some(certificate.clone()),
         signature: Vec::new(),
@@ -341,7 +341,7 @@ fn a_team_party_waits_for_the_teams_own_rule() {
     let t = ms("2027-01-06T12:00:00Z");
     // A member signs for the team. Whether they may is the team's own rule.
     let signer = did(&SAM);
-    let mut for_team = Signed { act: Act::Sign, party: format!("team:{team_id}"), signer, at: t, username: None, stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+    let mut for_team = Signed { act: Act::Sign, party: format!("team:{team_id}"), signer, at: t, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
     for_team.signature = SigningKey::from_bytes(&SAM).sign(for_team.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     let records = checked(&agreement, &[for_team.to_value(), record(&agreement, Act::Sign, &DANA, t)]);
 
@@ -516,4 +516,86 @@ fn a_proof_shows_who_signed_what_and_each_seals_date() {
     assert!(read_proof(&write_file(&design(), &records)).is_err(), "an agreement file is not a proof");
     assert!(read_proof(&text.replace("\"seals\"", "\"extra\": 1, \"seals\"")).unwrap_err()[0].says.contains("not part of a proof file"));
     assert!(read_proof(&text.replace(&hex::encode(root), "zz")).unwrap_err()[0].at.starts_with("seals[0]"));
+}
+
+fn covered_record(agreement: &Agreement, seed: &[u8; 32], at: u64) -> Value {
+    let signer = did(seed);
+    let mut signed = Signed { act: Act::Sign, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: true, device_key: None, certificate: None, signature: Vec::new() };
+    signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    signed.to_value()
+}
+
+fn with_cover(when: &str, up_to: u64) -> Agreement {
+    let mut document = design();
+    document["cover"] = json!({ "when": when, "up_to": up_to });
+    check(&document).expect("a good document")
+}
+
+#[test]
+fn a_signature_counts_once_the_agreement_is_in_force() {
+    let agreement = check(&design()).unwrap();
+    let t = ms("2027-01-06T09:00:00Z");
+    let one = checked(&agreement, &[record(&agreement, Act::Sign, &ACME, t)]);
+    assert!(counted(&agreement, &one, &no_teams).is_empty(), "one of two signed: nothing counts yet");
+    let both = checked(&agreement, &[record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Sign, &DANA, t + 1)]);
+    let rows = counted(&agreement, &both, &no_teams);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.payer == row.signer), "no cover: each on their own");
+    // Declined: nobody pays.
+    let declined = checked(&agreement, &[record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Decline, &DANA, t + 1)]);
+    assert!(counted(&agreement, &declined, &no_teams).is_empty());
+    // An ending later does not undo the count.
+    let ended = checked(&agreement, &[record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Sign, &DANA, t + 1), record(&agreement, Act::End, &DANA, t + 2)]);
+    assert_eq!(counted(&agreement, &ended, &no_teams).len(), 2);
+}
+
+#[test]
+fn the_makers_cover_pays_for_a_signer_who_is_out() {
+    let agreement = with_cover("signer_is_out", 1);
+    let t = ms("2027-01-06T09:00:00Z");
+    // Dana had her own: she pays for hers.
+    let own = checked(&agreement, &[record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Sign, &DANA, t + 1)]);
+    assert!(counted(&agreement, &own, &no_teams).iter().all(|row| row.payer == row.signer));
+    // Dana was out and said so in what she signed: the maker pays for hers.
+    let out = checked(&agreement, &[record(&agreement, Act::Sign, &ACME, t), covered_record(&agreement, &DANA, t + 1)]);
+    let rows = counted(&agreement, &out, &no_teams);
+    assert_eq!(rows.iter().filter(|row| row.payer == did(&ACME)).count(), 2, "the maker's own and Dana's");
+    assert_eq!(rows.iter().find(|row| row.signer == did(&DANA)).unwrap().payer, did(&ACME));
+}
+
+#[test]
+fn a_cover_for_everyone_needs_no_mark_and_stops_at_its_limit() {
+    let t = ms("2027-01-06T09:00:00Z");
+    let agreement = with_cover("always", 1);
+    let both = checked(&agreement, &[record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Sign, &DANA, t + 1)]);
+    assert!(counted(&agreement, &both, &no_teams).iter().all(|row| row.payer == did(&ACME)));
+    // Three parties, a cover of one: the earlier of the other two is covered.
+    let mut document = design();
+    document["blocks"][0]["roles"]["contractor"] = json!([did(&DANA), did(&DEVICE)]);
+    document["cover"] = json!({ "when": "always", "up_to": 1 });
+    let agreement = check(&document).unwrap();
+    let all = checked(&agreement, &[record(&agreement, Act::Sign, &DEVICE, t + 5), record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Sign, &DANA, t + 9)]);
+    let rows = counted(&agreement, &all, &no_teams);
+    assert_eq!(rows.iter().find(|row| row.signer == did(&DEVICE)).unwrap().payer, did(&ACME));
+    assert_eq!(rows.iter().find(|row| row.signer == did(&DANA)).unwrap().payer, did(&DANA), "past the limit: on her own");
+}
+
+#[test]
+fn a_cover_cannot_be_claimed_where_none_was_given() {
+    let agreement = check(&design()).unwrap();
+    let t = ms("2027-01-06T09:00:00Z");
+    assert!(check_signed(&agreement, &covered_record(&agreement, &DANA, t), &NoRecords).unwrap_err().contains("no such cover"));
+    let agreement = with_cover("signer_is_out", 1);
+    assert!(check_signed(&agreement, &covered_record(&agreement, &ACME, t), &NoRecords).is_err(), "the maker does not cover themself");
+    assert!(check_signed(&agreement, &covered_record(&agreement, &DANA, t), &NoRecords).is_ok());
+    // The mark is inside what was signed: taking it off breaks the signature.
+    let mut stripped = covered_record(&agreement, &DANA, t);
+    stripped.as_object_mut().unwrap().remove("covered");
+    assert!(check_signed(&agreement, &stripped, &NoRecords).is_err());
+    let mut added = record(&agreement, Act::Sign, &DANA, t);
+    added["covered"] = json!(true);
+    assert!(check_signed(&agreement, &added, &NoRecords).is_err());
+    let mut on_a_decline = record(&agreement, Act::Decline, &DANA, t);
+    on_a_decline["covered"] = json!(true);
+    assert!(Signed::from_value(&on_a_decline).is_err());
 }
