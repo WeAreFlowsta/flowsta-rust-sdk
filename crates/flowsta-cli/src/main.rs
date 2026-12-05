@@ -77,7 +77,8 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
         }
         Command::Status => status(options).await,
         Command::Connect { client_id } => connect(options, client_id).await,
-        Command::Sign { file, note, publish } => sign(options, &file, note, publish).await,
+        Command::Sign { file, note, publish, later } => sign(options, &file, note, publish, later).await,
+        Command::Request { id } => request(options, &id).await,
         Command::Verify { file } => verify(options, &file).await,
         Command::ManifestSign { file, out } => manifest_sign(options, &file, out.as_deref()).await,
         Command::ManifestVerify { file, signers, needed } => manifest_verify(&file, &signers, needed),
@@ -108,6 +109,9 @@ struct Session {
 
 const NO_VAULT: &str = "Flowsta Vault is not running on this computer. Open it and try again.";
 const LOCKED: &str = "Flowsta Vault is locked. Unlock it and try again.";
+const NO_SUCH_REQUEST: &str = "No such request. Its answer was read more than a day ago, it ran out, or Flowsta Vault was restarted since. Ask again.";
+/// How long `flowsta sign` itself waits before it leaves the request in the Vault.
+const SIGN_WAIT: Duration = Duration::from_secs(10 * 60);
 const NOT_CONNECTED: &str = "This tool is not connected to your Vault yet. Run: flowsta connect";
 
 async fn open(options: &Options, client_id_given: Option<&str>) -> Result<Session, Failed> {
@@ -154,16 +158,40 @@ impl Session {
     }
 
     fn ready_to_sign(&self) -> Result<(), Failed> {
+        self.ready(false)
+    }
+
+    /// Ready to be asked. A request that is left for later may be made to a
+    /// locked Vault: it waits there for the unlock.
+    fn ready(&self, locked_is_fine: bool) -> Result<(), Failed> {
         if !self.status["initialized"].as_bool().unwrap_or(true) {
             return Err("Flowsta Vault has no identity yet. Open it and create or restore one.".into());
         }
-        if !self.unlocked() {
+        if !self.unlocked() && !locked_is_fine {
             return Err(LOCKED.into());
         }
         if !self.connected {
             return Err(NOT_CONNECTED.into());
         }
         Ok(())
+    }
+
+    /// Where a request stands: the Vault's record of it.
+    async fn job(&self, id: &str) -> Result<Value, Failed> {
+        let response = self
+            .vault
+            .http()
+            .get(format!("{}/op-status/{id}", self.url))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| Failed(format!("Flowsta Vault stopped answering: {e}")))?;
+        let code = response.status();
+        let answer: Value = response.json().await.unwrap_or(Value::Null);
+        if code.is_success() {
+            return Ok(answer);
+        }
+        Err(Failed(refusal(code.as_u16(), &answer)))
     }
 
     /// POST to the Vault and wait as long as its dialog does.
@@ -191,6 +219,8 @@ fn refusal(code: u16, answer: &Value) -> String {
     match error {
         "vault_locked" => LOCKED.to_string(),
         "user_denied" | "denied" | "rejected" => "Declined in Flowsta Vault. Nothing was signed.".to_string(),
+        "timeout" => "Nobody answered in Flowsta Vault in time. Nothing was signed.".to_string(),
+        "unknown_job" => NO_SUCH_REQUEST.to_string(),
         "link_unknown" | "not_linked" | "app_not_linked" | "link_required" => NOT_CONNECTED.to_string(),
         "origin_not_registered" => format!("This tool's registration does not list the address it calls from ({ORIGIN}). Add it to the app at dev.flowsta.com."),
         "app_not_found" | "missing_client_id" => "That client id is not a registered app. Check it at dev.flowsta.com.".to_string(),
@@ -262,35 +292,107 @@ async fn connect(options: &Options, client_id_given: Option<String>) -> Result<A
     Ok(Answer { ok: true, text: format!("Connected to did:flowsta:{identity}."), json: json!({ "ok": true, "connected": true, "identity": identity }) })
 }
 
-async fn sign(options: &Options, file: &Path, note: Option<String>, publish: bool) -> Result<Answer, Failed> {
+async fn sign(options: &Options, file: &Path, note: Option<String>, publish: bool, later: bool) -> Result<Answer, Failed> {
     let hash = file_sha256(file)?;
     let s = open(options, None).await?;
-    s.ready_to_sign()?;
+    s.ready(later)?;
     let label = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
-    waiting(&format!("sign {label}."));
-    let mut body = json!({ "file_hash": hash, "label": label, "app_name": APP_NAME, "commit": publish });
+    // Asked as a request the Vault keeps: if nobody is there to answer, it
+    // stays in "Waiting for you" and the answer is read later. A Vault from
+    // before kept requests runs it as a short job and says `kept: false`.
+    let mut body = json!({ "file_hash": hash, "label": label, "app_name": APP_NAME, "commit": publish, "job": true, "keep": true });
     if let Some(note) = note {
         body["comment"] = json!(note);
     }
-    let answer = s.ask("/sign-document", body).await?;
-    let signer = answer["agent_pub_key"].as_str().unwrap_or("");
-    let published = answer["action_hash"].as_str().is_some();
-    let mut lines = vec![format!("Signed {label} as did:flowsta:{signer}.")];
-    if published {
-        lines.push(format!("Anyone can check it: flowsta verify {}", file.display()));
-    } else if publish {
-        lines.push("The signature was made but could not be published, so others cannot look it up yet.".into());
-    } else {
-        lines.push(format!("Not published. Signature: {}", answer["signature"].as_str().unwrap_or("")));
+    let started = s.ask("/sign-document", body).await?;
+    let Some(id) = started["job_id"].as_str().filter(|id| is_request_id(id)).map(String::from) else {
+        // A Vault that answered with the signature itself.
+        return Ok(signed(&started, Some(file), Some(publish)));
+    };
+    let kept = started["kept"].as_bool().unwrap_or(false);
+    let read_later = format!("Read the answer with: flowsta request {id}");
+    if later {
+        let mut lines = vec!["Waiting for you in Flowsta Vault.".to_string(), read_later];
+        if !kept {
+            lines.push("This Flowsta Vault holds a request for about two minutes only. Keeping one for a day needs Flowsta Vault 2.0.".into());
+        }
+        return Ok(Answer { ok: true, text: lines.join("\n"), json: json!({ "ok": true, "state": "waiting", "request": id, "kept": kept, "sha256": hash }) });
     }
-    Ok(Answer {
-        ok: published || !publish,
+    waiting(&format!("sign {label}."));
+    let started_at = std::time::Instant::now();
+    loop {
+        let record = s.job(&id).await?;
+        let standing = Standing::of(record["stage"].as_str().unwrap_or(""));
+        if standing.settled() {
+            return Ok(settled(&record, Some(file), Some(publish)));
+        }
+        if started_at.elapsed() >= SIGN_WAIT {
+            let text = match kept {
+                true => format!("Still waiting for you in Flowsta Vault. It stays there for a day.\n{read_later}"),
+                false => "Still waiting for you in Flowsta Vault.".to_string(),
+            };
+            return Ok(Answer { ok: false, text, json: json!({ "ok": false, "state": standing.word(), "request": id, "kept": kept, "sha256": hash }) });
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn request(options: &Options, id: &str) -> Result<Answer, Failed> {
+    let s = open(options, None).await?;
+    let record = s.job(id).await?;
+    let standing = Standing::of(record["stage"].as_str().unwrap_or(""));
+    if standing.settled() {
+        return Ok(settled(&record, None, None));
+    }
+    let text = match standing {
+        Standing::WaitingForUnlock => "Waiting for Flowsta Vault to be unlocked.",
+        Standing::WaitingForYou => "Still waiting for you in Flowsta Vault.",
+        _ => "Approved. Flowsta Vault is finishing the signature.",
+    };
+    Ok(Answer { ok: false, text: text.to_string(), json: json!({ "ok": false, "state": standing.word(), "request": id }) })
+}
+
+/// A request that is done or failed, as an answer.
+fn settled(record: &Value, file: Option<&Path>, publish: Option<bool>) -> Answer {
+    if Standing::of(record["stage"].as_str().unwrap_or("")) == Standing::Done {
+        return signed(&record["result"], file, publish);
+    }
+    let error = record["error"].as_str().unwrap_or("");
+    let state = match error {
+        "user_denied" => "declined",
+        "timeout" => "expired",
+        _ => "failed",
+    };
+    let why = refusal(0, &json!({ "error": error, "description": record["description"] }));
+    Answer { ok: false, text: why.clone(), json: json!({ "ok": false, "state": state, "error": why }) }
+}
+
+/// The Vault's signature on a file, as an answer. `publish` is what was
+/// asked for, when this run knows it.
+fn signed(result: &Value, file: Option<&Path>, publish: Option<bool>) -> Answer {
+    let signer = result["agent_pub_key"].as_str().unwrap_or("");
+    let published = result["action_hash"].as_str().is_some();
+    let hash = result["file_hash"].as_str().unwrap_or("");
+    let what = match file {
+        Some(file) => file.file_name().and_then(|n| n.to_str()).unwrap_or("the file").to_string(),
+        None => format!("the file with SHA-256 {hash}"),
+    };
+    let mut lines = vec![format!("Signed {what} as did:flowsta:{signer}.")];
+    match (published, publish, file) {
+        (true, _, Some(file)) => lines.push(format!("Anyone can check it: flowsta verify {}", file.display())),
+        (true, _, None) => lines.push("Published: anyone with the file can check it with flowsta verify.".into()),
+        (false, Some(true), _) => lines.push("The signature was made but could not be published, so others cannot look it up yet.".into()),
+        (false, _, _) => lines.push(format!("Not published. Signature: {}", result["signature"].as_str().unwrap_or(""))),
+    }
+    let ok = published || publish != Some(true);
+    Answer {
+        ok,
         text: lines.join("\n"),
         json: json!({
-            "ok": published || !publish, "file": file.display().to_string(), "sha256": hash, "signer": format!("did:flowsta:{signer}"),
-            "signature": answer["signature"], "signed_at": answer["signed_at"], "published": published, "record": answer["action_hash"],
+            "ok": ok, "state": "signed", "sha256": hash, "signer": format!("did:flowsta:{signer}"),
+            "signature": result["signature"], "signed_at": result["signed_at"], "published": published, "record": result["action_hash"],
         }),
-    })
+    }
 }
 
 async fn verify(options: &Options, file: &Path) -> Result<Answer, Failed> {

@@ -212,6 +212,8 @@ cargo install --git https://github.com/WeAreFlowsta/flowsta-rust-sdk flowsta-cli
 | `flowsta status` | Is the Vault running and unlocked, and is this tool connected. |
 | `flowsta connect` | Connects the tool to the Vault, once. The person allows it in the Vault. |
 | `flowsta sign <file>` | Signs a file as the person. Only the file's SHA-256 leaves the tool. `--note` adds a note, `--no-publish` returns the signature without publishing it. |
+| `flowsta sign <file> --later` | Leaves the request in the Vault's "Waiting for you" and returns at once with a request id: for a program working while nobody is at the computer. Flowsta Vault 2.0 keeps it for a day, through a lock. |
+| `flowsta request <id>` | The answer to a request that was left waiting: still waiting, signed, declined or run out. |
 | `flowsta verify <file>` | Who has signed this file. Looks up the file's hash; the file is never sent. Needs no Vault. |
 | `flowsta manifest sign <file>` | Signs a release or node manifest. A manifest that is already signed gains this signature beside the others. |
 | `flowsta manifest verify <file>` | Checks a manifest against the identities named with `--signer`, `--needed` of them. Needs no Vault. |

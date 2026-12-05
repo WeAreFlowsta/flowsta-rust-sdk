@@ -37,8 +37,10 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
 
   flowsta status                      Is the Vault running and unlocked, and as whom
   flowsta connect [--client-id ID]    Connect this tool to the Vault (once; approve it there)
-  flowsta sign <file> [--note TEXT] [--no-publish]
-                                      Sign a file as you. The file stays here: only its hash is sent
+  flowsta sign <file> [--note TEXT] [--no-publish] [--later]
+                                      Sign a file as you. The file stays here: only its hash is sent.
+                                      With --later the request waits in the Vault and this returns at once
+  flowsta request <id>                The answer to a request that was left waiting
   flowsta verify <file>               Who has signed this file (looks up its hash, never the file)
   flowsta manifest sign <file> [--out FILE]
                                       Sign a release or node manifest, or add your signature to one
@@ -59,7 +61,8 @@ pub enum Command {
     Version,
     Status,
     Connect { client_id: Option<String> },
-    Sign { file: PathBuf, note: Option<String>, publish: bool },
+    Sign { file: PathBuf, note: Option<String>, publish: bool, later: bool },
+    Request { id: String },
     Verify { file: PathBuf },
     ManifestSign { file: PathBuf, out: Option<PathBuf> },
     ManifestVerify { file: PathBuf, signers: Vec<String>, needed: usize },
@@ -81,7 +84,7 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
     let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut flags: Vec<&str> = Vec::new();
     const WITH_VALUE: [&str; 7] = ["--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed"];
-    const ALONE: [&str; 4] = ["--json", "--no-publish", "--help", "--version"];
+    const ALONE: [&str; 5] = ["--json", "--no-publish", "--later", "--help", "--version"];
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -152,12 +155,21 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
             Command::Connect { client_id: one(&named, "--client-id")? }
         }
         ["sign", rest @ ..] => {
-            allow(&["--note", "--no-publish"])?;
+            allow(&["--note", "--no-publish", "--later"])?;
             let note = one(&named, "--note")?;
             if note.as_deref().is_some_and(|n| n.chars().count() > 280) {
                 return Err("a note is 280 characters at most".into());
             }
-            Command::Sign { file: file_of(rest)?, note, publish: !flags.contains(&"--no-publish") }
+            Command::Sign { file: file_of(rest)?, note, publish: !flags.contains(&"--no-publish"), later: flags.contains(&"--later") }
+        }
+        ["request", rest @ ..] => {
+            allow(&[])?;
+            match rest {
+                [id] if is_request_id(id) => Command::Request { id: id.to_string() },
+                [_] => return Err("that is not a request id".into()),
+                [] => return Err("which request? Give the id flowsta sign --later printed".into()),
+                _ => return Err("one request at a time".into()),
+            }
         }
         ["verify", rest @ ..] => {
             allow(&[])?;
@@ -187,6 +199,52 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         [other, ..] => return Err(format!("unknown command {other}")),
     };
     Ok((command, options))
+}
+
+/// A request id as the Vault makes them: letters, digits and dashes. It
+/// goes into an address, so nothing else is let through.
+pub fn is_request_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 96 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Where a request stands, from the Vault's word for the stage it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The Vault is locked and the request waits for the unlock.
+    WaitingForUnlock,
+    /// It is in front of the person, or will be when they look.
+    WaitingForYou,
+    /// Approved; the Vault is making or publishing the signature.
+    Working,
+    Done,
+    Failed,
+}
+
+impl Standing {
+    pub fn of(stage: &str) -> Standing {
+        match stage {
+            "waiting_unlock" => Standing::WaitingForUnlock,
+            "awaiting_approval" => Standing::WaitingForYou,
+            "done" => Standing::Done,
+            "failed" => Standing::Failed,
+            // "preparing", "publishing" and any stage a later Vault adds.
+            _ => Standing::Working,
+        }
+    }
+
+    /// The word a script reads in `--json`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Standing::WaitingForUnlock | Standing::WaitingForYou => "waiting",
+            Standing::Working => "working",
+            Standing::Done => "signed",
+            Standing::Failed => "failed",
+        }
+    }
+
+    pub fn settled(self) -> bool {
+        matches!(self, Standing::Done | Standing::Failed)
+    }
 }
 
 /// The tool's own folder: `FLOWSTA_CLI_HOME`, else `flowsta/cli` under the
