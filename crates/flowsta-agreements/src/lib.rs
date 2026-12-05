@@ -65,6 +65,7 @@
 mod check;
 mod file;
 mod moment;
+mod proof;
 mod seal;
 mod signed;
 mod summary;
@@ -74,6 +75,7 @@ mod tests;
 pub use check::*;
 pub use file::*;
 pub use moment::{utc_text, Moment};
+pub use proof::*;
 pub use seal::*;
 pub use signed::*;
 pub use summary::*;
