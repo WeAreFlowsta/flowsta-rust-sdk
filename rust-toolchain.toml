@@ -2,3 +2,5 @@
 # (holochain_zome_types 0.7 uses str::floor_char_boundary, stable since 1.93).
 [toolchain]
 channel = "1.99.1"
+# The agreement checker is also built for web pages (crates/flowsta-agreements-web).
+targets = ["wasm32-unknown-unknown"]

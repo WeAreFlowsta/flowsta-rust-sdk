@@ -235,6 +235,25 @@ each checker keeps its own rules for that.
 flowsta-manifest = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
 ```
 
+### `flowsta-agreements-web`
+
+The same checker built for a web page: a WebAssembly module with three
+exports and **no imports**, so it cannot reach the network or the page. A
+page hands it the text of an agreement file or of a proof and gets JSON to
+show: the problems as sentences, or the title, the hash, the checker's own
+summary, where the agreement stands and which signed records hold.
+
+```sh
+cargo build -p flowsta-agreements-web --target wasm32-unknown-unknown --release
+node crates/flowsta-agreements-web/web/check.mjs target/wasm32-unknown-unknown/release/flowsta_agreements_web.wasm
+```
+
+[`web/flowsta-agreements.mjs`](crates/flowsta-agreements-web/web/flowsta-agreements.mjs)
+is the loader a page uses (`loadChecker`), with the two functions that open
+a link in the browser (`readLink`, `openSealed`: the key travels after the
+`#` and never reaches a server). CI builds the module, runs it as a page
+does and prints its SHA-256.
+
 ### `flowsta`, the command-line tool (`flowsta-cli`)
 
 A program that asks the Flowsta Vault running on the same computer to sign,
@@ -282,7 +301,7 @@ it can ask for.
 
 ## Status
 
-`flowsta-vault-client` 0.2.2, `flowsta-certificates` 0.1.0, `flowsta-manifest` 0.1.0, `flowsta-cli` 0.1.0. The API can still change before 1.0; pin a commit.
+`flowsta-vault-client` 0.2.2, `flowsta-certificates` 0.1.0, `flowsta-manifest` 0.1.0, `flowsta-agreements` 0.1.0, `flowsta-agreements-web` 0.1.0, `flowsta-cli` 0.1.0. The API can still change before 1.0; pin a commit.
 
 Since 0.1: `VaultConfig` has a new field, `client_id` (add
 `client_id: None` to keep an app as it was); `VaultClient` carries a link

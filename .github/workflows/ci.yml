@@ -21,3 +21,25 @@ jobs:
         run: cargo generate-lockfile
       - name: Tests
         run: cargo test --workspace
+
+  # The checker as web pages load it: built, run the way a page runs it,
+  # and kept as an artifact with its hash.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build the module
+        run: cargo build -p flowsta-agreements-web --target wasm32-unknown-unknown --release
+      - name: Run it as a page does
+        run: node crates/flowsta-agreements-web/web/check.mjs target/wasm32-unknown-unknown/release/flowsta_agreements_web.wasm
+      - name: Its hash
+        run: sha256sum target/wasm32-unknown-unknown/release/flowsta_agreements_web.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flowsta-agreements-web
+          path: |
+            target/wasm32-unknown-unknown/release/flowsta_agreements_web.wasm
+            crates/flowsta-agreements-web/web/flowsta-agreements.mjs
