@@ -1,0 +1,55 @@
+{
+  "needs": "This is the proof of a Flowsta agreement. Anyone can check it, with no account: https://flowsta.com/check",
+  "agreement": {
+    "blocks": [
+      {
+        "block": "parties",
+        "roles": {
+          "client": [
+            "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1wAAAAA"
+          ],
+          "contractor": [
+            "did:flowsta:uhCAkgTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5QAAAAA"
+          ]
+        }
+      },
+      {
+        "block": "ending",
+        "notice_days": 14,
+        "who": [
+          "client",
+          "contractor"
+        ]
+      },
+      {
+        "block": "clause",
+        "heading": "The work",
+        "text": "Dana delivers the site design in three stages."
+      }
+    ],
+    "format": "flowsta.agreement.v1",
+    "if_words_and_rules_disagree": "words",
+    "made_at": "2027-01-05T09:00:00Z",
+    "made_by": "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1wAAAAA",
+    "open_until": "2027-02-04T09:00:00Z",
+    "title": "Freelance web design"
+  },
+  "file": "flowsta.agreement-proof.v1",
+  "seals": [],
+  "signed": [
+    {
+      "act": "sign",
+      "at": 1799200000000,
+      "signature": "MgySpLxNm3cFIrulge7P49NW5XaA9QmO9cWUU8CZHQScQQobnwWMo90YsLoUj2wfKBEoIcTRV1I3lqxZzF99Bw==",
+      "signer": "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1wAAAAA",
+      "username": "acme"
+    },
+    {
+      "act": "sign",
+      "at": 1799200000001,
+      "signature": "/IkhtGvlCrCeT07aRMppv4A2GdCPQGOGMkeN2DFfiXjmxl/xIchD7HAQOCYXnwWXfnePfeARj3b5S+arxJ+gAw==",
+      "signer": "did:flowsta:uhCAkgTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5QAAAAA",
+      "username": "dana"
+    }
+  ]
+}

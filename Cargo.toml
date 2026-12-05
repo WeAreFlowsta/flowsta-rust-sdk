@@ -1,3 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/flowsta-vault-client", "crates/flowsta-certificates", "crates/flowsta-manifest", "crates/flowsta-agreements", "crates/flowsta-cli"]
+members = ["crates/flowsta-vault-client", "crates/flowsta-certificates", "crates/flowsta-manifest", "crates/flowsta-agreements", "crates/flowsta-agreements-web", "crates/flowsta-cli"]
+
+# The page's module is downloaded: built small.
+[profile.release.package.flowsta-agreements-web]
+opt-level = "s"
