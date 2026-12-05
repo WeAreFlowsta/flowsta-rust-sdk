@@ -398,3 +398,52 @@ fn the_schema_names_what_the_checker_reads() {
     assert_eq!(schema["$defs"]["clause"]["properties"]["text"]["maxLength"], MAX_CLAUSE);
     assert_eq!(schema["properties"]["blocks"]["maxItems"], MAX_BLOCKS);
 }
+
+#[test]
+fn a_seal_is_proved_from_its_root_and_nothing_else() {
+    let key = [5u8; 32];
+    let sealed: Vec<[u8; 32]> = (0u8..7).map(|i| [i; 32]).collect();
+    let leaves: Vec<[u8; 32]> = sealed.iter().map(|s| seal_leaf(s, &seal_secret(&key, s))).collect();
+    let root = seal_root(&leaves).unwrap();
+    for (i, thing) in sealed.iter().enumerate() {
+        let (same_root, steps) = seal_tree(&leaves, i).unwrap();
+        assert_eq!(same_root, root);
+        let proof = SealProof { secret: seal_secret(&key, thing), steps };
+        assert_eq!(proof.root(thing), root, "thing {i} is proved");
+        assert_eq!(SealProof::from_value(&proof.to_value()).unwrap(), proof);
+        // Another thing, or another secret, does not lead to the root.
+        assert_ne!(proof.root(&[99; 32]), root);
+        assert_ne!(SealProof { secret: [0; 32], ..proof.clone() }.root(thing), root);
+    }
+    // One thing sealed by itself, and nothing.
+    let alone = seal_tree(&leaves[..1], 0).unwrap();
+    assert!(alone.1.is_empty());
+    assert_eq!(SealProof { secret: seal_secret(&key, &sealed[0]), steps: vec![] }.root(&sealed[0]), alone.0);
+    assert!(seal_root(&[]).is_none() && seal_tree(&leaves, 7).is_none());
+    // Two people sealing the same thing publish roots that share nothing.
+    assert_ne!(seal_leaf(&sealed[0], &seal_secret(&[6; 32], &sealed[0])), leaves[0]);
+    // A leaf cannot stand in for a pair: the two are hashed apart.
+    assert_ne!(seal_root(&leaves[..2]).unwrap(), seal_root(&[leaves[0]]).unwrap());
+    // Fixed: a change to how a seal is worked out must fail here.
+    assert_eq!(hex::encode(seal_secret(&key, &sealed[1])), "cebd8a43632f2c78e4f7924360884e9c063132f7d3f0ab5fc6f39d1020d8cfb8");
+    assert_eq!(hex::encode(root), "24485dc366880bad736830675742237fcf774948733678a99c0f1dcfdce5045d");
+}
+
+#[test]
+fn a_seals_public_record_is_checked() {
+    let (root, at) = ([0xab; 32], 1_790_000_000_123u64);
+    // The same bytes the signing network checks (its own test holds this line).
+    assert_eq!(seal_statement(&root, &[1; 32], at), format!("flowsta-seal:v1:{}:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:{at}", "ab".repeat(32)));
+
+    let identity = public_key(&DANA);
+    let sign = |seed: &[u8; 32]| SigningKey::from_bytes(seed).sign(seal_statement(&root, &identity, at).as_bytes()).to_bytes().to_vec();
+    let own = PublicSeal { root, identity, sealed_at: at, writer: identity, signature: sign(&DANA), certificate: None };
+    assert!(check_seal(&own, &NoRecords).is_ok());
+    let certificate = DeviceCertificate::issue(&DANA, public_key(&DEVICE), "install-1", &[Capability::Login, Capability::Sign], at - DAY);
+    let by_device = PublicSeal { writer: public_key(&DEVICE), signature: sign(&DEVICE), certificate: Some(certificate), ..own.clone() };
+    assert!(check_seal(&by_device, &Book { removed_at: None }).unwrap().fully_checked());
+    assert!(check_seal(&by_device, &Book { removed_at: Some(at - 1) }).is_err(), "sealed after the device was removed");
+    assert!(check_seal(&PublicSeal { certificate: None, ..by_device.clone() }, &NoRecords).is_err());
+    assert!(check_seal(&PublicSeal { sealed_at: at + 1, ..own.clone() }, &NoRecords).is_err());
+    assert!(check_seal(&PublicSeal { root: [0xac; 32], ..own }, &NoRecords).is_err());
+}
