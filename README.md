@@ -176,6 +176,42 @@ Flowsta Vault does not hand apps a certificate yet. This crate is the
 checker, published first so it can be read and tested.
 
 
+### `flowsta-agreements`
+
+The agreement format, `flowsta.agreement.v1`, and its one checker. An
+agreement is a JSON document made of blocks: who is agreeing and as what,
+dates, how it ends, how it changes, and written clauses. It carries no code.
+Any program can write one; the schema is in
+[`crates/flowsta-agreements/schema`](crates/flowsta-agreements/schema/flowsta.agreement.v1.schema.json).
+
+```rust
+use flowsta_agreements::{check, summary, Plain};
+
+match check(&document) {
+    // Every problem, each as a sentence that can be handed back to whoever
+    // (or whatever) wrote the document.
+    Err(problems) => problems.iter().for_each(|p| eprintln!("{p}")),
+    Ok(agreement) => {
+        // What is enforced, written from the blocks and never taken from
+        // the author; the author's own clauses are kept apart.
+        let s = summary(&agreement, &Plain);
+        println!("{}", s.enforced.join("\n"));
+    }
+}
+```
+
+| | |
+|---|---|
+| `check` | Reads a document and lists everything wrong with it. A member the format does not have is refused, so nothing is carried unseen; extra data goes in `custom` and a reader is told it is there. |
+| `summary` | The sentences a person reads before signing. |
+| `statement`, `check_signed` | What a signature on an agreement is over, and the check of one signed record (made, signed, declined, withdrawn, ended), by the identity's own key or by a device with its certificate. |
+| `standing` | Where an agreement stands from its records: waiting, partly signed, in force, declined, withdrawn, expired, ending, ended. |
+| `read_file`, `write_file` | The document with its signed records, as one file. |
+
+An AI can be named in an agreement, with what it may do, until when, and the
+party who answers for it. It never signs: a document that lists a named AI
+as a party is refused, and so is a record signed by one.
+
 ### `flowsta-manifest`
 
 What is signed when a Flowsta manifest is signed, and the check that enough

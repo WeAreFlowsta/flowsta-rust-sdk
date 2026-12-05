@@ -1,0 +1,400 @@
+use super::*;
+use base64::Engine as _;
+use ed25519_dalek::{Signer, SigningKey};
+use flowsta_certificates::{device_hash, public_key, Capability, DeviceCertificate, Lookup, NoRecords, Records};
+use serde_json::{json, Value};
+
+const ACME: [u8; 32] = [1; 32];
+const DANA: [u8; 32] = [2; 32];
+const SAM: [u8; 32] = [3; 32];
+const AI: [u8; 32] = [4; 32];
+const DEVICE: [u8; 32] = [7; 32];
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+fn did(seed: &[u8; 32]) -> String {
+    let mut raw = vec![0x84, 0x20, 0x24];
+    raw.extend_from_slice(&public_key(seed));
+    raw.extend_from_slice(&[0; 4]);
+    format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+}
+
+fn ms(text: &str) -> u64 {
+    Moment::parse(text).expect("a moment").ms
+}
+
+/// A complete agreement between two people, ready to sign.
+fn design() -> Value {
+    json!({
+        "format": "flowsta.agreement.v1",
+        "title": "Freelance web design",
+        "made_by": did(&ACME),
+        "made_at": "2027-01-05T09:00:00Z",
+        "open_until": "2027-02-04T09:00:00Z",
+        "blocks": [
+            { "block": "parties", "roles": { "client": [did(&ACME)], "contractor": [did(&DANA)] } },
+            { "block": "dates", "from": "2027-01-10T00:00:00Z", "until": "2027-03-10T00:00:00Z" },
+            { "block": "ending", "who": ["client", "contractor"], "notice_days": 14 },
+            { "block": "changing", "who": ["client", "contractor"] },
+            { "block": "clause", "heading": "The work", "text": "Dana delivers the site design in three stages." }
+        ],
+        "if_words_and_rules_disagree": "words"
+    })
+}
+
+fn problems(document: &Value) -> Vec<String> {
+    check(document).err().unwrap_or_default().iter().map(|p| p.to_string()).collect()
+}
+
+/// The one problem a changed copy of the good document has.
+fn refused(change: impl FnOnce(&mut Value), expect: &str) {
+    let mut document = design();
+    change(&mut document);
+    let found = problems(&document);
+    assert!(found.iter().any(|p| p.contains(expect)), "expected a problem containing {expect:?}, found {found:#?}");
+}
+
+fn record(agreement: &Agreement, act: Act, seed: &[u8; 32], at: u64) -> Value {
+    let signer = did(seed);
+    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+    signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    signed.to_value()
+}
+
+fn no_teams(_: &str, _: Act, _: &[&Checked]) -> Option<u64> {
+    None
+}
+
+fn checked(agreement: &Agreement, records: &[Value]) -> Vec<Checked> {
+    records.iter().map(|r| check_signed(agreement, r, &NoRecords).expect("a good record")).collect()
+}
+
+#[test]
+fn a_moment_is_read_strictly() {
+    assert_eq!(ms("1970-01-01T00:00:00Z"), 0);
+    assert_eq!(ms("2027-01-10T09:00:00Z"), 1_799_571_600_000);
+    assert_eq!(ms("2027-01-10T10:00:00+01:00"), ms("2027-01-10T09:00:00Z"));
+    assert_eq!(ms("2027-01-09T23:30:00-09:30"), ms("2027-01-10T09:00:00Z"));
+    assert_eq!(ms("2028-02-29T00:00:00Z") - ms("2028-02-28T00:00:00Z"), DAY);
+    for bad in ["2027-01-10", "2027-01-10T09:00:00", "2027-01-10 09:00:00Z", "2027-02-29T00:00:00Z", "2027-13-01T00:00:00Z", "2027-01-10T24:00:00Z", "2027-01-10T09:00:00.5Z", "2027-01-10T09:00:00+1:00", "1969-12-31T23:59:59Z"] {
+        assert!(Moment::parse(bad).is_none(), "{bad} should not be read");
+    }
+    assert_eq!(Moment::parse("2027-01-10T10:00:00+01:00").unwrap().utc(), "2027-01-10 09:00 UTC");
+}
+
+#[test]
+fn a_good_document_passes_and_is_ready() {
+    let agreement = check(&design()).expect("the document passes");
+    assert_eq!(agreement.title, "Freelance web design");
+    assert_eq!(agreement.public, Public::Sealed);
+    assert_eq!(agreement.parties().len(), 2);
+    assert!(agreement.before_signing().is_empty());
+    assert_eq!(agreement.hash.len(), 64);
+}
+
+#[test]
+fn the_hash_does_not_depend_on_how_the_file_is_written() {
+    let text = serde_json::to_string_pretty(&design()).unwrap();
+    let again: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(hash(&again), hash(&design()));
+    let mut other = design();
+    other["title"] = json!("Freelance web design.");
+    assert_ne!(hash(&other), hash(&design()));
+    assert_eq!(canonical_json(&json!({ "b": [1, { "z": "é", "a": null }], "a": true })), r#"{"a":true,"b":[1,{"a":null,"z":"é"}]}"#);
+    // Fixed: a change to how a document is hashed must fail here.
+    assert_eq!(hash(&json!({ "format": "flowsta.agreement.v1", "title": "T", "blocks": [] })), "eb55c5894f22f89ee9b21498e8fab2c2ebfdf26735ded664f0d8a6ae3d7a16ed");
+}
+
+#[test]
+fn a_draft_from_a_program_needs_little() {
+    let draft = json!({
+        "format": "flowsta.agreement.v1",
+        "title": "A loan between friends",
+        "written_by": "program",
+        "blocks": [
+            { "block": "parties", "roles": { "lender": [did(&ACME)], "borrower": [{ "open": "Sam, my neighbor" }] } },
+            { "block": "clause", "text": "The borrower repays 200 in four parts." }
+        ]
+    });
+    let agreement = check(&draft).expect("a draft passes");
+    assert!(agreement.written_by_program);
+    assert_eq!(agreement.before_sending().len(), 3);
+    assert_eq!(agreement.before_signing().len(), 4);
+    assert!(agreement.before_signing()[3].says.contains("held open"));
+}
+
+#[test]
+fn what_is_wrong_is_said_in_words() {
+    assert!(problems(&json!([1]))[0].contains("one JSON object"));
+    refused(|d| d["format"] = json!("flowsta.agreement.v2"), "This checker reads");
+    refused(|d| { d.as_object_mut().unwrap().remove("title"); }, "title: is missing");
+    refused(|d| d["summary"] = json!("Nothing to worry about"), "summary: is not part of the format");
+    refused(|d| d["made_at"] = json!("2027-01-05"), "must be one moment");
+    refused(|d| d["open_until"] = json!("2027-01-01T00:00:00Z"), "must be later than \"made_at\"");
+    refused(|d| d["public"] = json!("secret"), "public: must be");
+    refused(|d| d["blocks"][0]["roles"]["client"][0] = json!("@acme"), "must be a Flowsta identity");
+    refused(|d| d["blocks"][0]["roles"]["Client"] = json!([did(&SAM)]), "is not a role name");
+    refused(|d| d["blocks"][0]["roles"]["client"] = json!([did(&ACME), did(&ACME)]), "is in this role twice");
+    refused(|d| d["blocks"][1]["until"] = json!("2027-01-09T00:00:00Z"), "must be later than \"from\"");
+    refused(|d| d["blocks"][2]["who"] = json!(["owner"]), "names the role \"owner\"");
+    refused(|d| d["blocks"][2]["needed"] = json!(3), "asks for 3, and those roles have 2");
+    refused(|d| d["blocks"][2]["notice_days"] = json!(1.5), "whole number");
+    refused(|d| d["blocks"][4]["text"] = json!("pay \u{202E}001\u{202C} now"), "cannot be shown");
+    refused(|d| d["blocks"][4]["block"] = json!("script"), "is not a block of this format");
+    refused(|d| d["blocks"].as_array_mut().unwrap().push(json!({ "block": "dates", "from": "2027-01-10T00:00:00Z" })), "is a second dates block");
+    refused(|d| { d["blocks"].as_array_mut().unwrap().remove(0); }, "has no parties block");
+    refused(|d| { d.as_object_mut().unwrap().remove("if_words_and_rules_disagree"); }, "which wins");
+    refused(|d| d["attachments"] = json!([{ "name": "brief.pdf", "sha256": "ABC" }]), "must be the file's SHA-256");
+    refused(|d| d["if_document_and_attachment_disagree"] = json!("attachment"), "nothing is attached");
+    refused(|d| d["cover"] = json!({ "when": "always", "up_to": 0 }), "whole number from 1");
+    refused(|d| d["custom"] = json!({ "rate": -3 }), "custom.rate: is a number");
+    refused(|d| d["blocks"].as_array_mut().unwrap().push(json!({ "block": "witnesses", "who": [did(&DANA)] })), "lists a party as a witness");
+    refused(|d| d["blocks"].as_array_mut().unwrap().push(json!({ "block": "payment", "amount": 5 })), "amount: is not part of the format");
+    // Every problem is listed, not only the first.
+    let mut both = design();
+    both["title"] = json!("");
+    both["public"] = json!("secret");
+    assert_eq!(problems(&both).len(), 2);
+}
+
+#[test]
+fn an_ai_can_be_named_and_is_never_a_party() {
+    let named = |ai: Value| {
+        let mut d = design();
+        d["blocks"].as_array_mut().unwrap().push(json!({ "block": "ais", "named": [ai] }));
+        d
+    };
+    let good = named(json!({ "name": "Teresa", "ai": did(&AI), "answers_to": did(&DANA), "may": "Send the client each stage for review.", "until": "2027-03-10T00:00:00Z" }));
+    let agreement = check(&good).expect("an AI can be named");
+    assert!(agreement.names_ai(&did(&AI)));
+    let text = summary(&agreement, &Plain).ais.join(" ");
+    assert!(text.contains("Teresa is an AI") && text.contains("answers for it") && text.contains("An AI never signs"));
+
+    assert!(problems(&named(json!({ "name": "Teresa", "answers_to": did(&SAM), "may": "x", "until": "2027-03-10T00:00:00Z" })))[0].contains("answers to an identity that is not a party"));
+    assert!(problems(&named(json!({ "name": "Teresa", "ai": did(&DANA), "answers_to": did(&DANA), "may": "x", "until": "2027-03-10T00:00:00Z" })))[0].contains("An AI never signs"));
+    assert!(problems(&named(json!({ "name": "Teresa", "answers_to": did(&DANA), "may": "x" }))).iter().any(|p| p.contains("always has an end date")));
+
+    // A named AI that is not a party cannot sign, even with a good signature.
+    let signature = record(&agreement, Act::Sign, &AI, ms("2027-01-06T00:00:00Z"));
+    assert!(check_signed(&agreement, &signature, &NoRecords).unwrap_err().contains("An AI never signs"));
+}
+
+#[test]
+fn the_summary_is_written_from_the_blocks() {
+    let mut document = design();
+    document["attachments"] = json!([{ "name": "brief.pdf", "sha256": "ab".repeat(32) }]);
+    document["custom"] = json!({ "crm": "A-17" });
+    document["cover"] = json!({ "when": "always", "up_to": 2 });
+    let agreement = check(&document).unwrap();
+    struct Names;
+    impl Show for Names {
+        fn person(&self, id: &str) -> String {
+            if id == did(&ACME) { "@acme".into() } else { "@dana".into() }
+        }
+    }
+    let s = summary(&agreement, &Names);
+    assert_eq!(s.which_wins, ["If the written clauses and the rules disagree, the written clauses win.", "If this document and an attached file disagree, this document wins."]);
+    let enforced = s.enforced.join("\n");
+    for expect in [
+        "client: @acme.",
+        "contractor: @dana.",
+        "It is in force once all 2 parties have signed.",
+        "It can be signed until 2027-02-04 09:00 UTC.",
+        "It ends on 2027-03-10 00:00 UTC.",
+        "It can be ended by any one of those who are client and contractor, with 14 days of notice.",
+        "A change needs the signature of everyone who is client and contractor (2 people).",
+        "@acme covers everyone's signatures on this agreement.",
+    ] {
+        assert!(enforced.contains(expect), "missing {expect:?} in:\n{enforced}");
+    }
+    assert!(s.public.starts_with("Private, with public proof of the date."));
+    assert_eq!(s.written, [Written { heading: Some("The work".into()), text: "Dana delivers the site design in three stages.".into() }]);
+    assert_eq!(s.notes, ["Carries extra data that Flowsta Vault does not read."]);
+    assert_eq!(short(&did(&ACME)).len(), 18);
+}
+
+#[test]
+fn signatures_bring_an_agreement_into_force() {
+    let agreement = check(&design()).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let look = |records: &[Value], now: u64| standing(&agreement, &checked(&agreement, records), now, &no_teams);
+
+    assert_eq!(look(&[record(&agreement, Act::Made, &ACME, t)], t).state, State::Waiting);
+    let one = [record(&agreement, Act::Sign, &ACME, t)];
+    let partly = look(&one, t);
+    assert_eq!(partly.state, State::PartlySigned);
+    assert_eq!(partly.parties[0].1, PartyState::Signed(t));
+    assert_eq!(partly.parties[1].1, PartyState::Waiting);
+    assert_eq!(look(&one, ms("2027-02-05T00:00:00Z")).state, State::Expired);
+
+    let both = [one[0].clone(), record(&agreement, Act::Sign, &DANA, t + DAY)];
+    let in_force = look(&both, t + 2 * DAY);
+    assert_eq!(in_force.state, State::InForce);
+    assert_eq!(in_force.complete_at, Some(t + DAY));
+    assert_eq!(in_force.ends_at, Some(ms("2027-03-10T00:00:00Z")));
+    assert_eq!(look(&both, ms("2027-03-10T00:00:00Z")).state, State::Ended);
+
+    // One party ends it: 14 days of notice, then it has ended.
+    let ending = [both[0].clone(), both[1].clone(), record(&agreement, Act::End, &DANA, t + 3 * DAY)];
+    assert_eq!(look(&ending, t + 4 * DAY).state, State::Ending);
+    assert_eq!(look(&ending, t + 4 * DAY).ends_at, Some(t + 17 * DAY));
+    assert_eq!(look(&ending, t + 17 * DAY).state, State::Ended);
+
+    // A decline, or the maker taking it back, before it is complete.
+    assert_eq!(look(&[one[0].clone(), record(&agreement, Act::Decline, &DANA, t + DAY)], t + 2 * DAY).state, State::Declined);
+    assert_eq!(look(&[one[0].clone(), record(&agreement, Act::Withdraw, &ACME, t + DAY)], t + 2 * DAY).state, State::Withdrawn);
+    // Taking it back after everyone signed changes nothing.
+    assert_eq!(look(&[both[0].clone(), both[1].clone(), record(&agreement, Act::Withdraw, &ACME, t + 2 * DAY)], t + 3 * DAY).state, State::InForce);
+}
+
+#[test]
+fn a_record_is_refused_when_it_should_be() {
+    let agreement = check(&design()).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let refuse = |record: &Value| check_signed(&agreement, record, &NoRecords).unwrap_err();
+
+    assert!(refuse(&record(&agreement, Act::Sign, &SAM, t)).contains("not a party"));
+    assert!(refuse(&record(&agreement, Act::Withdraw, &DANA, t)).contains("Only the maker"));
+    assert!(refuse(&record(&agreement, Act::Sign, &DANA, ms("2027-02-04T09:00:01Z"))).contains("after the agreement stopped being open"));
+    assert!(refuse(&record(&agreement, Act::Sign, &DANA, ms("2027-01-05T08:00:00Z"))).contains("before the agreement was made"));
+
+    // A signature over another agreement, or with anything changed after signing.
+    let mut other = design();
+    other["title"] = json!("Another agreement");
+    let other = check(&other).unwrap();
+    assert!(refuse(&record(&other, Act::Sign, &DANA, t)).contains("does not hold"));
+    let mut named = record(&agreement, Act::Sign, &DANA, t);
+    named["stated_name"] = json!("Dana Whoever");
+    assert!(refuse(&named).contains("does not hold"));
+    let mut moved = record(&agreement, Act::Decline, &DANA, t);
+    moved["act"] = json!("sign");
+    assert!(refuse(&moved).contains("does not hold"));
+    let mut extra = record(&agreement, Act::Sign, &DANA, t);
+    extra["summary"] = json!("x");
+    assert!(refuse(&extra).contains("not part of a signed record"));
+
+    // A draft with a place held open cannot be signed yet.
+    let mut open = design();
+    open["blocks"][0]["roles"]["contractor"] = json!([{ "open": "the designer" }]);
+    let open = check(&open).unwrap();
+    assert!(check_signed(&open, &record(&open, Act::Sign, &ACME, t), &NoRecords).unwrap_err().contains("cannot be signed yet"));
+}
+
+/// The identity's public records, for a test.
+struct Book {
+    removed_at: Option<u64>,
+}
+
+impl Records for Book {
+    fn enrollment_key(&self, _: &[u8; 32], _: u64) -> Lookup<Option<[u8; 32]>> {
+        Lookup::Known(None)
+    }
+    fn removed_at(&self, _: &[u8; 32], hash: &[u8; 32]) -> Lookup<Option<u64>> {
+        Lookup::Known(self.removed_at.filter(|_| *hash == device_hash(&public_key(&DEVICE))))
+    }
+}
+
+#[test]
+fn a_device_signs_with_its_certificate() {
+    let agreement = check(&design()).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let certificate = DeviceCertificate::issue(&DANA, public_key(&DEVICE), "install-1", &[Capability::Login, Capability::Sign], t - DAY);
+    let signer = did(&DANA);
+    let mut signed = Signed {
+        act: Act::Sign,
+        party: signer.clone(),
+        signer,
+        at: t,
+        username: Some("dana".into()),
+        stated_name: Some("Dana Okafor".into()),
+        note: None,
+        device_key: Some(public_key(&DEVICE)),
+        certificate: Some(certificate.clone()),
+        signature: Vec::new(),
+    };
+    signed.signature = SigningKey::from_bytes(&DEVICE).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    let value = signed.to_value();
+    assert_eq!(Signed::from_value(&value).unwrap(), signed);
+
+    let good = check_signed(&agreement, &value, &Book { removed_at: None }).expect("the device's signature holds");
+    assert!(good.verified.fully_checked());
+    assert_eq!(good.signed.stated_name.as_deref(), Some("Dana Okafor"));
+    // With no way to look at the records, it holds and says what was not checked.
+    assert!(!check_signed(&agreement, &value, &NoRecords).unwrap().verified.removal_checked);
+    // The device was removed before it signed.
+    assert!(check_signed(&agreement, &value, &Book { removed_at: Some(t - 1) }).unwrap_err().contains("removed"));
+    // No certificate shown.
+    let mut bare = value.clone();
+    bare.as_object_mut().unwrap().remove("certificate");
+    assert!(check_signed(&agreement, &bare, &NoRecords).unwrap_err().contains("no certificate"));
+    // A certificate that does not let the device sign.
+    signed.certificate = Some(DeviceCertificate::issue(&DANA, public_key(&DEVICE), "install-1", &[Capability::Login], t - DAY));
+    assert!(check_signed(&agreement, &signed.to_value(), &NoRecords).unwrap_err().contains("not allowed"));
+}
+
+#[test]
+fn a_team_party_waits_for_the_teams_own_rule() {
+    let team_id = "ab".repeat(32);
+    let mut document = design();
+    document["blocks"][0]["roles"]["client"] = json!([{ "team": team_id }]);
+    document["blocks"][0]["roles"]["contractor"] = json!([did(&DANA)]);
+    let agreement = check(&document).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    // A member signs for the team. Whether they may is the team's own rule.
+    let signer = did(&SAM);
+    let mut for_team = Signed { act: Act::Sign, party: format!("team:{team_id}"), signer, at: t, username: None, stated_name: None, note: None, device_key: None, certificate: None, signature: Vec::new() };
+    for_team.signature = SigningKey::from_bytes(&SAM).sign(for_team.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    let records = checked(&agreement, &[for_team.to_value(), record(&agreement, Act::Sign, &DANA, t)]);
+
+    assert_eq!(standing(&agreement, &records, t + DAY, &no_teams).state, State::PartlySigned);
+    let rule_met = |id: &str, act: Act, records: &[&Checked]| (id == team_id && act == Act::Sign).then(|| records[0].signed.at);
+    assert_eq!(standing(&agreement, &records, t + DAY, &rule_met).state, State::InForce);
+
+    // A record for a team that is not a party.
+    for_team.party = format!("team:{}", "cd".repeat(32));
+    for_team.signature = SigningKey::from_bytes(&SAM).sign(for_team.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    assert!(check_signed(&agreement, &for_team.to_value(), &NoRecords).unwrap_err().contains("not a party"));
+}
+
+#[test]
+fn a_file_carries_the_document_and_its_records() {
+    let document = design();
+    let agreement = check(&document).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let text = write_file(&document, &[record(&agreement, Act::Made, &ACME, t), record(&agreement, Act::Sign, &ACME, t)]);
+    assert_eq!(text.lines().nth(1).unwrap().trim(), format!("\"needs\": \"{NEEDS}\","));
+    let file = read_file(&text).expect("the file reads");
+    assert_eq!(file.agreement.hash, agreement.hash);
+    assert_eq!(checked(&file.agreement, &file.signed).len(), 2);
+
+    // The document alone, as a program writes it.
+    let alone = read_file(&serde_json::to_string(&document).unwrap()).unwrap();
+    assert_eq!(alone.agreement.hash, agreement.hash);
+    assert!(alone.signed.is_empty());
+
+    assert!(read_file("{ not json").unwrap_err()[0].says.contains("not JSON (line 1"));
+    assert!(read_file(&text.replace("\"signed\"", "\"signatures\"")).unwrap_err()[0].says.contains("not part of an agreement file"));
+}
+
+#[test]
+fn the_schema_names_what_the_checker_reads() {
+    let schema: Value = serde_json::from_str(SCHEMA).expect("the schema is JSON");
+    assert_eq!(schema["properties"]["format"]["const"], FORMAT);
+    let top: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+    // Each top-level member the schema lists is one the checker accepts, and
+    // one it does not list is refused.
+    for member in &top {
+        let mut document = design();
+        if document.get(member.as_str()).is_none() {
+            document[member.as_str()] = json!(null);
+        }
+        assert!(!problems(&document).iter().any(|p| p.contains("is not part of the format")), "{member} is in the schema and refused by the checker");
+    }
+    assert_eq!(top.len(), 14);
+    for kind in ["parties", "ais", "dates", "review", "witnesses", "ending", "changing", "clause", "reserved"] {
+        assert!(schema["$defs"].get(kind).is_some(), "{kind} is missing from the schema");
+    }
+    let reserved: Vec<&str> = schema["$defs"]["reserved"]["properties"]["block"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(reserved, RESERVED_BLOCKS);
+    assert_eq!(schema["$defs"]["clause"]["properties"]["text"]["maxLength"], MAX_CLAUSE);
+    assert_eq!(schema["properties"]["blocks"]["maxItems"], MAX_BLOCKS);
+}
