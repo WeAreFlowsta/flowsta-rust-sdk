@@ -1,0 +1,16 @@
+[package]
+name = "flowsta-manifest"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+description = "The signed statement of a Flowsta manifest: canonical JSON, the statement, and a check that enough trusted identities signed it"
+repository = "https://github.com/WeAreFlowsta/flowsta-rust-sdk"
+keywords = ["flowsta", "manifest", "signature", "ed25519"]
+
+[dependencies]
+serde_json = "1.0"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+ed25519-dalek = "2.2"
