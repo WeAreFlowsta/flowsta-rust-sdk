@@ -22,6 +22,9 @@ pub enum Act {
     Withdraw,
     /// A party the ending block allows ends it.
     End,
+    /// A party has looked at it again (the review block). It changes
+    /// nothing about where the agreement stands.
+    Review,
 }
 
 impl Act {
@@ -32,11 +35,12 @@ impl Act {
             Act::Decline => "decline",
             Act::Withdraw => "withdraw",
             Act::End => "end",
+            Act::Review => "review",
         }
     }
 
     pub fn parse(text: &str) -> Option<Act> {
-        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End].into_iter().find(|act| act.as_str() == text)
+        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End, Act::Review].into_iter().find(|act| act.as_str() == text)
     }
 }
 
@@ -214,7 +218,7 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
                 return Err("Only the maker of the agreement can make this record.".into());
             }
         }
-        Act::Sign | Act::Decline | Act::End => {
+        Act::Sign | Act::Decline | Act::End | Act::Review => {
             if !is_party {
                 return Err("This record is signed by someone who is not a party to the agreement.".into());
             }
@@ -358,6 +362,50 @@ pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn
         _ => State::InForce,
     };
     Standing { state, parties, complete_at: Some(complete), ends_at }
+}
+
+/// Where the review of an agreement in force stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    /// When the parties were last asked to look at it again; `None` in the
+    /// first period, when nobody has been asked yet.
+    pub asked_at: Option<u64>,
+    /// When they are asked next.
+    pub next_at: u64,
+    /// Each party, and when they last looked at it since they were asked
+    /// (in the first period: since it came into force).
+    pub looked: Vec<(Party, Option<u64>)>,
+}
+
+/// The review of an agreement that has a review block and is in force, from
+/// records that passed [`check_signed`]. A review is asked every
+/// `every_days` from the moment the agreement came into force; a party
+/// answers with a `review` record. An agreement nobody looks at again
+/// stays in force.
+pub fn review(agreement: &Agreement, checked: &[Checked], standing: &Standing, now: u64) -> Option<Review> {
+    let every = agreement.blocks.iter().find_map(|b| if let Block::Review { every_days } = b { Some(u64::from(*every_days) * DAY_MS) } else { None })?;
+    let complete = standing.complete_at.filter(|_| matches!(standing.state, State::InForce | State::Ending))?;
+    let periods = now.saturating_sub(complete) / every.max(1);
+    let asked_at = (periods >= 1).then(|| complete.saturating_add(periods * every));
+    let since = asked_at.unwrap_or(complete);
+    let looked = standing
+        .parties
+        .iter()
+        .map(|(party, _)| {
+            let at = checked
+                .iter()
+                .filter(|c| c.signed.act == Act::Review && c.signed.at >= since)
+                .filter(|c| match party {
+                    Party::Person(did) => c.signed.team().is_none() && c.signed.signer == *did,
+                    Party::Team(id) => c.signed.team() == Some(id.as_str()),
+                    Party::Open(_) => false,
+                })
+                .map(|c| c.signed.at)
+                .max();
+            (party.clone(), at)
+        })
+        .collect();
+    Some(Review { asked_at, next_at: complete.saturating_add((periods + 1) * every), looked })
 }
 
 /// One signature that counts on someone's allowance.

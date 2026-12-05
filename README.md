@@ -204,7 +204,8 @@ match check(&document) {
 |---|---|
 | `check` | Reads a document and lists everything wrong with it. A member the format does not have is refused, so nothing is carried unseen; extra data goes in `custom` and a reader is told it is there. |
 | `summary` | The sentences a person reads before signing. |
-| `statement`, `check_signed` | What a signature on an agreement is over, and the check of one signed record (made, signed, declined, withdrawn, ended), by the identity's own key or by a device with its certificate. |
+| `statement`, `check_signed` | What a signature on an agreement is over, and the check of one signed record (made, signed, declined, withdrawn, ended, looked at again), by the identity's own key or by a device with its certificate. |
+| `review` | Where the review of an agreement in force stands: when the parties were last asked to look at it again, when they are asked next, and who has. |
 | `standing` | Where an agreement stands from its records: waiting, partly signed, in force, declined, withdrawn, expired, ending, ended. |
 | `counted` | Whose signature allowance each signature counts on, once the agreement is in force: the signer's own, or the maker's under the agreement's `cover`. Every holder of the records works out the same list, so no server is told who covered whom. |
 | `read_file`, `write_file` | The document with its signed records, as one file. |
