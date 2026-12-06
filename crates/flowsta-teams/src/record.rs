@@ -47,6 +47,18 @@ pub struct Replacing {
     pub days: u32,
 }
 
+/// Something the team did with an agreement it is a party to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Acted {
+    /// The agreement's hash.
+    pub agreement: String,
+    pub does: format::Act,
+    /// The time of the signature that completed it, by its signer's clock.
+    pub at: u64,
+    /// The number of the change in the team's history.
+    pub number: u64,
+}
+
 /// Where a team stands after some of its history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
@@ -60,8 +72,12 @@ pub struct State {
     /// The hash of the last change applied; the team's id before any.
     pub head: String,
     pub replacing: Vec<Replacing>,
+    /// What the team has done with agreements it is a party to.
+    pub acted: Vec<Acted>,
     /// The proposals already applied, so none is applied twice.
     done: Vec<String>,
+    /// Proposals taken back, each with who took it back.
+    taken_back: Vec<(String, String)>,
 }
 
 /// What a member is in a team: the membership their Vault carries.
@@ -178,6 +194,7 @@ impl State {
                 Ask { needed: if tightens { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) }, ..plain(May::ChangeAgreement) }
             }
             Act::EndTeam => plain(May::EndTeam),
+            Act::SignFor { .. } => plain(May::Sign),
             _ => return None,
         })
     }
@@ -244,7 +261,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, role)| Member { did, kind: Kind::Person, role, answers_to: None, until: None, paused: None, since: 0 }).collect();
-    let state = State { team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), done: Vec::new() };
+    let state = State { team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     if !state.can_go_on() {
         return Err("Nobody who starts this team may add a member. Give that to at least one of their roles.".into());
     }
@@ -274,6 +291,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     }
     if state.done.contains(&hash) {
         return Err("This change was already made.".into());
+    }
+    if state.taken_back.iter().any(|(taken, by)| *taken == hash && *by == proposal.by) {
+        return Err("Whoever proposed this change took it back.".into());
     }
 
     // Who agreed: every signature must hold, each person once, none dated
@@ -527,6 +547,30 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("This would leave nobody able to add members.".into());
             }
         }
+        Act::TakeBack { proposal } => {
+            if state.done.contains(proposal) {
+                return Err("That change is already in the team's history. Make a new change to undo it.".into());
+            }
+            // It counts only against a proposal this person made, which is
+            // checked when that proposal is placed.
+            next.taken_back.push((proposal.clone(), by.to_string()));
+        }
+        Act::SignFor { agreement, does } => {
+            if state.acted.iter().any(|a| a.agreement == *agreement && a.does == *does) {
+                return Err("The team has already done this with that agreement.".into());
+            }
+            state.enough(&proposal.act, &agreed)?;
+            // The time of the signature that completed it.
+            let holders = state.holders(May::Sign);
+            let mut times: Vec<u64> = entry.signatures.iter().filter(|s| holders.iter().any(|m| m.did == s.signer)).map(|s| s.at).collect();
+            times.sort();
+            let needed = match rules.needed(May::Sign) {
+                Needed::All => holders.len(),
+                Needed::Count(count) => (count as usize).min(holders.len()),
+            };
+            let at = times.get(needed.saturating_sub(1)).or(times.last()).copied().unwrap_or(proposal.at);
+            next.acted.push(Acted { agreement: agreement.clone(), does: *does, at, number: entry.number });
+        }
     }
     next.number = entry.number;
     next.head = entry.hash();
@@ -680,21 +724,23 @@ pub fn check_shown(state: &State, member: &str, head: &Head, now: u64, records: 
 }
 
 /// How a team signs an agreement it is a party to: the function
-/// [`flowsta_agreements::standing`] asks. A team has acted once enough of
-/// the people whose role may sign for it have, and the time is that of
-/// the signature that completed it. An AI's signature is never counted.
-pub fn signs_for_team(state: &State) -> impl Fn(&str, format::Act, &[&format::Checked]) -> Option<u64> + '_ {
-    move |team, _act, checked| {
-        if team != state.team || state.ended {
+/// [`flowsta_agreements::standing`] asks. `agreement` is that agreement's
+/// hash.
+///
+/// A team has signed once [`Act::SignFor`] for the agreement is in its
+/// history, placed there by enough of the people whose role may sign for
+/// the team. It is not read from who signs the agreement itself: a
+/// signature's own date is its signer's, so someone removed from the team
+/// could go on signing for it, and a team's signature would come undone
+/// when a signer left. In the history it is a fact at a point, like every
+/// other change. The time is that of the signature that completed it. A
+/// member's record on the agreement, made for the team, is what has
+/// `standing` ask.
+pub fn signs_for_team<'a>(state: &'a State, agreement: &'a str) -> impl Fn(&str, format::Act, &[&format::Checked]) -> Option<u64> + 'a {
+    move |team, act, _records| {
+        if team != state.team {
             return None;
         }
-        let holders = state.holders(May::Sign);
-        let want = match state.rules.needed(May::Sign) {
-            Needed::All => holders.len(),
-            Needed::Count(count) => (count as usize).min(holders.len()),
-        };
-        let mut times: Vec<u64> = holders.iter().filter_map(|m| checked.iter().filter(|c| c.signed.signer == m.did).map(|c| c.signed.at).min()).collect();
-        times.sort();
-        if want == 0 { None } else { times.get(want - 1).copied() }
+        state.acted.iter().find(|a| a.agreement == agreement && a.does == act).map(|a| a.at)
     }
 }

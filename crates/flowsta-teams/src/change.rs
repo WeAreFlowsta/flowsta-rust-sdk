@@ -17,6 +17,8 @@ pub const HEAD_LABEL: &str = "flowsta-team-head:v1:";
 pub const MAX_NOTE: usize = 500;
 pub const MAX_PROGRAM_NAME: usize = 100;
 pub const MAX_RESTS_ON: usize = 200;
+/// What a team can do with an agreement it is a party to.
+pub const TEAM_ACTS: [format::Act; 4] = [format::Act::Sign, format::Act::Decline, format::Act::End, format::Act::Review];
 
 /// What kind of member someone is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,18 @@ pub enum Act {
     ReplaceCancel { start: String },
     /// The wait is over. `start` is the hash of the proposal that began it.
     ReplaceFinish { start: String },
+    /// Whoever proposed a change takes it back before it is in the
+    /// history: an invite sent to the wrong person, a change thought
+    /// better of. `proposal` is its hash. From here on that proposal does
+    /// not apply, whoever signs it.
+    TakeBack { proposal: String },
+    /// The team acts on an agreement it is a party to: it signs it,
+    /// declines it, ends it or marks it reviewed. `agreement` is the
+    /// agreement's hash. Decided like any change, by the people whose role
+    /// may sign for the team, and kept in the team's history: so it stays
+    /// true after those people have left, and nobody who has been removed
+    /// can sign for the team afterwards.
+    SignFor { agreement: String, does: format::Act },
 }
 
 impl Act {
@@ -67,13 +81,16 @@ impl Act {
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
             Act::ReplaceFinish { .. } => "replace_finish",
+            Act::TakeBack { .. } => "take_back",
+            Act::SignFor { .. } => "sign_for",
         }
     }
 
     /// True for a change that takes trust away. When two changes are placed
-    /// at the same point of the history, one of these goes first.
+    /// at the same point of the history, one of these goes first: so an
+    /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::PauseAi { .. } | Act::ReplaceCancel { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::PauseAi { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. })
     }
 }
 
@@ -181,6 +198,13 @@ impl Proposal {
             Act::ReplaceCancel { start } | Act::ReplaceFinish { start } => {
                 act.insert("start".into(), json!(start));
             }
+            Act::TakeBack { proposal } => {
+                act.insert("proposal".into(), json!(proposal));
+            }
+            Act::SignFor { agreement, does } => {
+                act.insert("agreement".into(), json!(agreement));
+                act.insert("does".into(), json!(does.as_str()));
+            }
             Act::Leave | Act::EndTeam => {}
         }
         let mut out = Map::new();
@@ -249,6 +273,12 @@ impl Proposal {
             }
             "replace_cancel" => Act::ReplaceCancel { start: hash_of(fields(&["start"])?, "start", what)? },
             "replace_finish" => Act::ReplaceFinish { start: hash_of(fields(&["start"])?, "start", what)? },
+            "take_back" => Act::TakeBack { proposal: hash_of(fields(&["proposal"])?, "proposal", what)? },
+            "sign_for" => {
+                let c = fields(&["agreement", "does"])?;
+                let does = format::Act::parse(text(c, "does", what)?).filter(|does| TEAM_ACTS.contains(does)).ok_or(format!("{what}: what a team does with an agreement is one of: {}", TEAM_ACTS.map(format::Act::as_str).join(", ")))?;
+                Act::SignFor { agreement: hash_of(c, "agreement", what)?, does }
+            }
             _ => return Err(format!("{what} is of a kind this version does not know")),
         };
         let note = maybe(map, "note", || text(map, "note", what).map(str::to_string))?;

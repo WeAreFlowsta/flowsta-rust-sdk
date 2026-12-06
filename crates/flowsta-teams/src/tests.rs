@@ -741,7 +741,7 @@ fn a_membership_shown_to_a_website_is_good_for_a_day() {
 
 #[test]
 fn a_team_signs_an_agreement_by_its_own_rule() {
-    let (_, _, state) = team(&[&SAM, &DANA, &ERIN], &[&NED], json!({ "needed": { "sign": 2 } }));
+    let (_, _, start) = team(&[&SAM, &DANA, &ERIN], &[&NED], json!({ "needed": { "sign": 2 } }));
     // An agreement between the team and Mia.
     let document = json!({
         "format": "flowsta.agreement.v1",
@@ -750,27 +750,85 @@ fn a_team_signs_an_agreement_by_its_own_rule() {
         "made_at": "2027-01-05T09:00:00Z",
         "open_until": "2027-02-04T09:00:00Z",
         "blocks": [
-            { "block": "parties", "roles": { "tenant": [{ "team": state.team }], "landlord": [did(&MIA)] } },
+            { "block": "parties", "roles": { "tenant": [{ "team": start.team }], "landlord": [did(&MIA)] } },
             { "block": "clause", "text": "Acme rents the first floor." }
         ]
     });
     let lease = format::check(&document).unwrap();
     let record = |seed: &[u8; 32], for_team: bool, at: u64| {
         let signer = did(seed);
-        let party = if for_team { format!("team:{}", state.team) } else { signer.clone() };
+        let party = if for_team { format!("team:{}", start.team) } else { signer.clone() };
         let mut signed = format::Signed { act: format::Act::Sign, party, signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&lease.hash).as_bytes()).to_bytes().to_vec();
         format::check_signed(&lease, &signed.to_value(), &NoRecords).expect("the record holds")
     };
-    let stands = |records: &[format::Checked]| format::standing(&lease, records, T0 + DAY_MS, &signs_for_team(&state)).state;
-    let mia = record(&MIA, false, T0 + 1000);
-    // One owner is not the team; a member who may not sign for it adds nothing.
-    assert_eq!(stands(&[mia.clone(), record(&SAM, true, T0 + 2000)]), format::State::PartlySigned);
-    assert_eq!(stands(&[mia.clone(), record(&SAM, true, T0 + 2000), record(&NED, true, T0 + 3000)]), format::State::PartlySigned);
+    // On the agreement: Mia, and one record a member made for the team.
+    let on_lease = [record(&MIA, false, T0 + 1000), record(&SAM, true, T0 + 2000)];
+    let stands = |state: &State| format::standing(&lease, &on_lease, T0 + DAY_MS, &signs_for_team(state, &lease.hash));
+    let signing = || Act::SignFor { agreement: lease.hash.clone(), does: format::Act::Sign };
+
+    // A member's record on the agreement is not the team signing.
+    assert_eq!(stands(&start).state, format::State::PartlySigned);
+    // One owner is not the team; a member whose role may not sign adds nothing.
+    assert!(go(&start, &change(&start, signing(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2"));
+    assert!(go(&start, &change(&start, signing(), &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("1 of 2"));
     // Two of the three owners are.
-    let both = [mia, record(&SAM, true, T0 + 2000), record(&ERIN, true, T0 + 4000)];
-    assert_eq!(stands(&both), format::State::InForce);
-    assert_eq!(format::standing(&lease, &both, T0 + DAY_MS, &signs_for_team(&state)).complete_at, Some(T0 + 4000), "the team signed when its second owner did");
+    let entry = change(&start, signing(), &SAM, &[&SAM, &ERIN], &ERIN);
+    let signed = go(&start, &entry).unwrap();
+    assert_eq!(stands(&signed).state, format::State::InForce);
+    assert_eq!(stands(&signed).complete_at, Some(entry.signatures[1].at), "the team signed when its second owner did");
+    assert!(go(&signed, &change(&signed, signing(), &DANA, &[&DANA, &SAM], &DANA)).unwrap_err().contains("already done this"));
+    // It is about that agreement only.
+    assert_eq!(format::standing(&lease, &on_lease, T0 + DAY_MS, &signs_for_team(&signed, &"ab".repeat(32))).state, format::State::PartlySigned);
+
+    // The team's signature outlasts the people who made it.
+    let erin_gone = go(&signed, &change(&signed, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(stands(&erin_gone).state, format::State::InForce);
+    // And someone who has been removed cannot sign for the team, whatever date they write.
+    let removed_first = go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
+    let mut late = change(&removed_first, signing(), &SAM, &[&SAM, &ERIN], &SAM);
+    late.signatures[1] = sign(&ERIN, &sign_text(&start.team, &late.proposal.hash(), &did(&ERIN), late.proposal.at), late.proposal.at);
+    assert!(go(&removed_first, &late).unwrap_err().contains("1 of 2"));
+    assert_eq!(stands(&removed_first).state, format::State::PartlySigned);
+    // An AI never signs for a team.
+    let with_bot = go(&start, &change(&start, add_ai(&SAM, "member"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(go(&with_bot, &change(&with_bot, signing(), &BOT, &[&BOT, &SAM], &SAM)).unwrap_err().contains("An AI"));
+}
+
+#[test]
+fn a_change_can_be_taken_back_until_it_is_in_the_history() {
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    // Sam invites Ned, then sees it is the wrong Ned.
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED);
+    let take_back = |by: &[u8; 32]| change(&start, Act::TakeBack { proposal: invite.proposal.hash() }, by, &[by], by);
+    let taken = go(&start, &take_back(&SAM)).unwrap();
+    let mut accepted = invite.clone();
+    accepted.previous = taken.head.clone();
+    accepted.number = 2;
+    accepted.placed = sign(&NED, &place_text(&start.team, &invite.proposal.hash(), &taken.head, 2, &did(&NED), accepted.placed.at), accepted.placed.at);
+    assert!(go(&taken, &accepted).unwrap_err().contains("took it back"));
+    // A fresh invite to the same person is another proposal, and works.
+    assert!(go(&taken, &change(&taken, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED)).is_ok());
+
+    // Only whoever proposed it takes it back: Dana's does nothing to Sam's invite.
+    let by_dana = go(&start, &take_back(&DANA)).unwrap();
+    let mut still = invite.clone();
+    still.previous = by_dana.head.clone();
+    still.number = 2;
+    still.placed = sign(&NED, &place_text(&start.team, &invite.proposal.hash(), &by_dana.head, 2, &did(&NED), still.placed.at), still.placed.at);
+    assert!(go(&by_dana, &still).is_ok());
+
+    // Once a change is in the history it is undone by a new change, not taken back.
+    let joined = go(&start, &invite).unwrap();
+    let too_late = change(&joined, Act::TakeBack { proposal: invite.proposal.hash() }, &SAM, &[&SAM], &SAM);
+    assert!(go(&joined, &too_late).unwrap_err().contains("already in the team's history"));
+
+    // Taken back and accepted at the same moment: it is taken back, whichever is read first.
+    for entries in [vec![invite.clone(), take_back(&SAM)], vec![take_back(&SAM), invite.clone()]] {
+        let record = read(&document, &records, &entries, &[], &NoRecords, &|_| None).unwrap();
+        assert!(record.state.member(&did(&NED)).is_none());
+        assert_eq!((record.applied.len(), record.set_aside.len()), (1, 1));
+    }
 }
 
 #[test]
@@ -791,6 +849,8 @@ fn a_change_reads_back_as_it_was_written() {
         Act::ReplaceStart { owner: did(&SAM), takes: None },
         Act::ReplaceCancel { start: "ab".repeat(32) },
         Act::ReplaceFinish { start: "ab".repeat(32) },
+        Act::TakeBack { proposal: "ab".repeat(32) },
+        Act::SignFor { agreement: "ab".repeat(32), does: format::Act::Decline },
     ];
     for act in acts {
         let mut entry = change(&start, act, &SAM, &[&SAM], &SAM);
@@ -822,9 +882,74 @@ fn a_change_reads_back_as_it_was_written() {
     refused(&|v| v["open_until"] = Value::Null);
     refused(&|v| v["using"] = json!("two\nlines"));
     refused(&|v| v["rests_on"] = json!(7));
+    // A team does not make or withdraw an agreement: its maker is a person.
+    let mut for_team = change(&start, Act::SignFor { agreement: "ab".repeat(32), does: format::Act::Sign }, &SAM, &[&SAM], &SAM).proposal.to_value();
+    for_team["change"]["does"] = json!("withdraw");
+    assert!(Proposal::from_value(&for_team).is_err());
     // The three kinds of signature can never be taken for each other.
     let (team, hash) = ("ab".repeat(32), "cd".repeat(32));
     let texts = [sign_text(&team, &hash, "x", 1), place_text(&team, &hash, &team, 1, "x", 1), head_text(&team, 1, &hash, "x", 1)];
     assert!(texts[0].starts_with(SIGN_LABEL) && texts[1].starts_with(PLACE_LABEL) && texts[2].starts_with(HEAD_LABEL));
     assert!(texts[0] != texts[1] && texts[1] != texts[2]);
+}
+
+#[test]
+fn the_schemas_name_what_the_checker_reads() {
+    let list = |value: &Value| -> Vec<String> { value.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect() };
+    let schema: Value = serde_json::from_str(crate::AGREEMENT_SCHEMA).expect("the schema is JSON");
+    let defs = &schema["$defs"];
+    assert_eq!(list(&defs["power"]["enum"]), May::ALL.map(|may| may.as_str().to_string()));
+    let mut counted: Vec<String> = defs["who_may"]["properties"]["needed"]["properties"].as_object().unwrap().keys().cloned().collect();
+    let mut kinds: Vec<String> = May::ALL.iter().map(|may| may.as_str().to_string()).chain(["tighten".to_string()]).collect();
+    counted.sort();
+    kinds.sort();
+    assert_eq!(counted, kinds);
+    assert_eq!(defs["roles"]["properties"]["roles"]["maxProperties"], MAX_ROLES);
+    assert_eq!(defs["roles"]["properties"]["open_to_ais"]["maxItems"], MAX_APP_POWERS);
+    assert_eq!(defs["needed"]["oneOf"][0]["maximum"], MAX_MEMBERS);
+    assert_eq!(defs["who_may"]["properties"]["if_an_owner_cannot_act"]["oneOf"][1]["properties"]["others_after_days"]["maximum"], MAX_WAIT_DAYS);
+
+    // The example the schema describes reads, with every member it lists.
+    let who_may = json!({ "needed": { "remove_member": 1, "change_agreement": "all", "tighten": 1 }, "if_an_owner_cannot_act": { "others_after_days": 30 } });
+    let mut document = agreement(&[&SAM], &[&ERIN], who_may);
+    document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
+    document["blocks"][1]["custom"]["open_to_ais"] = json!(["app:proofpoll:vote"]);
+    document["blocks"][3]["custom"] = json!({ "leaver": "deleted", "keep_days": 2555 });
+    let (read, _) = rules(&document).expect("the agreement reads");
+    assert_eq!((read.keep_days, read.leaver_takes, read.open_to_ais.len()), (Some(2555), LeaverTakes::Deleted, 1));
+
+    let change_schema: Value = serde_json::from_str(crate::CHANGE_SCHEMA).expect("the schema is JSON");
+    assert_eq!(change_schema["properties"]["format"]["const"], CHANGE_FORMAT);
+    assert_eq!(change_schema["properties"]["note"]["maxLength"], MAX_NOTE);
+    assert_eq!(change_schema["properties"]["using"]["maxLength"], MAX_PROGRAM_NAME);
+    assert_eq!(change_schema["properties"]["rests_on"]["maxLength"], MAX_RESTS_ON);
+    // Each kind of change the schema lists reads with exactly the members
+    // it requires, and the checker knows no kind the schema leaves out.
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
+    let base = change(&start, Act::Leave, &SAM, &[&SAM], &SAM).proposal.to_value();
+    let fill = |name: &str| match name {
+        "member" | "ai" | "owner" | "takes" | "answers_to" => json!(did(&ERIN)),
+        "kind" => json!("person"),
+        "role" => json!("member"),
+        "until" => json!(T0),
+        "document" => json!({}),
+        "does" => json!("sign"),
+        _ => json!("ab".repeat(32)),
+    };
+    let kinds = change_schema["properties"]["change"]["oneOf"].as_array().unwrap();
+    for kind in kinds {
+        let mut proposal = base.clone();
+        proposal["change"] = json!({ "act": kind["properties"]["act"]["const"] });
+        for member in list(&kind["required"]).iter().filter(|m| *m != "act") {
+            proposal["change"][member] = fill(member);
+        }
+        let read = Proposal::from_value(&proposal).unwrap_or_else(|why| panic!("{}: {why}", kind["properties"]["act"]["const"]));
+        assert_eq!(read.to_value(), proposal);
+        for member in kind["properties"].as_object().unwrap().keys().filter(|m| *m != "act") {
+            proposal["change"][member] = fill(member);
+            assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
+        }
+    }
+    assert_eq!(kinds.len(), 14);
+    assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
