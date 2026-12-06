@@ -292,7 +292,7 @@ fn a_change_can_need_two_of_three() {
 #[test]
 fn two_changes_at_the_same_moment_have_one_outcome() {
     let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
-    let read_all = |entries: &[Entry]| read(&document, &records, entries, &NoRecords, &|_| None).unwrap();
+    let read_all = |entries: &[Entry]| read(&document, &records, entries, &[], &NoRecords, &|_| None).unwrap();
 
     // Sam invites Ned while Dana, offline, removes Erin. The removal goes first.
     let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
@@ -490,7 +490,7 @@ fn any_order_of_the_same_changes_reads_the_same() {
     let three = go(&two, if third_a.hash() < third_b.hash() { &third_a } else { &third_b }).unwrap();
     let fourth = change(&three, Act::Leave, &NED, &[&NED], &NED);
     let entries = [invite, removal, second, third_a, third_b, fourth];
-    let want = read(&document, &records, &entries, &NoRecords, &|_| None).unwrap();
+    let want = read(&document, &records, &entries, &[], &NoRecords, &|_| None).unwrap();
     assert_eq!(want.applied.len(), 4);
     assert_eq!(want.set_aside.len(), 2);
 
@@ -514,7 +514,7 @@ fn any_order_of_the_same_changes_reads_the_same() {
     }
     for order in orders {
         let shuffled: Vec<Entry> = order.iter().map(|i| entries[*i].clone()).collect();
-        let got = read(&document, &records, &shuffled, &NoRecords, &|_| None).unwrap();
+        let got = read(&document, &records, &shuffled, &[], &NoRecords, &|_| None).unwrap();
         assert_eq!(got.state, want.state, "order {order:?}");
         assert_eq!(got.applied, want.applied, "order {order:?}");
         let mut aside: Vec<&str> = got.set_aside.iter().map(|s| s.hash.as_str()).collect();
@@ -593,6 +593,61 @@ fn a_group_needs_no_setup() {
     // Anyone leaves by their own word; a group of one is still a group.
     let alone = group_agreement("Just me", &dids(&[&SAM]), "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[]);
     assert!(found(&alone, &signed(&alone, &[&SAM]), &NoRecords).is_ok());
+}
+
+fn vouch(state: &State, by: &[u8; 32]) -> Head {
+    let at = T0 + DAY_MS + state.number;
+    Head { team: state.team.clone(), number: state.number, head: state.head.clone(), signed: sign(by, &head_text(&state.team, state.number, &state.head, &did(by), at), at) }
+}
+
+#[test]
+fn a_change_placed_late_loses_to_the_history_people_have_vouched_for() {
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN, &MIA], json!({}));
+    let read_with = |entries: &[Entry], heads: &[Head]| read(&document, &records, entries, heads, &NoRecords, &|_| None).unwrap();
+
+    // The history: Sam invites Ned, then Ned is made an editor.
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    let one = go(&start, &invite).unwrap();
+    let promote = change(&one, Act::GiveRole { member: did(&NED), role: "editor".into() }, &SAM, &[&SAM], &SAM);
+    let two = go(&one, &promote).unwrap();
+    // Much later Dana places a removal of Sam beside the first change. A removal
+    // takes trust away, so by the rule alone it would go first and undo all of it.
+    let late = change(&start, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA);
+    let entries = [invite.clone(), promote.clone(), late.clone()];
+    assert_eq!(read_with(&entries, &[]).applied[0].hash, late.hash(), "with nobody vouching, the rule decides");
+
+    // Sam's, Erin's and Mia's devices have each said where the history stands.
+    // A note for the second change vouches for the first as well.
+    let heads = [vouch(&two, &SAM), vouch(&two, &ERIN), vouch(&one, &MIA)];
+    let record = read_with(&entries, &heads);
+    assert_eq!(record.applied.iter().map(|a| a.hash.clone()).collect::<Vec<_>>(), [invite.hash(), promote.hash()]);
+    assert_eq!(record.set_aside.len(), 1);
+    assert!(record.state.is_owner(&did(&SAM)));
+    // In any order of arrival.
+    let reversed: Vec<Entry> = entries.iter().rev().cloned().collect();
+    assert_eq!(read_with(&reversed, &heads).state, record.state);
+
+    // Dana vouching for her own change is one voice against three; with one
+    // more person behind her it is still fewer.
+    let late_state = go(&start, &late).unwrap();
+    assert_eq!(read_with(&entries, &[heads.to_vec(), vec![vouch(&late_state, &DANA)]].concat()).state, record.state);
+    // Only as many people as stand behind the history could bring it back to the rule.
+    let even = [vouch(&two, &SAM), vouch(&late_state, &DANA)];
+    assert_eq!(read_with(&entries, &even).applied[0].hash, late.hash(), "one each: the rule decides, and the removal goes first");
+
+    // What does not count: the same person twice, someone who was not in the
+    // team at that point, a note that does not hold, a note for no known change.
+    let twice = [vouch(&two, &SAM), vouch(&one, &SAM), vouch(&late_state, &DANA)];
+    assert_eq!(read_with(&entries, &twice).applied[0].hash, late.hash());
+    let outsider = [vouch(&two, &SAM), vouch(&late_state, &DANA), vouch(&late_state, &BOT)];
+    assert_eq!(read_with(&entries, &outsider).applied[0].hash, late.hash());
+    let joined_later = [vouch(&late_state, &DANA), vouch(&two, &NED)];
+    assert_eq!(read_with(&entries, &joined_later).applied[0].hash, late.hash(), "Ned was not in the team where the two part");
+    let mut forged = vouch(&late_state, &ERIN);
+    forged.signed.at += 1;
+    let mut nowhere = vouch(&late_state, &MIA);
+    nowhere.head = "ab".repeat(32);
+    assert_eq!(read_with(&entries, &[heads.to_vec(), vec![vouch(&late_state, &DANA), forged, nowhere]].concat()).state, record.state);
 }
 
 /// A change with its own seal time, for a wait between two public seals.

@@ -281,7 +281,7 @@ own, so a Vault, a web server and an app's own network reach the same answer.
 use flowsta_teams::{read, check_shown};
 
 // The founding agreement, its signatures, and every change anyone placed.
-let record = read(&document, &signed, &entries, &records, &sealed)?;
+let record = read(&document, &signed, &entries, &heads, &records, &sealed)?;
 record.state.membership(did, now);   // role and what they may do, if a member
 record.set_aside;                    // changes that did not apply, each with why
 ```
@@ -300,7 +300,10 @@ record.set_aside;                    // changes that did not apply, each with wh
 - Agreeing to a change and placing it in the history are separate signatures,
   so a change that waits days for its second signer is placed after the
   latest change and nobody signs twice. When two changes are placed at the
-  same point, the one that takes trust away goes first, then the lower hash.
+  same point, the one more people's devices have vouched for goes first, then
+  the one that takes trust away, then the lower hash. Devices vouch with a
+  daily signed note of where the history stands, so a change placed late
+  beside an old one loses to the history everyone has vouched for since.
 - A role can also carry powers an app defines for itself, written
   `app:<the app's id>:<word>` (`app:proofpoll:vote`). The crate carries and
   checks them like any other power; only that app gives them a meaning, and
