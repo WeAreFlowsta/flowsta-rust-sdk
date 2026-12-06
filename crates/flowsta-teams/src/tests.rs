@@ -79,7 +79,7 @@ fn team(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> (Value, 
 /// the state's last change.
 fn change(state: &State, act: Act, by: &[u8; 32], signers: &[&[u8; 32]], placer: &[u8; 32]) -> Entry {
     let at = T0 + 10_000 + state.number * 1000;
-    let proposal = Proposal { team: state.team.clone(), act, by: did(by), at, open_until: None, note: None };
+    let proposal = Proposal { team: state.team.clone(), act, by: did(by), at, open_until: None, note: None, using: None };
     let hash = proposal.hash();
     let signatures = signers.iter().map(|seed| sign(seed, &sign_text(&state.team, &hash, &did(seed), at + 1), at + 1)).collect();
     let placed = sign(placer, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(placer), at + 2), at + 2);
@@ -671,6 +671,7 @@ fn a_change_reads_back_as_it_was_written() {
         let mut entry = change(&start, act, &SAM, &[&SAM], &SAM);
         entry.proposal.open_until = Some(T0 + 30 * DAY_MS);
         entry.proposal.note = Some("Why this change.".into());
+        entry.proposal.using = Some("Acme Admin Tool".into());
         let text = serde_json::to_string(&entry.to_value()).unwrap();
         let back = Entry::from_value(&serde_json::from_str(&text).unwrap()).unwrap();
         assert_eq!(back, entry);
@@ -693,6 +694,7 @@ fn a_change_reads_back_as_it_was_written() {
     refused(&|v| v["format"] = json!("flowsta.team-change.v2"));
     refused(&|v| v["note"] = json!("a\u{202e}b"));
     refused(&|v| v["open_until"] = Value::Null);
+    refused(&|v| v["using"] = json!("two\nlines"));
     // The three kinds of signature can never be taken for each other.
     let (team, hash) = ("ab".repeat(32), "cd".repeat(32));
     let texts = [sign_text(&team, &hash, "x", 1), place_text(&team, &hash, &team, 1, "x", 1), head_text(&team, 1, &hash, "x", 1)];

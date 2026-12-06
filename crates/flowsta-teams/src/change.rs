@@ -15,6 +15,7 @@ pub const PLACE_LABEL: &str = "flowsta-team-place:v1:";
 /// The label on what a member's device signs to say where the history stands.
 pub const HEAD_LABEL: &str = "flowsta-team-head:v1:";
 pub const MAX_NOTE: usize = 500;
+pub const MAX_PROGRAM_NAME: usize = 100;
 
 /// What kind of member someone is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +90,10 @@ pub struct Proposal {
     pub open_until: Option<u64>,
     /// The proposer's own words: why.
     pub note: Option<String>,
+    /// The name of the program the proposer used to write it, when it was
+    /// not written in their Vault. The change is still theirs: a program
+    /// is a person's tool and never a member.
+    pub using: Option<String>,
 }
 
 fn is_hash(text: &str) -> bool {
@@ -184,6 +189,9 @@ impl Proposal {
         if let Some(note) = &self.note {
             out.insert("note".into(), json!(note));
         }
+        if let Some(using) = &self.using {
+            out.insert("using".into(), json!(using));
+        }
         Value::Object(out)
     }
 
@@ -191,7 +199,7 @@ impl Proposal {
     /// proposal that reads has one hash.
     pub fn from_value(value: &Value) -> Result<Proposal, String> {
         let what = "The change";
-        let map = members(value, what, &["format", "team", "change", "by", "at", "open_until", "note"])?;
+        let map = members(value, what, &["format", "team", "change", "by", "at", "open_until", "note", "using"])?;
         if text(map, "format", what)? != CHANGE_FORMAT {
             return Err(format!("{what} is not in the format {CHANGE_FORMAT}"));
         }
@@ -238,7 +246,11 @@ impl Proposal {
         if let Some(problem) = note.as_deref().and_then(|note| format::text_problem(note, MAX_NOTE, true)) {
             return Err(format!("{what}: its note {problem}"));
         }
-        Ok(Proposal { team: hash_of(map, "team", what)?, act, by: did(map, "by", what)?, at: whole(map, "at", what)?, open_until: maybe(map, "open_until", || whole(map, "open_until", what))?, note })
+        let using = maybe(map, "using", || text(map, "using", what).map(str::to_string))?;
+        if let Some(problem) = using.as_deref().and_then(|using| format::text_problem(using, MAX_PROGRAM_NAME, false)) {
+            return Err(format!("{what}: the name of the program {problem}"));
+        }
+        Ok(Proposal { team: hash_of(map, "team", what)?, act, by: did(map, "by", what)?, at: whole(map, "at", what)?, open_until: maybe(map, "open_until", || whole(map, "open_until", what))?, note, using })
     }
 
     /// SHA-256 of the proposal's canonical JSON, in hex.
