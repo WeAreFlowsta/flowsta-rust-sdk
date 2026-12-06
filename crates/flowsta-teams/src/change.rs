@@ -1,0 +1,363 @@
+//! A change to a team: what is proposed, who signed it, and where it was
+//! placed in the team's history.
+
+use flowsta_agreements as format;
+use flowsta_certificates::{verify, Capability, Claim, DeviceCertificate, Records};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+/// The format of a proposed change.
+pub const CHANGE_FORMAT: &str = "flowsta.team-change.v1";
+/// The label on what a person signs to agree to a change.
+pub const SIGN_LABEL: &str = "flowsta-team-change:v1:";
+/// The label on what a member signs to place a change in the history.
+pub const PLACE_LABEL: &str = "flowsta-team-place:v1:";
+/// The label on what a member's device signs to say where the history stands.
+pub const HEAD_LABEL: &str = "flowsta-team-head:v1:";
+pub const MAX_NOTE: usize = 500;
+
+/// What kind of member someone is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Person,
+    Ai,
+}
+
+/// What a change does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    /// Someone joins. A person signs it too: that is their acceptance. An
+    /// AI never signs; the person it answers to does, and it has an end date.
+    Add { member: String, kind: Kind, role: String, answers_to: Option<String>, until: Option<u64> },
+    Remove { member: String },
+    /// Whoever proposes it leaves.
+    Leave,
+    GiveRole { member: String, role: String },
+    /// A new version of the team's agreement, whole.
+    ChangeAgreement { document: Value },
+    EndTeam,
+    /// Any person in the team stops an AI acting in it.
+    PauseAi { ai: String },
+    ResumeAi { ai: String },
+    /// A person gives an AI's membership a later end date.
+    RenewAi { ai: String, until: u64 },
+    /// An owner cannot act: the wait before they are replaced begins.
+    /// `takes` is who gets their role.
+    ReplaceStart { owner: String, takes: Option<String> },
+    /// The owner in question says they can act after all.
+    ReplaceCancel { start: String },
+    /// The wait is over. `start` is the hash of the proposal that began it.
+    ReplaceFinish { start: String },
+}
+
+impl Act {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Act::Add { .. } => "add",
+            Act::Remove { .. } => "remove",
+            Act::Leave => "leave",
+            Act::GiveRole { .. } => "give_role",
+            Act::ChangeAgreement { .. } => "change_agreement",
+            Act::EndTeam => "end_team",
+            Act::PauseAi { .. } => "pause_ai",
+            Act::ResumeAi { .. } => "resume_ai",
+            Act::RenewAi { .. } => "renew_ai",
+            Act::ReplaceStart { .. } => "replace_start",
+            Act::ReplaceCancel { .. } => "replace_cancel",
+            Act::ReplaceFinish { .. } => "replace_finish",
+        }
+    }
+
+    /// True for a change that takes trust away. When two changes are placed
+    /// at the same point of the history, one of these goes first.
+    pub fn reduces_trust(&self) -> bool {
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::PauseAi { .. } | Act::ReplaceCancel { .. })
+    }
+}
+
+/// A proposed change. Its hash is what people sign.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proposal {
+    /// The team: the hash of its founding agreement.
+    pub team: String,
+    pub act: Act,
+    /// The identity that proposes it.
+    pub by: String,
+    /// The proposer's own time, Unix milliseconds.
+    pub at: u64,
+    /// No signature dated after this completes it.
+    pub open_until: Option<u64>,
+    /// The proposer's own words: why.
+    pub note: Option<String>,
+}
+
+fn is_hash(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn is_did(text: &str) -> bool {
+    format::did_key(text).is_some()
+}
+
+/// The members of an object, with nothing else in it.
+fn members<'a>(value: &'a Value, what: &str, allowed: &[&str]) -> Result<&'a Map<String, Value>, String> {
+    let map = value.as_object().ok_or(format!("{what} is not an object"))?;
+    match map.keys().find(|key| !allowed.contains(&key.as_str())) {
+        Some(key) => Err(format!("{what} holds \"{key}\", which is not part of it")),
+        None => Ok(map),
+    }
+}
+
+fn text<'a>(map: &'a Map<String, Value>, key: &str, what: &str) -> Result<&'a str, String> {
+    map.get(key).and_then(Value::as_str).ok_or(format!("{what} has no {key}"))
+}
+
+fn did(map: &Map<String, Value>, key: &str, what: &str) -> Result<String, String> {
+    Some(text(map, key, what)?).filter(|did| is_did(did)).map(str::to_string).ok_or(format!("{what}: {key} is not a Flowsta identity"))
+}
+
+fn hash_of(map: &Map<String, Value>, key: &str, what: &str) -> Result<String, String> {
+    Some(text(map, key, what)?).filter(|hash| is_hash(hash)).map(str::to_string).ok_or(format!("{what}: {key} is not a hash (64 characters, 0-9 and a-f)"))
+}
+
+fn whole(map: &Map<String, Value>, key: &str, what: &str) -> Result<u64, String> {
+    map.get(key).and_then(Value::as_u64).ok_or(format!("{what}: {key} is not a whole number"))
+}
+
+fn maybe<T>(map: &Map<String, Value>, key: &str, read: impl FnOnce() -> Result<T, String>) -> Result<Option<T>, String> {
+    if map.contains_key(key) { read().map(Some) } else { Ok(None) }
+}
+
+impl Proposal {
+    pub fn to_value(&self) -> Value {
+        let mut act = Map::new();
+        act.insert("act".into(), json!(self.act.name()));
+        match &self.act {
+            Act::Add { member, kind, role, answers_to, until } => {
+                act.insert("member".into(), json!(member));
+                act.insert("kind".into(), json!(if *kind == Kind::Ai { "ai" } else { "person" }));
+                act.insert("role".into(), json!(role));
+                if let Some(answers_to) = answers_to {
+                    act.insert("answers_to".into(), json!(answers_to));
+                }
+                if let Some(until) = until {
+                    act.insert("until".into(), json!(until));
+                }
+            }
+            Act::Remove { member } => {
+                act.insert("member".into(), json!(member));
+            }
+            Act::GiveRole { member, role } => {
+                act.insert("member".into(), json!(member));
+                act.insert("role".into(), json!(role));
+            }
+            Act::ChangeAgreement { document } => {
+                act.insert("document".into(), document.clone());
+            }
+            Act::PauseAi { ai } | Act::ResumeAi { ai } => {
+                act.insert("ai".into(), json!(ai));
+            }
+            Act::RenewAi { ai, until } => {
+                act.insert("ai".into(), json!(ai));
+                act.insert("until".into(), json!(until));
+            }
+            Act::ReplaceStart { owner, takes } => {
+                act.insert("owner".into(), json!(owner));
+                if let Some(takes) = takes {
+                    act.insert("takes".into(), json!(takes));
+                }
+            }
+            Act::ReplaceCancel { start } | Act::ReplaceFinish { start } => {
+                act.insert("start".into(), json!(start));
+            }
+            Act::Leave | Act::EndTeam => {}
+        }
+        let mut out = Map::new();
+        out.insert("format".into(), json!(CHANGE_FORMAT));
+        out.insert("team".into(), json!(self.team));
+        out.insert("change".into(), Value::Object(act));
+        out.insert("by".into(), json!(self.by));
+        out.insert("at".into(), json!(self.at));
+        if let Some(open_until) = self.open_until {
+            out.insert("open_until".into(), json!(open_until));
+        }
+        if let Some(note) = &self.note {
+            out.insert("note".into(), json!(note));
+        }
+        Value::Object(out)
+    }
+
+    /// Reads a proposal. Anything the format does not have is refused, so a
+    /// proposal that reads has one hash.
+    pub fn from_value(value: &Value) -> Result<Proposal, String> {
+        let what = "The change";
+        let map = members(value, what, &["format", "team", "change", "by", "at", "open_until", "note"])?;
+        if text(map, "format", what)? != CHANGE_FORMAT {
+            return Err(format!("{what} is not in the format {CHANGE_FORMAT}"));
+        }
+        let change = map.get("change").ok_or(format!("{what} does not say what it changes"))?;
+        let name = change.get("act").and_then(Value::as_str).unwrap_or("");
+        let fields = |allowed: &[&str]| members(change, what, &[&["act"], allowed].concat());
+        let role = |c: &Map<String, Value>| text(c, "role", what).map(str::to_string);
+        let act = match name {
+            "add" => {
+                let c = fields(&["member", "kind", "role", "answers_to", "until"])?;
+                let kind = match text(c, "kind", what)? {
+                    "person" => Kind::Person,
+                    "ai" => Kind::Ai,
+                    _ => return Err(format!("{what}: kind is \"person\" or \"ai\"")),
+                };
+                Act::Add { member: did(c, "member", what)?, kind, role: role(c)?, answers_to: maybe(c, "answers_to", || did(c, "answers_to", what))?, until: maybe(c, "until", || whole(c, "until", what))? }
+            }
+            "remove" => Act::Remove { member: did(fields(&["member"])?, "member", what)? },
+            "leave" => fields(&[]).map(|_| Act::Leave)?,
+            "give_role" => {
+                let c = fields(&["member", "role"])?;
+                Act::GiveRole { member: did(c, "member", what)?, role: role(c)? }
+            }
+            "change_agreement" => {
+                let c = fields(&["document"])?;
+                Act::ChangeAgreement { document: c.get("document").filter(|d| d.is_object()).cloned().ok_or(format!("{what} carries no agreement"))? }
+            }
+            "end_team" => fields(&[]).map(|_| Act::EndTeam)?,
+            "pause_ai" => Act::PauseAi { ai: did(fields(&["ai"])?, "ai", what)? },
+            "resume_ai" => Act::ResumeAi { ai: did(fields(&["ai"])?, "ai", what)? },
+            "renew_ai" => {
+                let c = fields(&["ai", "until"])?;
+                Act::RenewAi { ai: did(c, "ai", what)?, until: whole(c, "until", what)? }
+            }
+            "replace_start" => {
+                let c = fields(&["owner", "takes"])?;
+                Act::ReplaceStart { owner: did(c, "owner", what)?, takes: maybe(c, "takes", || did(c, "takes", what))? }
+            }
+            "replace_cancel" => Act::ReplaceCancel { start: hash_of(fields(&["start"])?, "start", what)? },
+            "replace_finish" => Act::ReplaceFinish { start: hash_of(fields(&["start"])?, "start", what)? },
+            _ => return Err(format!("{what} is of a kind this version does not know")),
+        };
+        let note = maybe(map, "note", || text(map, "note", what).map(str::to_string))?;
+        if let Some(problem) = note.as_deref().and_then(|note| format::text_problem(note, MAX_NOTE, true)) {
+            return Err(format!("{what}: its note {problem}"));
+        }
+        Ok(Proposal { team: hash_of(map, "team", what)?, act, by: did(map, "by", what)?, at: whole(map, "at", what)?, open_until: maybe(map, "open_until", || whole(map, "open_until", what))?, note })
+    }
+
+    /// SHA-256 of the proposal's canonical JSON, in hex.
+    pub fn hash(&self) -> String {
+        hex::encode(Sha256::digest(format::canonical_json(&self.to_value()).as_bytes()))
+    }
+}
+
+/// A signature by a person, made with their identity's key or with one of
+/// their devices, which then shows its certificate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signature {
+    pub signer: String,
+    /// The signer's own time, Unix milliseconds.
+    pub at: u64,
+    pub device_key: Option<[u8; 32]>,
+    pub certificate: Option<DeviceCertificate>,
+    pub signature: Vec<u8>,
+}
+
+impl Signature {
+    pub fn to_value(&self) -> Value {
+        let mut out = Map::new();
+        out.insert("signer".into(), json!(self.signer));
+        out.insert("at".into(), json!(self.at));
+        if let Some(key) = &self.device_key {
+            out.insert("device_key".into(), json!(hex::encode(key)));
+        }
+        if let Some(certificate) = &self.certificate {
+            out.insert("certificate".into(), serde_json::to_value(certificate).unwrap_or(Value::Null));
+        }
+        out.insert("signature".into(), json!(hex::encode(&self.signature)));
+        Value::Object(out)
+    }
+
+    pub fn from_value(value: &Value) -> Result<Signature, String> {
+        let what = "A signature";
+        let map = members(value, what, &["signer", "at", "device_key", "certificate", "signature"])?;
+        let bytes = |key: &str| hex::decode(text(map, key, what)?).map_err(|_| format!("{what}: {key} is not hex"));
+        let device_key = maybe(map, "device_key", || bytes("device_key")?.try_into().map_err(|_| format!("{what}: device_key is not a key")))?;
+        let certificate = maybe(map, "certificate", || serde_json::from_value(map["certificate"].clone()).map_err(|_| format!("{what}: its certificate does not read")))?;
+        Ok(Signature { signer: did(map, "signer", what)?, at: whole(map, "at", what)?, device_key, certificate, signature: bytes("signature")? })
+    }
+
+    /// Checks that the signature is the signer's over `payload`: made with
+    /// the identity's own key, or with a device whose certificate holds.
+    pub fn holds(&self, payload: &str, records: &impl Records) -> Result<(), String> {
+        let identity = format::did_key(&self.signer).ok_or("the signer is not a Flowsta identity")?;
+        let signer_key = self.device_key.unwrap_or(identity);
+        let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &self.signature, certificate: self.certificate.as_ref(), needs: Capability::Sign, at_ms: self.at };
+        verify(&claim, records).map(|_| ()).map_err(|why| format!("a signature does not hold: {why}"))
+    }
+}
+
+/// What a person signs to agree to a change.
+pub fn sign_text(team: &str, proposal: &str, signer: &str, at: u64) -> String {
+    format!("{SIGN_LABEL}{team}:{proposal}:{signer}:{at}")
+}
+
+/// What a member signs to place a change after `previous`, as number `number`.
+pub fn place_text(team: &str, proposal: &str, previous: &str, number: u64, by: &str, at: u64) -> String {
+    format!("{PLACE_LABEL}{team}:{proposal}:{previous}:{number}:{by}:{at}")
+}
+
+/// What a member's device signs to say the history stands at `head`.
+pub fn head_text(team: &str, number: u64, head: &str, by: &str, at: u64) -> String {
+    format!("{HEAD_LABEL}{team}:{number}:{head}:{by}:{at}")
+}
+
+/// The hash a change has once it is placed: what the next change names.
+pub fn entry_hash(proposal: &str, previous: &str, number: u64) -> String {
+    hex::encode(Sha256::digest(format!("flowsta-team-entry:v1:{proposal}:{previous}:{number}").as_bytes()))
+}
+
+/// A change in a team's history: the proposal, the signatures that agree
+/// to it, and where a member placed it.
+///
+/// Agreeing and placing are apart on purpose. A change that needs two of
+/// three owners may wait days for its second signature while the team's
+/// history moves on; whoever completes it places it after the latest
+/// change, and nobody signs twice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub proposal: Proposal,
+    pub signatures: Vec<Signature>,
+    /// The hash of the change before this one; for a team's first change,
+    /// the team's id.
+    pub previous: String,
+    /// 1 for a team's first change.
+    pub number: u64,
+    /// Who placed it, signing [`place_text`].
+    pub placed: Signature,
+}
+
+impl Entry {
+    pub fn hash(&self) -> String {
+        entry_hash(&self.proposal.hash(), &self.previous, self.number)
+    }
+
+    pub fn to_value(&self) -> Value {
+        json!({
+            "proposal": self.proposal.to_value(),
+            "signatures": self.signatures.iter().map(Signature::to_value).collect::<Vec<_>>(),
+            "previous": self.previous,
+            "number": self.number,
+            "placed": self.placed.to_value(),
+        })
+    }
+
+    pub fn from_value(value: &Value) -> Result<Entry, String> {
+        let what = "A change in the history";
+        let map = members(value, what, &["proposal", "signatures", "previous", "number", "placed"])?;
+        let signatures = map.get("signatures").and_then(Value::as_array).ok_or(format!("{what} has no signatures"))?;
+        Ok(Entry {
+            proposal: Proposal::from_value(map.get("proposal").unwrap_or(&Value::Null))?,
+            signatures: signatures.iter().map(Signature::from_value).collect::<Result<_, _>>()?,
+            previous: hash_of(map, "previous", what)?,
+            number: whole(map, "number", what)?,
+            placed: Signature::from_value(map.get("placed").unwrap_or(&Value::Null))?,
+        })
+    }
+}

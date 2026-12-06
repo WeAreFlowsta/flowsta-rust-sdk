@@ -1,0 +1,67 @@
+//! Flowsta teams.
+//!
+//! A team begins with a **founding agreement** (a `flowsta.agreement.v1`
+//! document) signed by the people who start it. The agreement names the
+//! team's roles and what each may do. Every change after that (someone
+//! joins, a role is given, someone is removed, the agreement is replaced)
+//! is a signed [`Proposal`] placed in order in the team's **history**. A
+//! team's id is the hash of its founding agreement, so it never changes as
+//! people come and go.
+//!
+//! This crate is the one checker of all of it: plain functions over
+//! signatures, with no network and no clock of its own. Flowsta Vault, a
+//! web server and an app's own network all run the same check and reach
+//! the same answer. [`read`] turns a founding agreement and the changes
+//! placed since into a [`Record`]: who is a member, with what role, and
+//! which changes did not apply and why.
+//!
+//! # What the check holds to
+//!
+//! - **Who may do what is the agreement's, enforced here.** [`rules`]
+//!   reads each role's powers from a closed list ([`May`]) and how many
+//!   must sign each kind of change. [`apply`] refuses a change its signers
+//!   could not make. Nobody gives, or takes away, a role that may do more
+//!   than their own.
+//! - **A person joins by signing.** The change that adds a person carries
+//!   their own signature: that is their acceptance.
+//! - **An AI is its own kind of member and there are things no AI holds.**
+//!   An AI is in a team under a person who answers for it, with an end
+//!   date a person renews, and never with more than that person may do. It
+//!   can hold only [`May::open_to_an_ai`] powers; it cannot own, change or
+//!   end the team, add or remove members, give roles or sign for the team;
+//!   its signature never counts toward "k of n"; it never proposes a
+//!   change. When its person leaves, it leaves. Any person in the team can
+//!   pause it. None of this is a setting: no agreement can switch it off.
+//! - **Two changes at the same moment have one outcome.** Each placed
+//!   change names the one before it. When two name the same one, the one
+//!   that takes trust away goes first, then the lower hash ([`read`]).
+//! - **A team is never left unable to go on.** A change that would leave
+//!   no person able to add members is refused. The last person leaving
+//!   ends the team.
+//! - **A wait is measured between public seals,** never by a record's own
+//!   time (an owner who cannot act: [`Act::ReplaceStart`]).
+//!
+//! # What is signed
+//!
+//! Every signature is over a short labeled text, so a signature made for
+//! one purpose can never be read as another: [`sign_text`] to agree to a
+//! change, [`place_text`] to place it in the history, [`head_text`] for a
+//! device to say where the history stands. A signature is the identity's
+//! own, or a device's with its certificate (`flowsta-certificates`).
+//!
+//! # Membership, shown
+//!
+//! Inside a team a member's standing is read from the history. To a
+//! website or server that does not hold the history, a member shows it
+//! with a [`Head`] another person's device signed in the last day
+//! ([`check_shown`]).
+
+mod change;
+mod record;
+mod rules;
+#[cfg(test)]
+mod tests;
+
+pub use change::*;
+pub use record::*;
+pub use rules::*;
