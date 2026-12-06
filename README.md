@@ -268,6 +268,48 @@ each checker keeps its own rules for that.
 flowsta-manifest = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
 ```
 
+### `flowsta-teams`
+
+A team begins with a founding agreement (a `flowsta.agreement.v1` document)
+signed by the people who start it. Every change after that (someone joins, a
+role is given, someone is removed, the agreement is replaced) is a signed
+proposal placed in order in the team's history. This crate is the one checker
+of it: plain functions over signatures, with no network and no clock of its
+own, so a Vault, a web server and an app's own network reach the same answer.
+
+```rust
+use flowsta_teams::{read, check_shown};
+
+// The founding agreement, its signatures, and every change anyone placed.
+let record = read(&document, &signed, &entries, &records, &sealed)?;
+record.state.membership(did, now);   // role and what they may do, if a member
+record.set_aside;                    // changes that did not apply, each with why
+```
+
+- A team's rules are in the `custom` member of three blocks of its
+  agreement: `roles` (each role and what it may do, from a closed list),
+  `who_may` (how many must sign each kind of change, and what happens when an
+  owner cannot act) and `keeping`. `rules` reads them and answers in
+  sentences.
+- A person joins by signing the change that adds them. Nobody gives, or takes
+  away, a role that may do more than their own.
+- An AI is its own kind of member: under a person who answers for it, with an
+  end date, never with more than that person may do, and never with a power
+  outside read, contribute, pool and train. Its signature never counts. No
+  agreement can switch this off.
+- Agreeing to a change and placing it in the history are separate signatures,
+  so a change that waits days for its second signer is placed after the
+  latest change and nobody signs twice. When two changes are placed at the
+  same point, the one that takes trust away goes first, then the lower hash.
+- A change that would leave no person able to add members is refused.
+- `check_shown` checks a membership shown to a server that does not hold the
+  team's history: the history, and its head signed in the last day by another
+  person in the team.
+
+```toml
+flowsta-teams = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
+```
+
 ### `flowsta-agreements-web`
 
 The same checker built for a web page: a WebAssembly module with three
