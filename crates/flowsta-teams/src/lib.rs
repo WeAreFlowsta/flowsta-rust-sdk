@@ -34,7 +34,14 @@
 //!   pause it. None of this is a setting: no agreement can switch it off.
 //! - **Two changes at the same moment have one outcome.** Each placed
 //!   change names the one before it. When two name the same one, the one
-//!   that takes trust away goes first, then the lower hash ([`read`]).
+//!   more people's devices have vouched for goes first, then the one that
+//!   takes trust away, then the lower hash ([`read`]). So a change placed
+//!   late beside an old one does not undo the history since.
+//! - **A change can be taken back until it is in the history**
+//!   ([`Act::TakeBack`]): an invite sent to the wrong person stops working.
+//! - **A team signs an agreement in its own history** ([`Act::SignFor`]),
+//!   so its signature outlasts the people who made it and nobody removed
+//!   from the team can sign for it.
 //! - **A team is never left unable to go on.** A change that would leave
 //!   no person able to add members is refused. The last person leaving
 //!   ends the team.
@@ -55,6 +62,13 @@
 //! website or server that does not hold the history, a member shows it
 //! with a [`Head`] another person's device signed in the last day
 //! ([`check_shown`]).
+//!
+//! # Schemas
+//!
+//! [`AGREEMENT_SCHEMA`] describes what a team adds to an agreement (the
+//! `custom` member of its `roles`, `who_may` and `keeping` blocks), and
+//! [`CHANGE_SCHEMA`] a proposed change. A schema describes the shape;
+//! [`rules`] and [`apply`] also check what a schema cannot say.
 
 mod change;
 mod record;
@@ -65,3 +79,8 @@ mod tests;
 pub use change::*;
 pub use record::*;
 pub use rules::*;
+
+/// What a team adds to an agreement (`schema/flowsta.team-agreement.v1.schema.json`).
+pub const AGREEMENT_SCHEMA: &str = include_str!("../schema/flowsta.team-agreement.v1.schema.json");
+/// A proposed change (`schema/flowsta.team-change.v1.schema.json`).
+pub const CHANGE_SCHEMA: &str = include_str!("../schema/flowsta.team-change.v1.schema.json");

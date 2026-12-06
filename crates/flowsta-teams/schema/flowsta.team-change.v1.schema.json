@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowsta.com/schemas/flowsta.team-change.v1.schema.json",
+  "title": "A proposed change to a Flowsta team, version 1",
+  "description": "What people sign to change a team. Its hash is the SHA-256 of its canonical JSON. Agreeing to it and placing it in the team's history are separate signatures. An AI can draft one; a person proposes it.",
+  "type": "object",
+  "required": [
+    "format",
+    "team",
+    "change",
+    "by",
+    "at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "flowsta.team-change.v1"
+    },
+    "team": {
+      "$ref": "#/$defs/hash",
+      "description": "The team: the hash of its founding agreement."
+    },
+    "change": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "Someone joins. A person signs it too: that is their acceptance. An AI never signs: it has answers_to (a person in the team, who signs) and until (its end date).",
+          "required": [
+            "act",
+            "member",
+            "kind",
+            "role"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "add"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "kind": {
+              "enum": [
+                "person",
+                "ai"
+              ]
+            },
+            "role": {
+              "type": "string",
+              "minLength": 1
+            },
+            "answers_to": {
+              "$ref": "#/$defs/identity"
+            },
+            "until": {
+              "$ref": "#/$defs/time"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A member is removed. They have no say in it.",
+          "required": [
+            "act",
+            "member"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "remove"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Whoever proposes it leaves.",
+          "required": [
+            "act"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "leave"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A member's role changes, up to the giver's own.",
+          "required": [
+            "act",
+            "member",
+            "role"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "give_role"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "role": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A new version of the team's agreement.",
+          "required": [
+            "act",
+            "document"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "change_agreement"
+            },
+            "document": {
+              "type": "object",
+              "description": "The new version of the team's agreement, whole. It says it replaces the current one."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The team ends.",
+          "required": [
+            "act"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "end_team"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Any person in the team stops an AI acting in it. The note says why.",
+          "required": [
+            "act",
+            "ai"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "pause_ai"
+            },
+            "ai": {
+              "$ref": "#/$defs/identity"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "An owner, or the person who paused it, lets the AI act again.",
+          "required": [
+            "act",
+            "ai"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "resume_ai"
+            },
+            "ai": {
+              "$ref": "#/$defs/identity"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The person an AI answers to, or an owner, gives it a later end date.",
+          "required": [
+            "act",
+            "ai",
+            "until"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "renew_ai"
+            },
+            "ai": {
+              "$ref": "#/$defs/identity"
+            },
+            "until": {
+              "$ref": "#/$defs/time"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "An owner cannot act: the wait before they are replaced begins.",
+          "required": [
+            "act",
+            "owner"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "replace_start"
+            },
+            "owner": {
+              "$ref": "#/$defs/identity"
+            },
+            "takes": {
+              "$ref": "#/$defs/identity"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The owner in question says they can act after all. start is the hash of the proposal that began the wait.",
+          "required": [
+            "act",
+            "start"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "replace_cancel"
+            },
+            "start": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The wait is over.",
+          "required": [
+            "act",
+            "start"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "replace_finish"
+            },
+            "start": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Whoever proposed a change takes it back before it is in the history.",
+          "required": [
+            "act",
+            "proposal"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "take_back"
+            },
+            "proposal": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The team acts on an agreement it is a party to, by the people whose role may sign for it.",
+          "required": [
+            "act",
+            "agreement",
+            "does"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "sign_for"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash"
+            },
+            "does": {
+              "enum": [
+                "sign",
+                "decline",
+                "end",
+                "review"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "by": {
+      "$ref": "#/$defs/identity",
+      "description": "The person who proposes it, and signs it."
+    },
+    "at": {
+      "$ref": "#/$defs/time",
+      "description": "The proposer's own time."
+    },
+    "open_until": {
+      "$ref": "#/$defs/time",
+      "description": "No signature dated after this completes it."
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "The proposer's own words: why."
+    },
+    "using": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "The name of the program the proposer used to write it, when not their Vault. The change is still theirs."
+    },
+    "rests_on": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "What the change rests on outside the signatures: a section of the agreement, or the result of a vote. Recorded and shown; nothing of it is checked."
+    }
+  },
+  "$defs": {
+    "identity": {
+      "type": "string",
+      "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "time": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unix time in milliseconds."
+    }
+  }
+}

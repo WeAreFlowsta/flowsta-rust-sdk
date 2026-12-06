@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowsta.com/schemas/flowsta.team-agreement.v1.schema.json",
+  "title": "A team's agreement: what a team adds to a Flowsta agreement, version 1",
+  "description": "A team's agreement is a flowsta.agreement.v1 document. Its parties block names the people who start the team, each under the one role they hold. What makes it a team's is the custom member of three of its blocks, described here: roles (required), who_may and keeping. A team's agreement does not use the ending, changing or ais blocks. The checker also holds to what a schema cannot say: no AI holds a power outside read, contribute, pool and train, whatever an agreement says.",
+  "type": "object",
+  "properties": {
+    "roles": {
+      "$ref": "#/$defs/roles"
+    },
+    "who_may": {
+      "$ref": "#/$defs/who_may"
+    },
+    "keeping": {
+      "$ref": "#/$defs/keeping"
+    }
+  },
+  "$defs": {
+    "identity": {
+      "type": "string",
+      "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$"
+    },
+    "power": {
+      "enum": [
+        "add_member",
+        "remove_member",
+        "give_role",
+        "change_agreement",
+        "end_team",
+        "delegate",
+        "sign",
+        "read",
+        "contribute",
+        "pool",
+        "train",
+        "set_keeping",
+        "delete"
+      ],
+      "description": "What a role may do. The list is closed. sign: sign an agreement the team is a party to. An AI member can be given only read, contribute, pool and train."
+    },
+    "app_power": {
+      "type": "string",
+      "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}$",
+      "description": "A power an app defines for itself: app:<the app's id>:<word>, as app:proofpoll:vote. Only that app gives it a meaning."
+    },
+    "needed": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        {
+          "const": "all"
+        }
+      ],
+      "description": "How many of the people whose role may do it must sign. A number larger than the people there are means all of them."
+    },
+    "roles": {
+      "description": "The custom member of the roles block: each role's name and what it may do.",
+      "type": "object",
+      "required": [
+        "roles"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 20,
+          "additionalProperties": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/power"
+                },
+                {
+                  "$ref": "#/$defs/app_power"
+                }
+              ]
+            },
+            "description": "At most 64 powers of apps' own in one role."
+          }
+        },
+        "open_to_ais": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/app_power"
+          },
+          "description": "The powers of apps' own an AI member may hold. None unless listed."
+        }
+      }
+    },
+    "who_may": {
+      "description": "The custom member of the who_may block. Where it is silent: changing the agreement or ending the team takes everyone who may; anything else takes one.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "needed": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tighten": {
+              "$ref": "#/$defs/needed",
+              "description": "A change of agreement that only takes away: the same roles each with no new power, no count lowered, nothing else changed."
+            },
+            "add_member": {
+              "$ref": "#/$defs/needed"
+            },
+            "remove_member": {
+              "$ref": "#/$defs/needed"
+            },
+            "give_role": {
+              "$ref": "#/$defs/needed"
+            },
+            "change_agreement": {
+              "$ref": "#/$defs/needed"
+            },
+            "end_team": {
+              "$ref": "#/$defs/needed"
+            },
+            "delegate": {
+              "$ref": "#/$defs/needed"
+            },
+            "sign": {
+              "$ref": "#/$defs/needed"
+            },
+            "read": {
+              "$ref": "#/$defs/needed"
+            },
+            "contribute": {
+              "$ref": "#/$defs/needed"
+            },
+            "pool": {
+              "$ref": "#/$defs/needed"
+            },
+            "train": {
+              "$ref": "#/$defs/needed"
+            },
+            "set_keeping": {
+              "$ref": "#/$defs/needed"
+            },
+            "delete": {
+              "$ref": "#/$defs/needed"
+            }
+          }
+        },
+        "if_an_owner_cannot_act": {
+          "description": "An owner is anyone whose role may change the agreement. The wait is measured between public seals.",
+          "oneOf": [
+            {
+              "const": "nothing"
+            },
+            {
+              "type": "object",
+              "required": [
+                "others_after_days"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "others_after_days": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 365
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "named",
+                "after_days"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "named": {
+                  "$ref": "#/$defs/identity",
+                  "description": "Not one of the owners."
+                },
+                "after_days": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 365
+                }
+              }
+            }
+          ],
+          "default": "nothing"
+        }
+      }
+    },
+    "keeping": {
+      "description": "The custom member of the keeping block.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leaver": {
+          "enum": [
+            "copy",
+            "nothing",
+            "deleted"
+          ],
+          "default": "copy",
+          "description": "What someone takes when they leave or are removed. copy: a copy of what they contributed. deleted: their contributions are also deleted from the team."
+        },
+        "keep_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 36500,
+          "description": "How long the team's data is kept."
+        }
+      }
+    }
+  }
+}

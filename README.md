@@ -290,7 +290,8 @@ record.set_aside;                    // changes that did not apply, each with wh
   agreement: `roles` (each role and what it may do, from a closed list),
   `who_may` (how many must sign each kind of change, and what happens when an
   owner cannot act) and `keeping`. `rules` reads them and answers in
-  sentences.
+  sentences. The schemas for those three and for a proposed change are in
+  [`crates/flowsta-teams/schema`](crates/flowsta-teams/schema).
 - A person joins by signing the change that adds them. Nobody gives, or takes
   away, a role that may do more than their own.
 - An AI is its own kind of member: under a person who answers for it, with an
@@ -312,6 +313,12 @@ record.set_aside;                    // changes that did not apply, each with wh
 - `group_agreement` writes the agreement of a group with no setup: one role
   held by everyone, who may each invite, read and contribute.
 - A change that would leave no person able to add members is refused.
+- Whoever proposed a change can take it back until it is in the history, so
+  an invite sent to the wrong person stops working.
+- A team that is a party to an agreement signs it in its own history, by the
+  people whose role may sign for it (`signs_for_team`). So its signature
+  outlasts the people who made it, and nobody removed from the team can sign
+  for it.
 - `check_shown` checks a membership shown to a server that does not hold the
   team's history: the history, and its head signed in the last day by another
   person in the team.
