@@ -26,6 +26,21 @@
 //!
 //! The names key signs names and nothing else: it cannot sign in, sign a
 //! document or act for any identity.
+//!
+//! Which key is a names key is itself a signed statement, by a root key
+//! that is kept offline and is fixed in the identity network:
+//!
+//! ```text
+//! flowsta-names-key:v1:<names key, base64>:<from, unix ms>
+//! flowsta-names-key-ended:v1:<names key, base64>:<at, unix ms>
+//! ```
+//!
+//! So a grant is checked in two steps ([`Grant::check_under`]): the root
+//! key named this names key ([`NamesKey`]), and this names key signed the
+//! grant. If a names key is ever lost or stolen the root key ends it
+//! ([`NamesKeyEnded`]), and a reader who has seen that takes nothing the
+//! ended key signed, whatever date it carries. A reader away from the
+//! network cannot know a key was ended; one on it looks before it trusts.
 
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
@@ -34,6 +49,8 @@ use sha2::{Digest, Sha256};
 
 pub const GRANTED_PREFIX: &str = "flowsta-name-granted:v1:";
 pub const RELEASED_PREFIX: &str = "flowsta-name-released:v1:";
+pub const KEY_PREFIX: &str = "flowsta-names-key:v1:";
+pub const KEY_ENDED_PREFIX: &str = "flowsta-names-key-ended:v1:";
 /// A name is this long at most.
 pub const NAME_MAX: usize = 30;
 
@@ -79,6 +96,8 @@ pub enum Refused {
     Malformed,
     /// The signature is not by the key that had to sign.
     Signature,
+    /// The statement is dated before its names key began.
+    BeforeKey,
 }
 
 fn signed_by(key: &[u8; 32], statement: &str, signature: &[u8]) -> Result<(), Refused> {
@@ -200,6 +219,72 @@ impl Release {
     }
 }
 
+/// "This is a names key from this time", signed by the root key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamesKey {
+    #[serde(with = "b64_key")]
+    pub key: [u8; 32],
+    /// Unix milliseconds: what this key signs is dated from here on.
+    pub from: u64,
+    #[serde(with = "b64_bytes")]
+    pub root_signature: Vec<u8>,
+}
+
+impl NamesKey {
+    pub fn statement(key: &[u8; 32], from: u64) -> String {
+        format!("{KEY_PREFIX}{}:{from}", b64(key))
+    }
+
+    /// Signs with the root key's seed.
+    pub fn issue(root_seed: &[u8; 32], key: &[u8; 32], from: u64) -> NamesKey {
+        NamesKey { key: *key, from, root_signature: SigningKey::from_bytes(root_seed).sign(Self::statement(key, from).as_bytes()).to_bytes().to_vec() }
+    }
+
+    /// Holds when the root key signed it.
+    pub fn check(&self, root: &[u8; 32]) -> Result<(), Refused> {
+        signed_by(root, &Self::statement(&self.key, self.from), &self.root_signature)
+    }
+}
+
+/// "This is no longer a names key", signed by the root key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamesKeyEnded {
+    #[serde(with = "b64_key")]
+    pub key: [u8; 32],
+    /// Unix milliseconds.
+    pub at: u64,
+    #[serde(with = "b64_bytes")]
+    pub root_signature: Vec<u8>,
+}
+
+impl NamesKeyEnded {
+    pub fn statement(key: &[u8; 32], at: u64) -> String {
+        format!("{KEY_ENDED_PREFIX}{}:{at}", b64(key))
+    }
+
+    pub fn issue(root_seed: &[u8; 32], key: &[u8; 32], at: u64) -> NamesKeyEnded {
+        NamesKeyEnded { key: *key, at, root_signature: SigningKey::from_bytes(root_seed).sign(Self::statement(key, at).as_bytes()).to_bytes().to_vec() }
+    }
+
+    pub fn check(&self, root: &[u8; 32]) -> Result<(), Refused> {
+        signed_by(root, &Self::statement(&self.key, self.at), &self.root_signature)
+    }
+}
+
+impl Grant {
+    /// The whole check from the root key down: the root key named
+    /// `names_key`, the grant is dated from that key's start, and that key
+    /// signed it. Whether the key was ended since is for a reader on the
+    /// network to look up ([`NamesKeyEnded`]).
+    pub fn check_under(&self, names_key: &NamesKey, root: &[u8; 32]) -> Result<(), Refused> {
+        names_key.check(root)?;
+        if self.granted_at < names_key.from {
+            return Err(Refused::BeforeKey);
+        }
+        self.check(&names_key.key)
+    }
+}
+
 /// Where a name stands, from the statements a reader found for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
@@ -288,6 +373,26 @@ mod tests {
         // A person cannot grant themself a name.
         assert_eq!(Grant::issue(&DANA, &key(&DANA), "dana", 1000).unwrap().check(&key(&NAMES)), Err(Refused::Signature));
         assert_eq!(Grant::issue(&NAMES, &key(&DANA), "Dana", 1000), None);
+        // From the root key down.
+        const ROOT: [u8; 32] = [9; 32];
+        let named = NamesKey::issue(&ROOT, &key(&NAMES), 500);
+        assert_eq!(NamesKey::statement(&[1; 32], 1_790_000_000_123), "flowsta-names-key:v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:1790000000123");
+        assert_eq!(NamesKeyEnded::statement(&[1; 32], 1_790_000_000_123), "flowsta-names-key-ended:v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:1790000000123");
+        assert_eq!(grant.check_under(&named, &key(&ROOT)), Ok(()));
+        assert_eq!(grant.check_under(&named, &key(&ACME)), Err(Refused::Signature), "another key is not the root key");
+        // A key that names itself, or that the names key names, is not a names key.
+        assert_eq!(grant.check_under(&NamesKey::issue(&NAMES, &key(&NAMES), 500), &key(&ROOT)), Err(Refused::Signature));
+        // The root key's word for one key does not cover another, or another start.
+        assert_eq!(grant.check_under(&NamesKey { key: key(&ACME), ..named.clone() }, &key(&ROOT)), Err(Refused::Signature));
+        assert_eq!(grant.check_under(&NamesKey { from: 499, ..named.clone() }, &key(&ROOT)), Err(Refused::Signature));
+        // A real names key, a grant by someone else.
+        assert_eq!(Grant::issue(&ACME, &key(&DANA), "dana", 1000).unwrap().check_under(&named, &key(&ROOT)), Err(Refused::Signature));
+        // Dated before the key began.
+        assert_eq!(grant.check_under(&NamesKey::issue(&ROOT, &key(&NAMES), 1001), &key(&ROOT)), Err(Refused::BeforeKey));
+        let ended = NamesKeyEnded::issue(&ROOT, &key(&NAMES), 2000);
+        assert_eq!(ended.check(&key(&ROOT)), Ok(()));
+        assert_eq!(NamesKeyEnded::issue(&NAMES, &key(&NAMES), 2000).check(&key(&ROOT)), Err(Refused::Signature));
+        assert_eq!(serde_json::from_str::<NamesKey>(&serde_json::to_string(&named).unwrap()).unwrap(), named);
         // As JSON, the way a Vault keeps it and a service hands it over.
         let json = serde_json::to_string(&grant).unwrap();
         assert_eq!(serde_json::from_str::<Grant>(&json).unwrap(), grant);
