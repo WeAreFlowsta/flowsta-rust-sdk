@@ -274,6 +274,9 @@ mod tests {
         // The same line every other implementation must sign and check.
         assert_eq!(Grant::statement(&[1; 32], "dana", 1_790_000_000_123), "flowsta-name-granted:v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:2c9e0a2585dc7406589a3724f0027811506e0f133726303a15d6779d532a2573:1790000000123");
         assert_eq!(Release::statement(&[1; 32], &name_hash("dana"), 1_790_000_000_123), "flowsta-name-released:v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:2c9e0a2585dc7406589a3724f0027811506e0f133726303a15d6779d532a2573:1790000000123");
+        // And the same signature: Ed25519 signs one way, so any implementation
+        // holding this seed must produce this.
+        assert_eq!(b64(&Grant::issue(&NAMES, &[1; 32], "dana", 1_790_000_000_123).unwrap().signature), "J9IQmnjkEZhzWV9VByGHAa/azGQwyZcdEWIeidEsEKjMdGs7srS9cYfzHYJ2FhEOAudBSeTQgXxFzVZtwUU2BQ==");
         let grant = Grant::issue(&NAMES, &key(&DANA), "dana", 1000).unwrap();
         assert_eq!(grant.check(&key(&NAMES)), Ok(()));
         assert_eq!(grant.check(&key(&ACME)), Err(Refused::Signature), "another key is not the names key");
