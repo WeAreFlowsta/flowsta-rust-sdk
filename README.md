@@ -301,6 +301,13 @@ record.set_aside;                    // changes that did not apply, each with wh
   so a change that waits days for its second signer is placed after the
   latest change and nobody signs twice. When two changes are placed at the
   same point, the one that takes trust away goes first, then the lower hash.
+- A role can also carry powers an app defines for itself, written
+  `app:<the app's id>:<word>` (`app:proofpoll:vote`). The crate carries and
+  checks them like any other power; only that app gives them a meaning, and
+  `membership` hands them to it. An AI holds one only where the agreement
+  lists it under `open_to_ais`.
+- `group_agreement` writes the agreement of a group with no setup: one role
+  held by everyone, who may each invite, read and contribute.
 - A change that would leave no person able to add members is refused.
 - `check_shown` checks a membership shown to a server that does not hold the
   team's history: the history, and its head signed in the last day by another

@@ -79,7 +79,7 @@ fn team(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> (Value, 
 /// the state's last change.
 fn change(state: &State, act: Act, by: &[u8; 32], signers: &[&[u8; 32]], placer: &[u8; 32]) -> Entry {
     let at = T0 + 10_000 + state.number * 1000;
-    let proposal = Proposal { team: state.team.clone(), act, by: did(by), at, open_until: None, note: None, using: None };
+    let proposal = Proposal { team: state.team.clone(), act, by: did(by), at, open_until: None, note: None, using: None, rests_on: None };
     let hash = proposal.hash();
     let signatures = signers.iter().map(|seed| sign(seed, &sign_text(&state.team, &hash, &did(seed), at + 1), at + 1)).collect();
     let placed = sign(placer, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(placer), at + 2), at + 2);
@@ -525,6 +525,76 @@ fn any_order_of_the_same_changes_reads_the_same() {
     }
 }
 
+#[test]
+fn a_role_can_carry_an_apps_own_powers() {
+    const VOTE: &str = "app:proofpoll:vote";
+    const SEE: &str = "app:proofpoll:see_results";
+    let mut document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "tighten": 1 } }));
+    document["blocks"][1]["custom"]["roles"]["owner"].as_array_mut().unwrap().extend([json!(VOTE), json!(SEE), json!("app:proofpoll:create_poll")]);
+    document["blocks"][1]["custom"]["roles"]["member"].as_array_mut().unwrap().extend([json!(VOTE), json!(SEE)]);
+    document["blocks"][1]["custom"]["roles"]["observer"] = json!(["read", SEE]);
+    document["blocks"][1]["custom"]["open_to_ais"] = json!([SEE]);
+    let records = signed(&document, &[&SAM, &DANA, &ERIN]);
+    let start = found(&document, &records, &NoRecords).unwrap();
+    // The app asks what a member may do in it.
+    assert_eq!(start.membership(&did(&ERIN), T0).unwrap().app_may, [SEE, VOTE]);
+    assert!(start.membership(&did(&SAM), T0).unwrap().app_may.contains(&"app:proofpoll:create_poll".to_string()));
+    assert!(start.rules.app_may("editor").is_empty());
+
+    // Nobody gives a role that holds an app power they lack: an editor cannot invite a voter.
+    let with_editor = go(&start, &change(&start, add(&NED, "editor"), &SAM, &[&SAM, &NED], &SAM)).unwrap();
+    assert!(go(&with_editor, &change(&with_editor, add(&MIA, "member"), &NED, &[&NED, &MIA], &NED)).unwrap_err().contains("more than their own"));
+    assert!(go(&with_editor, &change(&with_editor, add(&MIA, "member"), &SAM, &[&SAM, &MIA], &SAM)).is_ok());
+
+    // An AI holds an app power only where the agreement opens it to AIs: it can see results and cannot vote.
+    assert!(go(&start, &change(&start, add_ai(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("An AI cannot hold this"));
+    let with_ai = go(&start, &change(&start, add_ai(&ERIN, "observer"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    assert_eq!(with_ai.membership(&did(&BOT), T0).unwrap().app_may, [SEE]);
+    // Opening a format power to AIs that way is refused outright.
+    let mut wrong = document.clone();
+    wrong["blocks"][1]["custom"]["open_to_ais"] = json!(["add_member"]);
+    assert!(crate::rules(&wrong).unwrap_err().iter().any(|p| p.says.contains("never an AI's")));
+    for bad in ["app:proofpoll", "app::vote", "app:ProofPoll:vote", "app:proofpoll:two words", "apps:proofpoll:vote"] {
+        let mut wrong = document.clone();
+        wrong["blocks"][1]["custom"]["roles"]["member"] = json!(["read", bad]);
+        assert!(crate::rules(&wrong).is_err(), "{bad}");
+    }
+
+    // Taking an app power away is a tightening; giving one is a full change.
+    let version = |edit: &dyn Fn(&mut Value)| {
+        let mut next = document.clone();
+        next["replaces"] = json!(start.rules.hash);
+        edit(&mut next);
+        Act::ChangeAgreement { document: next }
+    };
+    let fewer = version(&|d| d["blocks"][1]["custom"]["roles"]["observer"] = json!(["read"]));
+    assert!(go(&start, &change(&start, fewer, &SAM, &[&SAM], &SAM)).is_ok());
+    let more = version(&|d| d["blocks"][1]["custom"]["roles"]["observer"] = json!(["read", SEE, VOTE]));
+    assert!(go(&start, &change(&start, more, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    let open_more = version(&|d| d["blocks"][1]["custom"]["open_to_ais"] = json!([SEE, VOTE]));
+    assert!(go(&start, &change(&start, open_more, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+}
+
+#[test]
+fn a_group_needs_no_setup() {
+    let people = dids(&[&SAM, &DANA, &ERIN]);
+    let document = group_agreement("Friday football", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &["app:notes:pin".to_string()]);
+    let start = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap();
+    assert_eq!(start.rules.title, "Friday football");
+    let erin = start.membership(&did(&ERIN), T0).unwrap();
+    assert_eq!((erin.role.as_str(), erin.app_may.clone()), ("member", vec!["app:notes:pin".to_string()]));
+    // Anyone invites; the person joins by signing.
+    let grown = go(&start, &change(&start, add(&NED, "member"), &ERIN, &[&ERIN, &NED], &NED)).unwrap();
+    assert_eq!(grown.members.len(), 4);
+    // Two together remove a third; one alone does not. Ending it takes everyone.
+    assert!(go(&grown, &change(&grown, Act::Remove { member: did(&NED) }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    assert!(go(&grown, &change(&grown, Act::Remove { member: did(&NED) }, &SAM, &[&SAM, &DANA], &DANA)).is_ok());
+    assert!(go(&grown, &change(&grown, Act::EndTeam, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err().contains("3 of 4 signed"));
+    // Anyone leaves by their own word; a group of one is still a group.
+    let alone = group_agreement("Just me", &dids(&[&SAM]), "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[]);
+    assert!(found(&alone, &signed(&alone, &[&SAM]), &NoRecords).is_ok());
+}
+
 /// A change with its own seal time, for a wait between two public seals.
 fn sealed_at(seals: &[(String, u64)]) -> impl Fn(&str) -> Option<u64> + '_ {
     move |hash| seals.iter().find(|(have, _)| have == hash).map(|(_, at)| *at)
@@ -672,6 +742,7 @@ fn a_change_reads_back_as_it_was_written() {
         entry.proposal.open_until = Some(T0 + 30 * DAY_MS);
         entry.proposal.note = Some("Why this change.".into());
         entry.proposal.using = Some("Acme Admin Tool".into());
+        entry.proposal.rests_on = Some("the vote that closed on 12 March".into());
         let text = serde_json::to_string(&entry.to_value()).unwrap();
         let back = Entry::from_value(&serde_json::from_str(&text).unwrap()).unwrap();
         assert_eq!(back, entry);
@@ -695,6 +766,7 @@ fn a_change_reads_back_as_it_was_written() {
     refused(&|v| v["note"] = json!("a\u{202e}b"));
     refused(&|v| v["open_until"] = Value::Null);
     refused(&|v| v["using"] = json!("two\nlines"));
+    refused(&|v| v["rests_on"] = json!(7));
     // The three kinds of signature can never be taken for each other.
     let (team, hash) = ("ab".repeat(32), "cd".repeat(32));
     let texts = [sign_text(&team, &hash, "x", 1), place_text(&team, &hash, &team, 1, "x", 1), head_text(&team, 1, &hash, "x", 1)];
