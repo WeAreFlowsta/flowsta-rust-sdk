@@ -3,9 +3,12 @@
 //! The page that opens an agreement from a link, and the page that checks
 //! the proof of one, run the same checker as Flowsta Vault, in the reader's
 //! browser. [`read`] takes the text of a file and answers with JSON a page
-//! can show; nothing in it asks a server anything.
+//! can show; nothing in it asks a server anything. A proof's seals are
+//! looked up by the page: the first answer names the roots (`seal_roots`),
+//! the page reads the public record for each, and [`read_with`] checks what
+//! it found.
 //!
-//! Built for the browser it is a plain WebAssembly module with three
+//! Built for the browser it is a plain WebAssembly module with four
 //! exports and no imports, so a page loads it with a few lines and no
 //! generated glue:
 //!
@@ -17,6 +20,10 @@
 //! - `flowsta_read(ptr, len, now_ms) -> ptr`: reads it at the time `now_ms`
 //!   (a float, unix milliseconds). The answer is at the returned pointer:
 //!   four bytes of length (little-endian), then that many bytes of JSON.
+//! - `flowsta_read_sealed(ptr, len, seals_ptr, seals_len, now_ms) -> ptr`:
+//!   the same, with the seals the page looked up: JSON text, an object
+//!   from each root (hex) to the list of seals the public record holds for
+//!   it (`flowsta_agreements::PublicSeal::from_value` reads one).
 //! - `flowsta_free(ptr, len)`: gives memory back (an answer's length is
 //!   its JSON length plus 4).
 
@@ -103,17 +110,37 @@ fn parties(agreement: &format::Agreement, standing: &format::Standing) -> Value 
 /// `summary.written`), `state`, `parties`, `records` (the signed records
 /// that hold) and `refused` (how many did not). A proof adds `says`, what
 /// it proves as sentences, and `proves` (false when a record or a seal in
-/// it does not hold, or it carries no signature at all).
+/// it does not hold, or it carries no signature at all), `seal_roots` (the
+/// roots, in hex, of the seals it shows) and `looked_up` (whether the
+/// public record was read for them).
 pub fn read(text: &str, now: u64) -> Value {
+    read_with(text, None, now)
+}
+
+/// [`read`], with the seals a page found on the public record: an object
+/// from each root (hex) to the list of seals held for it. They are used
+/// only when every root the proof shows has its list (an empty list says
+/// "looked, none there"); a root left out means the record was not read,
+/// and then no seal is said to be on it or missing from it. Each seal is
+/// checked here, so a list need not be trusted.
+pub fn read_with(text: &str, seals: Option<&Value>, now: u64) -> Value {
     let is_proof = serde_json::from_str::<Value>(text).ok().and_then(|v| v.get("file").and_then(Value::as_str).map(|f| f == format::PROOF_FORMAT)).unwrap_or(false);
     if is_proof {
         let file = match format::read_proof(text) {
             Ok(file) => file,
             Err(found) => return json!({ "kind": "proof", "ok": false, "problems": problems(&found) }),
         };
-        // The public record is not looked up from a page yet: a seal that
-        // matches is said to match, and no date is claimed for it.
-        let proven = format::check_proof(&file, &NoRecords, None);
+        let mut roots: Vec<[u8; 32]> = file.seals.iter().map(|shown| shown.root).collect();
+        roots.sort();
+        roots.dedup();
+        let root_text = |root: &[u8; 32]| root.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        // Without the public record a seal that matches is said to match,
+        // and no date is claimed for it.
+        let found: Option<Vec<([u8; 32], Vec<format::PublicSeal>)>> = seals.and_then(Value::as_object).filter(|_| !roots.is_empty()).and_then(|map| {
+            roots.iter().map(|root| map.get(&root_text(root)).and_then(Value::as_array).map(|list| (*root, list.iter().filter_map(|seal| format::PublicSeal::from_value(seal).ok()).collect()))).collect()
+        });
+        let look = |root: &[u8; 32]| found.iter().flatten().find(|(have, _)| have == root).map(|(_, list)| list.clone()).unwrap_or_default();
+        let proven = format::check_proof(&file, &NoRecords, found.as_ref().map(|_| &look as &dyn Fn(&[u8; 32]) -> Vec<format::PublicSeal>));
         let standing = format::standing(&file.agreement, &proven.records, now, &|_, _, _| None);
         let seals_hold = proven.seals.iter().all(|(_, finding)| matches!(finding, format::SealFinding::Sealed { .. } | format::SealFinding::NotLookedUp));
         return json!({
@@ -128,6 +155,8 @@ pub fn read(text: &str, now: u64) -> Value {
             "parties": parties(&file.agreement, &standing),
             "records": records(&proven.records),
             "refused": proven.refused,
+            "seal_roots": roots.iter().map(root_text).collect::<Vec<_>>(),
+            "looked_up": found.is_some(),
         });
     }
     let file = match format::read_file(text) {
@@ -184,11 +213,32 @@ pub unsafe extern "C" fn flowsta_read(ptr: *const u8, len: usize, now_ms: f64) -
         Ok(text) => read(text, now),
         Err(_) => json!({ "kind": "agreement", "ok": false, "problems": [{ "at": "", "says": "The file is not text." }] }),
     };
+    answer_at(&answer)
+}
+
+fn answer_at(answer: &Value) -> *mut u8 {
     let body = answer.to_string().into_bytes();
     let mut out = Vec::<u8>::with_capacity(body.len() + 4);
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(&body);
     Box::into_raw(out.into_boxed_slice()) as *mut u8
+}
+
+/// [`flowsta_read`] with the seals the page looked up, as JSON text at
+/// `seals_ptr`. Seals that do not read as JSON count as not looked up.
+///
+/// # Safety
+/// Each pointer must point at its length of bytes the caller wrote into
+/// room from `flowsta_alloc`.
+#[no_mangle]
+pub unsafe extern "C" fn flowsta_read_sealed(ptr: *const u8, len: usize, seals_ptr: *const u8, seals_len: usize, now_ms: f64) -> *mut u8 {
+    let now = if now_ms.is_finite() && now_ms > 0.0 { now_ms as u64 } else { 0 };
+    let seals: Option<Value> = serde_json::from_slice(std::slice::from_raw_parts(seals_ptr, seals_len)).ok();
+    let answer = match std::str::from_utf8(std::slice::from_raw_parts(ptr, len)) {
+        Ok(text) => read_with(text, seals.as_ref(), now),
+        Err(_) => json!({ "kind": "agreement", "ok": false, "problems": [{ "at": "", "says": "The file is not text." }] }),
+    };
+    answer_at(&answer)
 }
 
 #[cfg(test)]
@@ -274,6 +324,47 @@ mod tests {
         assert_eq!(found["proves"], false);
         assert_eq!(found["refused"], 1);
         assert_eq!(read(&format::write_proof(&document, &[], &[]), NOW)["proves"], false);
+    }
+
+    #[test]
+    fn a_proofs_seal_is_checked_against_what_the_page_looked_up() {
+        let document = design();
+        let agreement = format::check(&document).unwrap();
+        let signed = [record(&agreement, &ACME, 1_799_200_000_000), record(&agreement, &DANA, 1_799_200_000_001)];
+        // Dana seals her signature: one thing in the day's tree.
+        let danas = format::check_signed(&agreement, &signed[1], &NoRecords).unwrap();
+        let sealed = format::sealed_of_signature(&agreement.hash, &danas.signed.signature);
+        let secret = format::seal_secret(&[3; 32], &sealed);
+        let (root, steps) = format::seal_tree(&[format::seal_leaf(&sealed, &secret)], 0).unwrap();
+        let sealed_at = 1_799_200_100_000u64;
+        let shown = format::ShownSeal { signer: did(&DANA), root, sealed_at, proof: format::SealProof { secret, steps } };
+        let proof = format::write_proof(&document, &signed, &[shown]);
+        let root_hex: String = root.iter().map(|b| format!("{b:02x}")).collect();
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let identity = SigningKey::from_bytes(&DANA).verifying_key().to_bytes();
+        let on_record = |seed: &[u8; 32], at: u64| {
+            json!({
+                "root": root_hex, "identity": b64(&identity), "writer": b64(&SigningKey::from_bytes(seed).verifying_key().to_bytes()), "sealed_at": at,
+                "signature": b64(&SigningKey::from_bytes(seed).sign(format::seal_statement(&root, &identity, at).as_bytes()).to_bytes()), "certificate": null,
+            })
+        };
+
+        // Not looked up: the page learns which roots to read.
+        let first = read(&proof, NOW);
+        assert_eq!((first["proves"].clone(), first["looked_up"].clone()), (json!(true), json!(false)));
+        assert_eq!(first["seal_roots"], json!([root_hex]));
+        // Looked up and there: the date is proved.
+        let there = read_with(&proof, Some(&json!({ root_hex.clone(): [on_record(&DANA, sealed_at)] })), NOW);
+        assert_eq!((there["proves"].clone(), there["looked_up"].clone()), (json!(true), json!(true)));
+        assert_ne!(there["says"], first["says"]);
+        // Looked up and not there, or only a seal someone else wrote in her name: it does not hold.
+        for list in [json!([]), json!([on_record(&ACME, sealed_at)]), json!([{ "root": root_hex }])] {
+            let missing = read_with(&proof, Some(&json!({ root_hex.clone(): list })), NOW);
+            assert_eq!((missing["proves"].clone(), missing["looked_up"].clone()), (json!(false), json!(true)));
+        }
+        // A lookup that did not cover the root counts as not looked up.
+        let other = read_with(&proof, Some(&json!({ "ab".repeat(32): [] })), NOW);
+        assert_eq!(other, first);
     }
 
     /// The two files `web/check.mjs` reads through the built module: an

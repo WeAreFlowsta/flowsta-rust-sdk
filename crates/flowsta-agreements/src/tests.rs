@@ -444,6 +444,32 @@ fn a_seals_public_record_is_checked() {
     assert!(check_seal(&by_device, &Book { removed_at: None }).unwrap().fully_checked());
     assert!(check_seal(&by_device, &Book { removed_at: Some(at - 1) }).is_err(), "sealed after the device was removed");
     assert!(check_seal(&PublicSeal { certificate: None, ..by_device.clone() }, &NoRecords).is_err());
+
+    // As a reader of the public record hands a seal over: the keys of the
+    // certificate come from the seal, and the rest of it from `more`.
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let held = by_device.certificate.clone().unwrap();
+    let whole = serde_json::to_value(&held).unwrap();
+    let more: serde_json::Map<String, Value> = ["enrollment_signature", "approval"].iter().filter_map(|k| whole.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
+    let handed = json!({
+        "root": hex::encode(root), "identity": b64(&identity), "writer": b64(&by_device.writer), "signature": b64(&by_device.signature), "sealed_at": at,
+        "certificate": { "install_id": held.install_id, "capabilities": held.capabilities, "issued_at": held.issued_at, "identity_signature": b64(&held.identity_signature), "more": if more.is_empty() { Value::Null } else { json!(Value::Object(more).to_string()) } },
+    });
+    assert_eq!(PublicSeal::from_value(&handed).unwrap(), by_device);
+    let mut own_handed = handed.clone();
+    own_handed["writer"] = json!(b64(&identity));
+    own_handed["signature"] = json!(b64(&own.signature));
+    own_handed["certificate"] = Value::Null;
+    assert_eq!(PublicSeal::from_value(&own_handed).unwrap(), own);
+    // Said to be written by another key, the certificate is for the wrong device.
+    let mut moved = handed.clone();
+    moved["writer"] = json!(b64(&public_key(&ACME)));
+    assert!(check_seal(&PublicSeal::from_value(&moved).unwrap(), &NoRecords).is_err());
+    for (key, bad) in [("root", json!("abcd")), ("identity", json!("AAAA")), ("signature", json!(5)), ("sealed_at", json!("soon"))] {
+        let mut broken = handed.clone();
+        broken[key] = bad;
+        assert!(PublicSeal::from_value(&broken).is_err(), "{key}");
+    }
     assert!(check_seal(&PublicSeal { sealed_at: at + 1, ..own.clone() }, &NoRecords).is_err());
     assert!(check_seal(&PublicSeal { root: [0xac; 32], ..own }, &NoRecords).is_err());
 }
