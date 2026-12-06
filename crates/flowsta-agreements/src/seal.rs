@@ -156,6 +156,58 @@ pub struct PublicSeal {
     pub certificate: Option<DeviceCertificate>,
 }
 
+impl PublicSeal {
+    /// A seal from the JSON a reader of the public signing network hands
+    /// over (the Flowsta API answers `/api/v1/sign-it/seals?root=` with a
+    /// list of these):
+    ///
+    /// ```text
+    /// { "root": hex, "identity": base64, "writer": base64,
+    ///   "signature": base64, "sealed_at": unix ms,
+    ///   "certificate": null | { "install_id", "capabilities", "issued_at",
+    ///                           "identity_signature": base64, "more": null | text } }
+    /// ```
+    ///
+    /// A seal's record holds the device's certificate without the two keys
+    /// (they are the seal's identity and its writer). `more` is the rest of
+    /// the certificate as the sealing device wrote it: JSON with
+    /// `enrollment_signature` and `approval`, each as a certificate's own
+    /// JSON has it. The certificate is put together again here and checked
+    /// by [`check_seal`]; nothing in this JSON is taken on trust.
+    pub fn from_value(value: &Value) -> Result<PublicSeal, String> {
+        let text = |key: &str| value.get(key).and_then(Value::as_str).ok_or_else(|| format!("a seal needs \"{key}\""));
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.decode(text).map_err(|_| "a seal's keys and signatures are base64".to_string());
+        let key = |name: &str| -> Result<[u8; 32], String> { b64(text(name)?)?.try_into().map_err(|_| format!("\"{name}\" is not a 32-byte key")) };
+        let root: [u8; 32] = hex::decode(text("root")?).ok().and_then(|bytes| bytes.try_into().ok()).ok_or("\"root\" is not 32 bytes of hex")?;
+        let (identity, writer) = (key("identity")?, key("writer")?);
+        let sealed_at = value.get("sealed_at").and_then(Value::as_u64).ok_or("a seal needs \"sealed_at\"")?;
+        let signature = b64(text("signature")?)?;
+        let certificate = match value.get("certificate") {
+            None | Some(Value::Null) => None,
+            Some(held) => {
+                let mut whole = json!({
+                    "identity": text("identity")?,
+                    "device_key": text("writer")?,
+                    "install_id": held.get("install_id"),
+                    "capabilities": held.get("capabilities"),
+                    "issued_at": held.get("issued_at"),
+                    "identity_signature": held.get("identity_signature"),
+                });
+                if let Some(more) = held.get("more").and_then(Value::as_str) {
+                    let more: Value = serde_json::from_str(more).map_err(|_| "the rest of the certificate is not JSON".to_string())?;
+                    for part in ["enrollment_signature", "approval"] {
+                        if let Some(found) = more.get(part) {
+                            whole[part] = found.clone();
+                        }
+                    }
+                }
+                Some(serde_json::from_value::<DeviceCertificate>(whole).map_err(|_| "the certificate in the seal does not read".to_string())?)
+            }
+        };
+        Ok(PublicSeal { root, identity, sealed_at, writer, signature, certificate })
+    }
+}
+
 /// Checks a seal away from the network that holds it: the writer's
 /// signature over the seal's statement, and, written by a device, the
 /// device's certificate as `flowsta-certificates` checks it.
