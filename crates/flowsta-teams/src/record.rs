@@ -565,19 +565,49 @@ pub struct Record {
 /// every change anyone placed, in any order.
 ///
 /// Each change names the one before it. **When two are placed after the
-/// same change, the one that takes trust away goes first (a removal, a
-/// leaving, a pause), then the one with the lower hash.** A record's own
-/// time is chosen by its writer, so "first" is never asked of a clock. The
-/// other is set aside with who went first, and can be placed again.
+/// same change, the one more people's devices have vouched for goes
+/// first; then the one that takes trust away (a removal, a leaving, a
+/// pause); then the one with the lower hash.** A record's own time is
+/// chosen by its writer, so "first" is never asked of a clock. The other
+/// is set aside with who went first, and can be placed again.
 ///
-/// The same changes give every reader the same history.
-pub fn read(document: &Value, signed: &[Value], entries: &[Entry], records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<Record, String> {
+/// `heads` are the notes members' devices write each day saying where the
+/// history stands ([`Head`]). A note vouches for the change it names and
+/// every change before it. Only people who were in the team at the point
+/// where two changes part are counted, each once. So two changes made at
+/// the same moment, which nobody has vouched for yet, are settled by the
+/// rule; and a change placed late beside an old one loses to the history
+/// everyone's devices have vouched for since, unless more people stand
+/// behind it than behind that history.
+///
+/// The same changes and notes give every reader the same history.
+pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head], records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<Record, String> {
     let mut state = found(document, signed, records)?;
     let mut left: Vec<(String, &Entry)> = Vec::new();
     for entry in entries {
         let hash = entry.hash();
         if !left.iter().any(|(have, _)| *have == hash) {
             left.push((hash, entry));
+        }
+    }
+    // Who vouches for each placed change: the signer of a note that holds
+    // and names it, or names a change that follows from it.
+    let numbers: Vec<(String, String, u64)> = left.iter().map(|(hash, entry)| (hash.clone(), entry.previous.clone(), entry.number)).collect();
+    let mut vouchers: Vec<(String, Vec<String>)> = Vec::new();
+    for head in heads.iter().filter(|head| head.team == state.team) {
+        let voucher = &head.signed.signer;
+        if !numbers.iter().any(|(hash, _, number)| *hash == head.head && *number == head.number) || head.signed.holds(&head_text(&head.team, head.number, &head.head, voucher, head.signed.at), records).is_err() {
+            continue;
+        }
+        // The change named, then each one before it.
+        let mut at = Some((head.head.clone(), head.number));
+        while let Some((hash, number)) = at {
+            match vouchers.iter_mut().find(|(have, _)| *have == hash) {
+                Some((_, people)) if people.contains(voucher) => break,
+                Some((_, people)) => people.push(voucher.clone()),
+                None => vouchers.push((hash.clone(), vec![voucher.clone()])),
+            }
+            at = numbers.iter().find(|(have, _, n)| *have == hash && *n == number).and_then(|(_, previous, n)| numbers.iter().find(|(have, _, m)| have == previous && *m + 1 == *n).map(|(have, _, m)| (have.clone(), *m)));
         }
     }
     let mut applied = Vec::new();
@@ -592,7 +622,9 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], records: &imp
                 Err(why) => set_aside.push(SetAside { hash, entry: entry.clone(), why, went_first: None }),
             }
         }
-        holds.sort_by(|a, b| (!a.1.proposal.act.reduces_trust(), &a.0).cmp(&(!b.1.proposal.act.reduces_trust(), &b.0)));
+        // Counted: the people in the team at this point, each once.
+        let vouched = |hash: &str| vouchers.iter().find(|(have, _)| have == hash).map_or(0, |(_, people)| people.iter().filter(|did| state.person(did).is_some()).count());
+        holds.sort_by(|a, b| (std::cmp::Reverse(vouched(&a.0)), !a.1.proposal.act.reduces_trust(), &a.0).cmp(&(std::cmp::Reverse(vouched(&b.0)), !b.1.proposal.act.reduces_trust(), &b.0)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };
         for (hash, other, _) in holds {
@@ -609,7 +641,9 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], records: &imp
 
 /// A member's device saying where the team's history stands. Devices of
 /// the people in a team write one a day into the team's home, with no
-/// approval: it changes nothing, it dates what is already there.
+/// approval: it changes nothing. It dates what is already there for a
+/// website that is shown a membership ([`check_shown`]), and it vouches
+/// for the history up to that point when two changes compete ([`read`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Head {
     pub team: String,
