@@ -129,25 +129,95 @@ impl State {
         next.replacing.retain(|r| r.owner != did && r.by != did);
         next
     }
+}
 
-    /// Checks that enough of the people who may do `may` are among
-    /// `agreed`. `counts` narrows whose signature counts; `except` is
-    /// someone the change is about, who has no say in it. A number larger
-    /// than the people there are means all of them.
-    fn enough(&self, may: May, needed: Needed, agreed: &[String], counts: &dyn Fn(&Member) -> bool, except: Option<&str>) -> Result<(), String> {
-        let holders: Vec<&Member> = self.holders(may).into_iter().filter(|m| Some(m.did.as_str()) != except).collect();
-        if holders.is_empty() {
-            return Err(format!("Nobody in the team may do this ({}).", may.as_str()));
-        }
-        let want = match needed {
+/// How a change stands while it collects signatures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// How many of the people who may do it have signed, and how many it takes.
+    pub have: usize,
+    pub needed: usize,
+    /// The people whose signature would still count.
+    pub could_sign: Vec<String>,
+    /// People who must sign whatever the count: the person joining, or the
+    /// person an AI answers to.
+    pub must_sign: Vec<String>,
+}
+
+impl Progress {
+    pub fn complete(&self) -> bool {
+        self.have >= self.needed && self.must_sign.is_empty()
+    }
+}
+
+/// What a kind of change asks for: the power, how many, whose signature
+/// counts (their role holds every power of each of `covers`), and who has
+/// no say because the change is about them.
+struct Ask<'a> {
+    may: May,
+    needed: Needed,
+    covers: Vec<&'a str>,
+    except: Option<&'a str>,
+}
+
+impl State {
+    /// What a change that is decided by count asks for. `None` for a change
+    /// one named person makes alone (leaving, pausing an AI).
+    fn ask<'a>(&'a self, act: &'a Act) -> Option<Ask<'a>> {
+        let rules = &self.rules;
+        let plain = |may: May| Ask { may, needed: rules.needed(may), covers: Vec::new(), except: None };
+        Some(match act {
+            Act::Add { role, .. } => Ask { covers: vec![role.as_str()], ..plain(May::AddMember) },
+            Act::Remove { member } => Ask { covers: self.member(member).map(|m| vec![m.role.as_str()]).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
+            Act::GiveRole { member, role } => Ask { covers: self.member(member).map(|m| m.role.as_str()).into_iter().chain([role.as_str()]).collect(), ..plain(May::GiveRole) },
+            Act::ChangeAgreement { document } => {
+                let tightens = crate::rules::rules(document).is_ok_and(|(new, _)| rules.tightened_by(&new));
+                Ask { needed: if tightens { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) }, ..plain(May::ChangeAgreement) }
+            }
+            Act::EndTeam => plain(May::EndTeam),
+            _ => return None,
+        })
+    }
+
+    fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
+        let holders: Vec<&Member> = self.holders(ask.may).into_iter().filter(|m| Some(m.did.as_str()) != ask.except).collect();
+        let needed = match ask.needed {
             Needed::All => holders.len(),
             Needed::Count(count) => (count as usize).min(holders.len()),
         };
-        let have = holders.iter().filter(|m| counts(m) && agreed.contains(&m.did)).count();
-        if have < want {
-            return Err(format!("{have} of {want} signed. It needs {want} of the people whose role may do this ({}).", may.as_str()));
+        let counts: Vec<&&Member> = holders.iter().filter(|m| ask.covers.iter().all(|role| self.rules.within(role, &m.role))).collect();
+        let have = counts.iter().filter(|m| agreed.contains(&m.did)).count();
+        (have, needed, counts.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect())
+    }
+
+    /// Checks that enough of the people who may make this change are among
+    /// `agreed`. A number larger than the people there are means all of them.
+    fn enough(&self, act: &Act, agreed: &[String]) -> Result<(), String> {
+        let Some(ask) = self.ask(act) else { return Ok(()) };
+        let (have, needed, _) = self.count(&ask, agreed);
+        if needed == 0 {
+            return Err(format!("Nobody in the team may do this ({}).", ask.may.as_str()));
+        }
+        if have < needed {
+            return Err(format!("{have} of {needed} signed. It needs {needed} of the people whose role may do this ({}).", ask.may.as_str()));
         }
         Ok(())
+    }
+
+    /// How a proposal stands with these people having signed it: "1 of 2
+    /// signed", and who could still sign. It says nothing of whether the
+    /// change would otherwise apply; [`apply`] does.
+    pub fn progress(&self, act: &Act, agreed: &[String]) -> Progress {
+        let (have, needed, could_sign) = match self.ask(act) {
+            Some(ask) => self.count(&ask, agreed),
+            None => (0, 0, Vec::new()),
+        };
+        let must: Option<&String> = match act {
+            Act::Add { member, kind: Kind::Person, .. } => Some(member),
+            Act::Add { kind: Kind::Ai, answers_to, .. } => answers_to.as_ref(),
+            _ => None,
+        };
+        Progress { have, needed, could_sign, must_sign: must.filter(|did| !agreed.contains(did)).cloned().into_iter().collect() }
     }
 }
 
@@ -248,7 +318,6 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         return Err("This change was placed after it stopped being open.".into());
     }
 
-    let anyone = |_: &Member| true;
     let mut next = state.clone();
     match &proposal.act {
         Act::Add { member, kind, role, answers_to, until } => {
@@ -261,8 +330,6 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if state.members.len() >= MAX_MEMBERS {
                 return Err(format!("A team holds {MAX_MEMBERS} members at most."));
             }
-            // Nobody hands out more than they hold.
-            let covers = |m: &Member| rules.within(role, &m.role);
             match kind {
                 Kind::Person => {
                     if answers_to.is_some() || until.is_some() {
@@ -288,13 +355,12 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     }
                 }
             }
-            state.enough(May::AddMember, rules.needed(May::AddMember), &agreed, &covers, None).map_err(|why| format!("{why} Nobody gives a role that may do more than their own."))?;
+            state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody gives a role that may do more than their own."))?;
             next.members.push(Member { did: member.clone(), kind: *kind, role: role.clone(), answers_to: answers_to.clone(), until: *until, paused: None, since: entry.number });
         }
         Act::Remove { member } => {
-            let target = state.member(member).ok_or("They are not in the team.")?;
-            let covers = |m: &Member| rules.within(&target.role, &m.role);
-            state.enough(May::RemoveMember, rules.needed(May::RemoveMember), &agreed, &covers, Some(member)).map_err(|why| format!("{why} Nobody removes someone whose role may do more than their own."))?;
+            state.member(member).ok_or("They are not in the team.")?;
+            state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody removes someone whose role may do more than their own."))?;
             next = state.without(member);
             if !next.can_go_on() {
                 return Err("This would leave nobody able to add members. Give that role to someone else first.".into());
@@ -327,8 +393,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 }
             }
             // Up to the giver's own: both the role taken and the role given.
-            let covers = |m: &Member| rules.within(&target.role, &m.role) && rules.within(role, &m.role);
-            state.enough(May::GiveRole, rules.needed(May::GiveRole), &agreed, &covers, None).map_err(|why| format!("{why} A role is given, or taken, only up to the giver's own."))?;
+            state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} A role is given, or taken, only up to the giver's own."))?;
             if let Some(changed) = next.members.iter_mut().find(|m| m.did == *member) {
                 changed.role = role.clone();
             }
@@ -358,8 +423,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     return Err("The person named to take over is one of the owners. Name someone else.".into());
                 }
             }
-            let needed = if rules.tightened_by(&new) { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) };
-            state.enough(May::ChangeAgreement, needed, &agreed, &anyone, None)?;
+            state.enough(&proposal.act, &agreed)?;
             if new.if_an_owner_cannot_act != rules.if_an_owner_cannot_act {
                 next.replacing.clear();
             }
@@ -369,7 +433,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
         }
         Act::EndTeam => {
-            state.enough(May::EndTeam, rules.needed(May::EndTeam), &agreed, &anyone, None)?;
+            state.enough(&proposal.act, &agreed)?;
             next.ended = true;
         }
         Act::PauseAi { ai } => {

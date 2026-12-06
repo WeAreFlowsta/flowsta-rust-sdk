@@ -264,6 +264,17 @@ fn a_change_can_need_two_of_three() {
     // The second owner signs later and places it; nobody signs twice.
     let two = change(&start, Act::Remove { member: did(&NED) }, &SAM, &[&SAM, &ERIN], &ERIN);
     assert!(go(&start, &two).unwrap().member(&did(&NED)).is_none());
+    // While it waits it says where it stands, and who could still sign.
+    let waiting = start.progress(&one.proposal.act, &[did(&SAM)]);
+    assert_eq!((waiting.have, waiting.needed, waiting.complete()), (1, 2, false));
+    assert_eq!(waiting.could_sign, [did(&DANA), did(&ERIN)]);
+    assert!(start.progress(&two.proposal.act, &[did(&SAM), did(&ERIN)]).complete());
+    // An invite waits for the person invited, whoever else has signed.
+    let invite = start.progress(&add(&MIA, "member"), &[did(&SAM)]);
+    assert_eq!((invite.have, invite.needed, invite.must_sign.clone(), invite.complete()), (1, 1, vec![did(&MIA)], false));
+    assert!(start.progress(&add(&MIA, "member"), &[did(&SAM), did(&MIA)]).complete());
+    // Leaving is the leaver's alone: nothing to count.
+    assert!(start.progress(&Act::Leave, &[]).complete());
     // Someone who may not do it adds nothing by signing.
     let padded = change(&start, Act::Remove { member: did(&NED) }, &SAM, &[&SAM, &NED, &MIA], &SAM);
     assert!(go(&start, &padded).unwrap_err().contains("1 of 2 signed"));
@@ -463,6 +474,55 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
     // The next version replaces the one in force, not the founding one.
     let stale = version(&|d| d["title"] = json!("Acme Two"));
     assert!(go(&tightened, &change(&tightened, stale, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("replaces"));
+}
+
+#[test]
+fn any_order_of_the_same_changes_reads_the_same() {
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    // A history with a fork at its first step and at its third.
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    let removal = change(&start, Act::Remove { member: did(&ERIN) }, &DANA, &[&DANA], &DANA);
+    let one = go(&start, &removal).unwrap();
+    let second = change(&one, add(&NED, "editor"), &SAM, &[&SAM, &NED], &NED);
+    let two = go(&one, &second).unwrap();
+    let third_a = change(&two, add(&MIA, "member"), &NED, &[&NED, &MIA], &MIA);
+    let third_b = change(&two, Act::GiveRole { member: did(&NED), role: "member".into() }, &DANA, &[&DANA], &DANA);
+    let three = go(&two, if third_a.hash() < third_b.hash() { &third_a } else { &third_b }).unwrap();
+    let fourth = change(&three, Act::Leave, &NED, &[&NED], &NED);
+    let entries = [invite, removal, second, third_a, third_b, fourth];
+    let want = read(&document, &records, &entries, &NoRecords, &|_| None).unwrap();
+    assert_eq!(want.applied.len(), 4);
+    assert_eq!(want.set_aside.len(), 2);
+
+    // Every rotation and its reverse, and forty shuffles from a fixed seed.
+    let mut orders: Vec<Vec<usize>> = Vec::new();
+    for shift in 0..entries.len() {
+        let rotated: Vec<usize> = (0..entries.len()).map(|i| (i + shift) % entries.len()).collect();
+        orders.push(rotated.iter().rev().copied().collect());
+        orders.push(rotated);
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    for _ in 0..40 {
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        for i in (1..order.len()).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            order.swap(i, (seed % (i as u64 + 1)) as usize);
+        }
+        orders.push(order);
+    }
+    for order in orders {
+        let shuffled: Vec<Entry> = order.iter().map(|i| entries[*i].clone()).collect();
+        let got = read(&document, &records, &shuffled, &NoRecords, &|_| None).unwrap();
+        assert_eq!(got.state, want.state, "order {order:?}");
+        assert_eq!(got.applied, want.applied, "order {order:?}");
+        let mut aside: Vec<&str> = got.set_aside.iter().map(|s| s.hash.as_str()).collect();
+        aside.sort();
+        let mut wanted: Vec<&str> = want.set_aside.iter().map(|s| s.hash.as_str()).collect();
+        wanted.sort();
+        assert_eq!(aside, wanted, "order {order:?}");
+    }
 }
 
 /// A change with its own seal time, for a wait between two public seals.
