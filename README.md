@@ -197,6 +197,12 @@ registry lasting. `Grant::check` and `Release::check` verify one statement;
 different identities are reported as contested); `name_hash` is also what
 a name is filed under on a public network.
 
+Which key may grant names is itself a statement, signed by a root key that
+is kept offline and is fixed in the identity network
+(`flowsta-names-key:v1:<names key>:<from>`). `Grant::check_under` checks
+both steps. If a names key is ever lost or stolen the root key ends it,
+and readers on the network take nothing it signed from then on.
+
 ```toml
 flowsta-names = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
 ```
