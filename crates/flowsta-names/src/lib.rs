@@ -6,19 +6,22 @@
 //! nothing else, the names key:
 //!
 //! ```text
-//! flowsta-name-granted:v1:<identity key, base64>:<name>:<granted at, unix ms>
-//! flowsta-name-released:v1:<identity key, base64>:<name>:<released at, unix ms>
+//! flowsta-name-granted:v1:<identity key, base64>:<name hash, hex>:<granted at, unix ms>
+//! flowsta-name-released:v1:<identity key, base64>:<name hash, hex>:<released at, unix ms>
 //! ```
 //!
 //! A grant is signed by the names key. A release is signed by the names key
 //! or by the identity itself (a person may always give a name up). The
 //! identity key is the 32 bytes of its Ed25519 public key in standard
-//! base64; the name is in the form [`valid_name`] takes, lowercase.
+//! base64. The name hash is SHA-256 of the name in the form [`valid_name`]
+//! takes, lowercase ([`name_hash`]): a statement never spells a name out,
+//! so a registry can keep, sign and be rebuilt from hashes alone, and a
+//! reader who knows a name checks a statement by hashing it.
 //!
 //! The person keeps their grant, so their name does not depend on the
 //! registry lasting. A person who chose to be found by their name has the
 //! same statement on the public identity network, where anyone looks it up
-//! under [`name_key`] and checks it with [`Grant::check`]. [`standing`]
+//! under the name's hash and checks it with [`Grant::check`]. [`standing`]
 //! reads a set of grants and releases the way every reader does.
 //!
 //! The names key signs names and nothing else: it cannot sign in, sign a
@@ -51,11 +54,16 @@ pub fn normalize(typed: &str) -> Option<String> {
     valid_name(&name).then_some(name)
 }
 
-/// What a name's statements are filed under on a public network:
-/// SHA-256 of `flowsta-name:v1:` and the name. It keeps a name from being
-/// read off a list; it does not hide one, because a name can be guessed.
-pub fn name_key(name: &str) -> [u8; 32] {
-    Sha256::new().chain_update(b"flowsta-name:v1:").chain_update(name.as_bytes()).finalize().into()
+/// SHA-256 of a name: what a statement holds in place of the name, and
+/// what a name's statements are filed under on a public network. It keeps
+/// a name from being read off a list; it does not hide one, because a name
+/// can be guessed.
+pub fn name_hash(name: &str) -> [u8; 32] {
+    Sha256::digest(name.as_bytes()).into()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -91,6 +99,18 @@ mod b64_key {
     }
 }
 
+mod hex_key {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(key: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex(key))
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+        let text = String::deserialize(d)?;
+        let bytes: Option<Vec<u8>> = (text.len() == 64 && text.is_ascii()).then(|| (0..32).map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()).collect()).flatten();
+        bytes.and_then(|b| b.try_into().ok()).ok_or_else(|| serde::de::Error::custom("a name hash is 64 hex characters"))
+    }
+}
+
 mod b64_bytes {
     use super::*;
     pub fn serialize<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
@@ -117,7 +137,7 @@ pub struct Grant {
 
 impl Grant {
     pub fn statement(identity: &[u8; 32], name: &str, granted_at: u64) -> String {
-        format!("{GRANTED_PREFIX}{}:{name}:{granted_at}", b64(identity))
+        format!("{GRANTED_PREFIX}{}:{}:{granted_at}", b64(identity), hex(&name_hash(name)))
     }
 
     /// Signs a grant with the names key's seed. `None` for a name that is
@@ -141,12 +161,14 @@ impl Grant {
 }
 
 /// "This identity no longer holds this name since this time", signed by
-/// the names key or by the identity.
+/// the names key or by the identity. It names the name by its hash: the
+/// registry may hold nothing else of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     #[serde(with = "b64_key")]
     pub identity: [u8; 32],
-    pub name: String,
+    #[serde(with = "hex_key")]
+    pub name_hash: [u8; 32],
     /// Unix milliseconds.
     pub released_at: u64,
     #[serde(with = "b64_bytes")]
@@ -154,26 +176,23 @@ pub struct Release {
 }
 
 impl Release {
-    pub fn statement(identity: &[u8; 32], name: &str, released_at: u64) -> String {
-        format!("{RELEASED_PREFIX}{}:{name}:{released_at}", b64(identity))
+    pub fn statement(identity: &[u8; 32], name_hash: &[u8; 32], released_at: u64) -> String {
+        format!("{RELEASED_PREFIX}{}:{}:{released_at}", b64(identity), hex(name_hash))
     }
 
     /// Signs a release with `seed`: the names key's, or the identity's own.
-    pub fn issue(seed: &[u8; 32], identity: &[u8; 32], name: &str, released_at: u64) -> Option<Release> {
-        valid_name(name).then(|| Release {
+    pub fn issue(seed: &[u8; 32], identity: &[u8; 32], name_hash: &[u8; 32], released_at: u64) -> Release {
+        Release {
             identity: *identity,
-            name: name.to_string(),
+            name_hash: *name_hash,
             released_at,
-            signature: SigningKey::from_bytes(seed).sign(Self::statement(identity, name, released_at).as_bytes()).to_bytes().to_vec(),
-        })
+            signature: SigningKey::from_bytes(seed).sign(Self::statement(identity, name_hash, released_at).as_bytes()).to_bytes().to_vec(),
+        }
     }
 
     /// Holds when the names key or the identity signed exactly this.
     pub fn check(&self, names_key: &[u8; 32]) -> Result<(), Refused> {
-        if !valid_name(&self.name) {
-            return Err(Refused::Name);
-        }
-        let statement = Self::statement(&self.identity, &self.name, self.released_at);
+        let statement = Self::statement(&self.identity, &self.name_hash, self.released_at);
         match signed_by(names_key, &statement, &self.signature) {
             Err(Refused::Signature) => signed_by(&self.identity, &statement, &self.signature),
             other => other,
@@ -198,7 +217,8 @@ pub struct Standing {
 /// release of the same name and identity at or after it; of what is left
 /// the latest grant holds the name.
 pub fn standing(name: &str, grants: &[Grant], releases: &[Release], names_key: &[u8; 32]) -> Standing {
-    let releases: Vec<&Release> = releases.iter().filter(|r| r.name == name && r.check(names_key).is_ok()).collect();
+    let hash = name_hash(name);
+    let releases: Vec<&Release> = releases.iter().filter(|r| r.name_hash == hash && r.check(names_key).is_ok()).collect();
     let mut live: Vec<&Grant> = grants
         .iter()
         .filter(|g| g.name == name && g.check(names_key).is_ok())
@@ -216,7 +236,7 @@ pub fn name_of(identity: &[u8; 32], grants: &[Grant], releases: &[Release], name
     let mut mine: Vec<&Grant> = grants
         .iter()
         .filter(|g| g.identity == *identity && g.check(names_key).is_ok())
-        .filter(|g| !releases.iter().any(|r| r.identity == g.identity && r.name == g.name && r.released_at >= g.granted_at && r.check(names_key).is_ok()))
+        .filter(|g| !releases.iter().any(|r| r.identity == g.identity && r.name_hash == name_hash(&g.name) && r.released_at >= g.granted_at && r.check(names_key).is_ok()))
         .collect();
     mine.sort_by(|a, b| b.granted_at.cmp(&a.granted_at));
     mine.first().map(|g| (*g).clone())
@@ -245,14 +265,15 @@ mod tests {
         assert_eq!(normalize("  @Dana-B "), Some("dana-b".to_string()));
         assert_eq!(normalize("@"), None);
         // Fixed: a change here would move every name on the network.
-        assert_eq!(name_key("dana").iter().map(|b| format!("{b:02x}")).collect::<String>(), "d3830107008e16e5c3f38568a10b75717fb6e0eedd4f1af37d9ceed733cf9d4f");
-        assert_ne!(name_key("dana"), name_key("danb"));
+        assert_eq!(hex(&name_hash("dana")), "2c9e0a2585dc7406589a3724f0027811506e0f133726303a15d6779d532a2573");
+        assert_ne!(name_hash("dana"), name_hash("danb"));
     }
 
     #[test]
     fn a_grant_holds_only_as_the_names_key_signed_it() {
         // The same line every other implementation must sign and check.
-        assert_eq!(Grant::statement(&[1; 32], "dana", 1_790_000_000_123), "flowsta-name-granted:v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:dana:1790000000123");
+        assert_eq!(Grant::statement(&[1; 32], "dana", 1_790_000_000_123), "flowsta-name-granted:v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:2c9e0a2585dc7406589a3724f0027811506e0f133726303a15d6779d532a2573:1790000000123");
+        assert_eq!(Release::statement(&[1; 32], &name_hash("dana"), 1_790_000_000_123), "flowsta-name-released:v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=:2c9e0a2585dc7406589a3724f0027811506e0f133726303a15d6779d532a2573:1790000000123");
         let grant = Grant::issue(&NAMES, &key(&DANA), "dana", 1000).unwrap();
         assert_eq!(grant.check(&key(&NAMES)), Ok(()));
         assert_eq!(grant.check(&key(&ACME)), Err(Refused::Signature), "another key is not the names key");
@@ -278,9 +299,11 @@ mod tests {
         assert_eq!(standing("other", &[first.clone()], &[], &names).holder, None);
 
         // Released by the registry, or by the person; not by anybody else.
-        let by_registry = Release::issue(&NAMES, &dana, "studio", 2000).unwrap();
-        let by_dana = Release::issue(&DANA, &dana, "studio", 2000).unwrap();
-        let by_acme = Release::issue(&ACME, &dana, "studio", 2000).unwrap();
+        let studio = name_hash("studio");
+        let by_registry = Release::issue(&NAMES, &dana, &studio, 2000);
+        let by_dana = Release::issue(&DANA, &dana, &studio, 2000);
+        let by_acme = Release::issue(&ACME, &dana, &studio, 2000);
+        assert_eq!(serde_json::from_str::<Release>(&serde_json::to_string(&by_registry).unwrap()).unwrap(), by_registry);
         assert_eq!(standing("studio", &[first.clone()], &[by_registry.clone()], &names).holder, None);
         assert_eq!(standing("studio", &[first.clone()], &[by_dana], &names).holder, None);
         assert_eq!(standing("studio", &[first.clone()], &[by_acme], &names).holder, Some(first.clone()), "a stranger cannot release a name");
@@ -299,7 +322,7 @@ mod tests {
 
         // An identity's own name: its latest grant not released.
         let renamed = Grant::issue(&NAMES, &dana, "dana", 5000).unwrap();
-        let left = Release::issue(&NAMES, &dana, "studio", 5000).unwrap();
+        let left = Release::issue(&NAMES, &dana, &studio, 5000);
         assert_eq!(name_of(&dana, &[first.clone(), renamed.clone(), next], &[left], &names), Some(renamed));
         assert_eq!(name_of(&[9; 32], &[first], &[], &names), None);
     }

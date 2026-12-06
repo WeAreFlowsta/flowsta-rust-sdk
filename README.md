@@ -183,16 +183,19 @@ Flowsta. A username is unique because one registry grants it; what the
 registry hands out is a statement signed with a key used for nothing else:
 
 ```text
-flowsta-name-granted:v1:<identity key, base64>:<name>:<granted at, unix ms>
-flowsta-name-released:v1:<identity key, base64>:<name>:<released at, unix ms>
+flowsta-name-granted:v1:<identity key, base64>:<name hash, hex>:<granted at, unix ms>
+flowsta-name-released:v1:<identity key, base64>:<name hash, hex>:<released at, unix ms>
 ```
+
+The name hash is SHA-256 of the lowercase name: a statement never spells a
+name out, so a registry can keep and sign from hashes alone.
 
 The person keeps their own grant, so their name does not depend on the
 registry lasting. `Grant::check` and `Release::check` verify one statement;
 `standing` reads the statements found for a name the way every reader does
 (the latest grant that was not released holds it, and two live grants for
-different identities are reported as contested); `name_key` is what a name
-is filed under on a public network.
+different identities are reported as contested); `name_hash` is also what
+a name is filed under on a public network.
 
 ```toml
 flowsta-names = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
