@@ -73,6 +73,8 @@ pub struct Membership {
     pub role: String,
     /// What they may do now. Empty for an AI that is paused.
     pub may: Vec<May>,
+    /// The powers of apps' own they hold now (`app:proofpoll:vote`).
+    pub app_may: Vec<String>,
     pub answers_to: Option<String>,
     pub until: Option<u64>,
     pub paused: bool,
@@ -114,6 +116,7 @@ impl State {
             kind: member.kind,
             role: member.role.clone(),
             may: if member.paused.is_some() { Vec::new() } else { self.rules.may(&member.role).to_vec() },
+            app_may: if member.paused.is_some() { Vec::new() } else { self.rules.app_may(&member.role).to_vec() },
             answers_to: member.answers_to.clone(),
             until: member.until,
             paused: member.paused.is_some(),

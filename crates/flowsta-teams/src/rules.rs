@@ -8,6 +8,19 @@ pub const MAX_ROLES: usize = 20;
 pub const MAX_MEMBERS: usize = 500;
 /// The longest wait before an owner who cannot act is replaced.
 pub const MAX_WAIT_DAYS: u64 = 365;
+/// The most powers of apps' own one role holds.
+pub const MAX_APP_POWERS: usize = 64;
+
+/// True for a power an app defines for itself: `app:<the app's id>:<word>`,
+/// as `app:proofpoll:vote`. The team's agreement gives it to roles, this
+/// crate carries and checks it like any other power, and only that app
+/// gives it a meaning.
+pub fn is_app_power(text: &str) -> bool {
+    let mut parts = text.splitn(3, ':');
+    let (Some("app"), Some(app), Some(word)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    let plain = |text: &str, max: usize, extra: &[u8]| !text.is_empty() && text.len() <= max && text.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(&c));
+    plain(app, 64, b".-_") && plain(word, 40, b"_")
+}
 
 /// What a role may do. The list is closed: a team names its own roles and
 /// gives each some of these.
@@ -99,6 +112,11 @@ pub struct Rules {
     pub title: String,
     /// Each role and what it may do, by name.
     pub roles: Vec<(String, Vec<May>)>,
+    /// The powers of apps' own each role holds ([`is_app_power`]).
+    pub app_powers: Vec<(String, Vec<String>)>,
+    /// The app powers the agreement lets an AI member hold. None unless
+    /// the agreement lists them.
+    pub open_to_ais: Vec<String>,
     /// How many must sign for a kind of change, where the agreement says.
     /// `tighten` is a change of agreement that only takes powers away.
     needed: Vec<(String, Needed)>,
@@ -112,6 +130,11 @@ impl Rules {
     /// What a role may do. A role the agreement does not have may do nothing.
     pub fn may(&self, role: &str) -> &[May] {
         self.roles.iter().find(|(name, _)| name == role).map(|(_, may)| may.as_slice()).unwrap_or(&[])
+    }
+
+    /// The powers of apps' own a role holds.
+    pub fn app_may(&self, role: &str) -> &[String] {
+        self.app_powers.iter().find(|(name, _)| name == role).map(|(_, may)| may.as_slice()).unwrap_or(&[])
     }
 
     pub fn has_role(&self, role: &str) -> bool {
@@ -136,13 +159,13 @@ impl Rules {
 
     /// True when every power of `role` is one `other` has too.
     pub fn within(&self, role: &str, other: &str) -> bool {
-        let other = self.may(other);
-        self.may(role).iter().all(|may| other.contains(may))
+        let (theirs, their_apps) = (self.may(other), self.app_may(other));
+        self.may(role).iter().all(|may| theirs.contains(may)) && self.app_may(role).iter().all(|may| their_apps.contains(may))
     }
 
     /// True when the role holds only what an AI can be given.
     pub fn open_to_an_ai(&self, role: &str) -> bool {
-        self.has_role(role) && self.may(role).iter().all(|may| may.open_to_an_ai())
+        self.has_role(role) && self.may(role).iter().all(|may| may.open_to_an_ai()) && self.app_may(role).iter().all(|may| self.open_to_ais.contains(may))
     }
 
     /// True when `new` only takes away: the same roles each with no new
@@ -155,7 +178,8 @@ impl Rules {
         };
         self.title == new.title
             && self.roles.len() == new.roles.len()
-            && self.roles.iter().all(|(role, may)| new.has_role(role) && new.may(role).iter().all(|m| may.contains(m)))
+            && self.roles.iter().all(|(role, may)| new.has_role(role) && new.may(role).iter().all(|m| may.contains(m)) && new.app_may(role).iter().all(|m| self.app_may(role).contains(m)))
+            && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
             && May::ALL.into_iter().all(|may| at_least(self.needed(may), new.needed(may)))
             && at_least(self.needed_to_tighten(), new.needed_to_tighten())
             && self.if_an_owner_cannot_act == new.if_an_owner_cannot_act
@@ -223,6 +247,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let agreement = format::check(document)?;
     let mut problems = Vec::new();
     let mut roles: Vec<(String, Vec<May>)> = Vec::new();
+    let mut app_powers: Vec<(String, Vec<String>)> = Vec::new();
+    let mut open_to_ais: Vec<String> = Vec::new();
     let mut needed: Vec<(String, Needed)> = Vec::new();
     let mut if_an_owner_cannot_act = IfAnOwnerCannotAct::Nothing;
     let mut leaver_takes = LeaverTakes::Copy;
@@ -251,7 +277,16 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 let at = format!("{at}.custom");
                 match kind {
                     "roles" => {
-                        only(custom, &at, &["roles"], &mut problems);
+                        only(custom, &at, &["roles", "open_to_ais"], &mut problems);
+                        match custom.get("open_to_ais") {
+                            None => {}
+                            Some(Value::Array(list)) if list.len() <= MAX_APP_POWERS && list.iter().all(|item| item.as_str().is_some_and(is_app_power)) => {
+                                open_to_ais = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                                open_to_ais.sort();
+                                open_to_ais.dedup();
+                            }
+                            Some(_) => say(&mut problems, format!("{at}.open_to_ais"), "must be a list of powers of apps' own (\"app:<the app's id>:<word>\") that an AI member may hold. What this format itself lets a role do is never an AI's to be given here."),
+                        }
                         let Some(listed) = custom.get("roles").and_then(Value::as_object) else {
                             say(&mut problems, format!("{at}.roles"), "must be an object: each role's name, and the list of what it may do.");
                             continue;
@@ -262,20 +297,28 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         for (role, may) in listed {
                             let role_at = format!("{at}.roles.{role}");
                             let mut can: Vec<May> = Vec::new();
+                            let mut apps: Vec<String> = Vec::new();
                             match may.as_array() {
                                 None => say(&mut problems, &role_at, "must be a list of what the role may do."),
                                 Some(list) => {
                                     for item in list {
-                                        match item.as_str().and_then(May::parse) {
-                                            Some(may) if !can.contains(&may) => can.push(may),
-                                            Some(may) => say(&mut problems, &role_at, format!("lists {} twice.", may.as_str())),
-                                            None => say(&mut problems, &role_at, format!("lists {item}, which is not one of: {}.", May::ALL.map(May::as_str).join(", "))),
+                                        match (item.as_str().and_then(May::parse), item.as_str().filter(|text| is_app_power(text))) {
+                                            (Some(may), _) if !can.contains(&may) => can.push(may),
+                                            (Some(may), _) => say(&mut problems, &role_at, format!("lists {} twice.", may.as_str())),
+                                            (None, Some(app)) if !apps.iter().any(|have| have == app) => apps.push(app.to_string()),
+                                            (None, Some(app)) => say(&mut problems, &role_at, format!("lists {app} twice.")),
+                                            (None, None) => say(&mut problems, &role_at, format!("lists {item}, which is not one of: {}; nor a power of an app's own (\"app:<the app's id>:<word>\").", May::ALL.map(May::as_str).join(", "))),
                                         }
                                     }
                                 }
                             }
                             can.sort();
+                            apps.sort();
+                            if apps.len() > MAX_APP_POWERS {
+                                say(&mut problems, &role_at, format!("lists more than {MAX_APP_POWERS} powers of apps' own."));
+                            }
                             roles.push((role.clone(), can));
+                            app_powers.push((role.clone(), apps));
                         }
                     }
                     "who_may" => {
@@ -365,6 +408,32 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     if !problems.is_empty() {
         return Err(problems);
     }
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, needed, if_an_owner_cannot_act, leaver_takes, keep_days };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, leaver_takes, keep_days };
     Ok((rules, founders))
+}
+
+/// The agreement of a group with no setup: one role, `member`, held by
+/// everyone, who may each invite, read and contribute. Two members remove
+/// a third; everyone signs to change the agreement or end the group. For an
+/// app that wants "these people, together" and nothing more. `app_powers`
+/// are the app's own, given to every member.
+///
+/// `made_at` and `open_until` are moments as an agreement writes them
+/// (`2027-01-05T09:00:00Z`).
+pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until: &str, app_powers: &[String]) -> Value {
+    let mut may: Vec<Value> = ["add_member", "remove_member", "change_agreement", "end_team", "read", "contribute"].iter().map(|m| Value::from(*m)).collect();
+    may.extend(app_powers.iter().map(|m| Value::from(m.as_str())));
+    serde_json::json!({
+        "format": format::FORMAT,
+        "title": title,
+        "made_by": people.first(),
+        "made_at": made_at,
+        "open_until": open_until,
+        "blocks": [
+            { "block": "parties", "roles": { "member": people } },
+            { "block": "roles", "text": "Everyone in the group is a member. Any member can invite someone, and everyone can read and add to what the group shares.", "custom": { "roles": { "member": may } } },
+            { "block": "who_may", "text": "Two members together can remove a third. Changing this agreement or ending the group takes every member.", "custom": { "needed": { "remove_member": 2, "change_agreement": "all", "end_team": "all" } } },
+            { "block": "keeping", "text": "Someone who leaves or is removed takes a copy of what they added, and keeps whatever they had already received.", "custom": { "leaver": "copy" } }
+        ]
+    })
 }
