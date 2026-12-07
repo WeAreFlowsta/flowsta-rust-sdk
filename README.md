@@ -288,11 +288,16 @@ record.set_aside;                    // changes that did not apply, each with wh
 
 - A team's rules are in the `custom` member of three blocks of its
   agreement: `roles` (each role and what it may do, from a closed list),
-  `who_may` (how many must sign each kind of change, and what happens when an
-  owner cannot act) and `keeping` (what becomes of the team's material when
+  `who_may` (how many must sign each kind of change, and who takes over when
+  an owner cannot act) and `keeping` (what becomes of the team's material when
   someone leaves or the team ends). `rules` reads them and answers in
   sentences. The schemas for those three and for a proposed change are in
   [`crates/flowsta-teams/schema`](crates/flowsta-teams/schema).
+- A team always has an owner: a person whose role may change its agreement.
+  The agreement says who takes over when an owner cannot act (the other
+  owners, or a named person, after a wait), and no change is applied that
+  would leave a team that goes on with no owner. The last owner hands the
+  role on first, or ends the team.
 - A team's agreement is never silent. Nothing has a default: every count,
   what happens when an owner cannot act, and every answer about keeping is
   written in the agreement, and `rules` refuses one that leaves an answer

@@ -150,11 +150,8 @@
           }
         },
         "if_an_owner_cannot_act": {
-          "description": "Required. An owner is anyone who may change the agreement. nothing: nobody stands in for them, written out like any other answer. The wait is measured between public seals.",
+          "description": "Required. An owner is anyone who may change the agreement. A team always has an owner, so the agreement says who takes over when one cannot act: the other owners after a wait, or a named person after a wait. The wait is measured between public seals.",
           "oneOf": [
-            {
-              "const": "nothing"
-            },
             {
               "type": "object",
               "required": [

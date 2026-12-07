@@ -167,6 +167,12 @@ impl State {
         self.ended || !self.holders(May::AddMember).is_empty()
     }
 
+    /// A team that has not ended always has an owner: a person whose role
+    /// may change its agreement. An AI is never one.
+    pub fn has_owner(&self) -> bool {
+        self.ended || self.members.iter().any(|m| self.is_owner(&m.did))
+    }
+
     /// What `did` is in the team at `now`, if a member. An AI whose end
     /// date has passed is no longer one.
     pub fn membership(&self, did: &str, now: u64) -> Option<Membership> {
@@ -333,6 +339,9 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     let state = State { team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     if !state.can_go_on() {
         return Err("Nobody who starts this team may add a member. Give that to at least one of their roles.".into());
+    }
+    if !state.has_owner() {
+        return Err("Nobody who starts this team may change its agreement. A team always has an owner: give that to at least one of their roles.".into());
     }
     Ok(state)
 }
@@ -621,7 +630,6 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("The wait to replace them has already begun.".into());
             }
             let (days, takes) = match &rules.if_an_owner_cannot_act {
-                IfAnOwnerCannotAct::Nothing => return Err("The team's agreement says nothing happens when an owner cannot act.".into()),
                 IfAnOwnerCannotAct::OthersAfter { days } => {
                     if !state.is_owner(by) || by == owner {
                         return Err("Another owner begins this.".into());
@@ -701,6 +709,18 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             let at = times.get(needed.saturating_sub(1)).or(times.last()).copied().unwrap_or(proposal.at);
             next.acted.push(Acted { agreement: agreement.clone(), does: *does, at, number: entry.number });
         }
+    }
+    // A team always has an owner. Whatever the change, it does not leave a
+    // team that goes on with nobody able to change its agreement.
+    if !next.has_owner() {
+        return Err(match &proposal.act {
+            Act::Leave => "You are the team's last owner. Give a role that may change the agreement to someone else first, or end the team.",
+            Act::Remove { .. } => "They are the team's last owner. Give a role that may change the agreement to someone else first, or end the team.",
+            Act::TakeRole { .. } => "This would leave the team with no owner. Give a role that may change the agreement to someone else first, or end the team.",
+            Act::ChangeAgreement { .. } => "Under the new agreement nobody in the team would be an owner. Keep a role that may change the agreement with someone who holds it, or end the team.",
+            _ => "This would leave the team with no owner. Give a role that may change the agreement to someone else first, or end the team.",
+        }
+        .into());
     }
     next.number = entry.number;
     next.head = entry.hash();
