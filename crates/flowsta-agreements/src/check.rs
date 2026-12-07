@@ -159,6 +159,10 @@ pub struct Agreement {
     pub written_by_program: bool,
     /// True when the document carries data in `custom`, which nothing reads.
     pub has_custom: bool,
+    /// For each person who is a party and did not make it: what an invite's
+    /// key must be certified for to have made this agreement by naming
+    /// them ([`invite_scope`]).
+    pub invite_scopes: Vec<String>,
 }
 
 fn write_canonical(v: &Value, out: &mut String) {
@@ -202,6 +206,42 @@ pub fn canonical_json(v: &Value) -> String {
 /// The hash of a document: SHA-256 of its canonical JSON, in hex.
 pub fn hash(document: &Value) -> String {
     hex::encode(Sha256::digest(canonical_json(document).as_bytes()))
+}
+
+/// The place an invite's key may fill, as the document holds it before
+/// anyone is named there.
+pub const INVITED_PLACE: &str = "Invited by email";
+
+/// What an invite's key is certified for: the agreement as it stands with
+/// `who`'s place still open. Its maker wrote everything else before the
+/// invite went out; the key can name one person there and nothing more.
+/// It is the `install_id` of the key's certificate: `inv` and the first 61
+/// hex characters of SHA-256 over `flowsta-invite-made:v1:` and the
+/// canonical JSON of the document with every place `who` holds in the
+/// parties block replaced by `{"open":"Invited by email"}`. `None` unless
+/// `who` holds exactly one place.
+pub fn invite_scope(document: &Value, who: &str) -> Option<String> {
+    let mut open = document.clone();
+    let mut found = 0;
+    for block in open.get_mut("blocks")?.as_array_mut()? {
+        if block.get("block").and_then(Value::as_str) != Some("parties") {
+            continue;
+        }
+        for (_, list) in block.get_mut("roles")?.as_object_mut()?.iter_mut() {
+            for party in list.as_array_mut()?.iter_mut().filter(|party| party.as_str() == Some(who)) {
+                *party = serde_json::json!({ "open": INVITED_PLACE });
+                found += 1;
+            }
+        }
+    }
+    // One place: a person named in two would have been two invites.
+    (found == 1).then(|| invite_scope_as_it_stands(&open))
+}
+
+/// The same, for the document as its maker holds it while the invite is
+/// out: the invited person's place reads `{"open":"Invited by email"}`.
+pub fn invite_scope_as_it_stands(document: &Value) -> String {
+    format!("inv{}", &hex::encode(Sha256::digest(format!("flowsta-invite-made:v1:{}", canonical_json(document)).as_bytes()))[..61])
 }
 
 /// The Ed25519 key inside a `did:flowsta:uhCAk...` identity.
@@ -885,7 +925,9 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
     if !problems.is_empty() {
         return Err(problems);
     }
+    let invite_scopes = blocks_people(document).into_iter().filter(|who| did_key(who) != made_by.as_deref().and_then(did_key)).filter_map(|who| invite_scope(document, &who)).collect();
     Ok(Agreement {
+        invite_scopes,
         hash: hash(document),
         title,
         made_by,
@@ -901,6 +943,25 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
         written_by_program,
         has_custom,
     })
+}
+
+/// Every identity named as a party, as the document spells them.
+fn blocks_people(document: &Value) -> Vec<String> {
+    let mut people: Vec<String> = document
+        .get("blocks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|block| block.get("block").and_then(Value::as_str) == Some("parties"))
+        .filter_map(|block| block.get("roles")?.as_object())
+        .flat_map(|roles| roles.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|party| party.as_str().filter(|did| did_key(did).is_some()).map(str::to_string))
+        .collect();
+    people.sort();
+    people.dedup();
+    people
 }
 
 impl Agreement {

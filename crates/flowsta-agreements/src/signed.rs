@@ -199,7 +199,14 @@ pub struct Checked {
 /// - a signature that draws on the maker's cover is on an agreement that
 ///   has one, and is not the maker's own;
 /// - the signature is the identity's over [`statement`], or a device's with
-///   the device's certificate, as `flowsta-certificates` checks it.
+///   the device's certificate, as `flowsta-certificates` checks it;
+/// - or, for `made` alone, the key of an invite the maker sent, certified
+///   for that and nothing else, for this agreement with one person's place
+///   open ([`invite_scope`]); such a record carries no name and no note
+///   and is dated while the agreement was open. Whoever holds the key can
+///   name anyone in that place, more than once: an app keeps the first
+///   such agreement it sees for a scope, and treats the key's removal as
+///   it treats any device's.
 ///
 /// The error is a sentence a person can be shown.
 pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Records) -> Result<Checked, String> {
@@ -243,7 +250,30 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
     let identity = did_key(&signed.signer).ok_or("the signer is not a Flowsta identity")?;
     let signer_key = signed.device_key.unwrap_or(identity);
     let payload = signed.statement(&agreement.hash);
-    let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &signed.signature, certificate: signed.certificate.as_ref(), needs: Capability::Sign, at_ms: signed.at };
+    // The record that makes an agreement may be signed by the key of an
+    // invite its maker sent: a key certified for this one agreement with
+    // one place open, and for nothing else.
+    let needs = match (signed.certificate.as_ref(), signed.device_key) {
+        (Some(certificate), Some(key)) if signed.act == Act::Made && key != identity && certificate.capabilities == Capability::Invite.as_str() => {
+            if !agreement.invite_scopes.contains(&certificate.install_id) {
+                return Err("This record is made with the key of an invite to another agreement.".into());
+            }
+            // The key fills a place. It says nothing in the maker's name.
+            if signed.username.is_some() || signed.stated_name.is_some() || signed.note.is_some() {
+                return Err("A record made with an invite's key carries no name and no note.".into());
+            }
+            // Dated while the agreement could be made and signed: a key
+            // found later makes nothing dated now.
+            let open_until = agreement.open_until.as_ref().map(|m| m.ms).unwrap_or(0);
+            let made_at = agreement.made_at.as_ref().map(|m| m.ms).unwrap_or(0);
+            if signed.at > open_until || signed.at.saturating_add(CLOCK_ALLOWANCE_MS) < made_at {
+                return Err("This record, made with an invite's key, is dated outside the time the agreement was open.".into());
+            }
+            Capability::Invite
+        }
+        _ => Capability::Sign,
+    };
+    let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &signed.signature, certificate: signed.certificate.as_ref(), needs, at_ms: signed.at };
     let verified = verify(&claim, records).map_err(|why| format!("The signature does not hold: {why}."))?;
     Ok(Checked { signed, verified })
 }

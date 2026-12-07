@@ -670,3 +670,97 @@ fn a_review_is_asked_each_period_and_answered_by_a_record() {
     let stranger = record(&agreement, Act::Review, &[9; 32], complete + 31 * DAY);
     assert!(check_signed(&agreement, &stranger, &NoRecords).is_err());
 }
+
+/// A "made" record signed by a key, for the maker `ACME`, with a certificate.
+fn made_by_key(agreement: &Agreement, key_seed: &[u8; 32], certificate: DeviceCertificate, act: Act, at: u64) -> Value {
+    let signer = did(&ACME);
+    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: Some(public_key(key_seed)), certificate: Some(certificate), signature: Vec::new() };
+    signed.signature = SigningKey::from_bytes(key_seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    signed.to_value()
+}
+
+#[test]
+fn an_invites_key_makes_the_one_agreement_it_was_certified_for() {
+    const INVITE: [u8; 32] = [9; 32];
+    let t = ms("2027-01-05T09:00:00Z");
+    // What the maker held when the invite went out: Dana's place still open.
+    let mut draft = design();
+    draft["blocks"][0]["roles"]["contractor"] = json!([{ "open": INVITED_PLACE }]);
+    let document = design();
+    let agreement = check(&document).expect("a good agreement");
+    let scope = invite_scope(&document, &did(&DANA)).expect("Dana is a party");
+    assert!(scope.starts_with("inv") && scope.len() == 64);
+    assert_eq!(agreement.invite_scopes, vec![scope.clone()], "one for each party who did not make it");
+    assert_eq!(invite_scope(&document, &did(&SAM)), None);
+    // The maker certifies the key from the draft alone, before anyone is named.
+    assert_eq!(invite_scope_as_it_stands(&draft), scope);
+    let certificate = DeviceCertificate::issue(&ACME, public_key(&INVITE), &scope, &[Capability::Invite], t - DAY);
+
+    let made = made_by_key(&agreement, &INVITE, certificate.clone(), Act::Made, t);
+    assert!(check_signed(&agreement, &made, &NoRecords).is_ok());
+
+    // Whoever is named, the rest must be as the maker left it.
+    let mut other = design();
+    other["blocks"][0]["roles"]["contractor"] = json!([did(&SAM)]);
+    let named_sam = check(&other).expect("a good agreement");
+    assert!(check_signed(&named_sam, &made_by_key(&named_sam, &INVITE, certificate.clone(), Act::Made, t), &NoRecords).is_ok(), "the key names whoever opened the link");
+    let mut changed = design();
+    changed["title"] = json!("Something else");
+    let changed = check(&changed).expect("a good agreement");
+    assert!(check_signed(&changed, &made_by_key(&changed, &INVITE, certificate.clone(), Act::Made, t), &NoRecords).unwrap_err().contains("another agreement"));
+    let mut two = design();
+    two["blocks"][0]["roles"]["contractor"] = json!([did(&DANA), did(&SAM)]);
+    let two = check(&two).expect("a good agreement");
+    assert!(check_signed(&two, &made_by_key(&two, &INVITE, certificate.clone(), Act::Made, t), &NoRecords).is_err(), "one place, not two");
+
+    // The same person in two places is not one place.
+    let mut twice = design();
+    twice["blocks"][0]["roles"]["witnessing_party"] = json!([did(&DANA)]);
+    assert_eq!(invite_scope(&twice, &did(&DANA)), None);
+
+    // It signs nothing else as the maker.
+    for act in [Act::Sign, Act::Withdraw, Act::End, Act::Decline, Act::Review] {
+        let why = check_signed(&agreement, &made_by_key(&agreement, &INVITE, certificate.clone(), act, t), &NoRecords).unwrap_err();
+        assert!(why.contains("does not hold") || why.contains("Only the maker") || why.contains("not a party"), "{act:?}: {why}");
+    }
+    // It says nothing in the maker's name.
+    for (key, value) in [("note", "We also promise to pay 10,000."), ("stated_name", "Acme Ltd, by its director"), ("username", "acme")] {
+        let signer = did(&ACME);
+        let mut signed = Signed { act: Act::Made, party: signer.clone(), signer, at: t, username: None, stated_name: None, note: None, covered: false, device_key: Some(public_key(&INVITE)), certificate: Some(certificate.clone()), signature: Vec::new() };
+        match key {
+            "note" => signed.note = Some(value.into()),
+            "stated_name" => signed.stated_name = Some(value.into()),
+            _ => signed.username = Some(value.into()),
+        }
+        signed.signature = SigningKey::from_bytes(&INVITE).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+        assert!(check_signed(&agreement, &signed.to_value(), &NoRecords).unwrap_err().contains("no name and no note"), "{key}");
+    }
+    // Dated while the agreement was open.
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &INVITE, certificate.clone(), Act::Made, ms("2027-02-04T09:00:01Z")), &NoRecords).unwrap_err().contains("outside the time"));
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &INVITE, certificate.clone(), Act::Made, t - DAY), &NoRecords).is_err());
+    // The scope is what the identity signed: rewritten, the certificate no longer holds.
+    let mut rewritten = certificate.clone();
+    rewritten.install_id = changed.invite_scopes[0].clone();
+    assert!(check_signed(&changed, &made_by_key(&changed, &INVITE, rewritten, Act::Made, t), &NoRecords).unwrap_err().contains("does not hold"));
+    // A certificate that grants more than the invite is not an invite's.
+    let more = DeviceCertificate::issue(&ACME, public_key(&INVITE), &scope, &[Capability::Invite, Capability::Login], t - DAY);
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &INVITE, more, Act::Made, t), &NoRecords).is_err());
+    // The maker's own record is not spoiled by an invite certificate laid beside it.
+    let mut own = Signed::from_value(&record(&agreement, Act::Made, &ACME, t)).expect("a record");
+    own.certificate = Some(certificate.clone());
+    assert!(check_signed(&agreement, &own.to_value(), &NoRecords).is_ok());
+    // The maker under another spelling of their own identity is not a place to fill.
+    let alias = { let mut raw = vec![0x84, 0x20, 0x24]; raw.extend_from_slice(&public_key(&ACME)); raw.extend_from_slice(&[1, 2, 3, 4]); format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)) };
+    let mut aliased = design();
+    aliased["blocks"][0]["roles"]["contractor"] = json!([alias]);
+    if let Ok(aliased) = check(&aliased) {
+        assert!(aliased.invite_scopes.is_empty());
+    }
+    // Nor does another key with its certificate, nor a certificate the maker did not sign.
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &DEVICE, certificate.clone(), Act::Made, t), &NoRecords).is_err());
+    let forged = DeviceCertificate::issue(&DANA, public_key(&INVITE), &scope, &[Capability::Invite], t - DAY);
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &INVITE, forged, Act::Made, t), &NoRecords).is_err());
+    // A device that may sign as the person makes agreements as before.
+    let device = DeviceCertificate::issue(&ACME, public_key(&DEVICE), "install-1", &[Capability::Login, Capability::Sign], t - DAY);
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &DEVICE, device, Act::Made, t), &NoRecords).is_ok());
+}
