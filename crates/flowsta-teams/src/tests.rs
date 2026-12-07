@@ -39,7 +39,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     }
     let mut stated = json!({
         "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "sign": 1, "tighten": "all" },
-        "if_an_owner_cannot_act": "nothing"
+        "if_an_owner_cannot_act": { "others_after_days": 30 }
     });
     for (kind, count) in who_may.get("needed").and_then(Value::as_object).into_iter().flatten() {
         stated["needed"][kind] = count.clone();
@@ -533,6 +533,52 @@ fn a_team_is_never_left_unable_to_go_on() {
 }
 
 #[test]
+fn a_team_always_has_an_owner() {
+    // Erin can invite, so the team could go on adding members without Sam.
+    // It still cannot be left with nobody able to change its agreement.
+    let (document, _, founded) = team(&[&SAM], &[&ERIN], json!({}));
+    let start = go(&founded, &change(&founded, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(start.has_owner());
+
+    // The last owner does not leave.
+    let why = go(&start, &change(&start, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(why.contains("You are the team's last owner") && why.contains("or end the team"), "{why}");
+    // Nor give up the role that makes them one, with another role to fall back on.
+    let also_member = go(&start, &change(&start, give(&SAM, "member"), &SAM, &[&SAM], &SAM)).unwrap();
+    let why = go(&also_member, &change(&also_member, take(&SAM, "owner"), &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(why.contains("leave the team with no owner"), "{why}");
+    // Nobody else removes them or takes the role from them.
+    assert!(go(&start, &change(&start, Act::Remove { member: did(&SAM) }, &ERIN, &[&ERIN], &ERIN)).is_err());
+    assert!(go(&also_member, &change(&also_member, take(&SAM, "owner"), &ERIN, &[&ERIN], &ERIN)).is_err());
+    // A new agreement under which nobody would be an owner is refused.
+    let mut ownerless = document.clone();
+    ownerless["replaces"] = json!(start.rules.hash);
+    ownerless["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "remove_member", "give_role", "end_team", "sign", "read", "contribute", "pool"]);
+    ownerless["blocks"][2]["custom"]["needed"].as_object_mut().unwrap().retain(|kind, _| kind != "change_agreement" && kind != "tighten");
+    let why = go(&start, &change(&start, Act::ChangeAgreement { document: ownerless.clone() }, &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(why.contains("nobody in the team would be an owner"), "{why}");
+    // And no team is founded without one.
+    ownerless.as_object_mut().unwrap().remove("replaces");
+    let why = found(&ownerless, &signed(&ownerless, &[&SAM, &ERIN]), &NoRecords).unwrap_err();
+    assert!(why.contains("A team always has an owner"), "{why}");
+
+    // With two owners, one is removed or leaves; the one left then cannot.
+    let (_, _, two) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let one = go(&two, &change(&two, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap();
+    assert!(one.is_owner(&did(&DANA)) && one.member(&did(&SAM)).is_none());
+    assert!(go(&one, &change(&one, Act::Leave, &DANA, &[&DANA], &DANA)).is_err());
+
+    // What the last owner can do: hand the role on and then leave, or end the team.
+    let handed = go(&start, &change(&start, give(&ERIN, "owner"), &SAM, &[&SAM], &SAM)).unwrap();
+    let left = go(&handed, &change(&handed, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(left.is_owner(&did(&ERIN)) && left.member(&did(&SAM)).is_none());
+    let over = go(&start, &change(&start, Act::EndTeam, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(over.ended && over.has_owner(), "a team that has ended needs nobody");
+    // An AI is never an owner and does not count as one.
+    assert!(!start.members.iter().any(|m| m.kind == Kind::Ai && start.is_owner(&m.did)));
+}
+
+#[test]
 fn a_role_is_given_or_taken_only_up_to_the_givers_own() {
     let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
     document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "give_role", "read", "contribute"]);
@@ -850,7 +896,7 @@ fn a_group_needs_no_setup() {
     let erin = start.membership(&did(&ERIN), T0).unwrap();
     assert_eq!((erin.roles.clone(), erin.app_may.clone()), (vec!["member".to_string()], vec!["app:notes:pin".to_string()]));
     assert_eq!((start.rules.added, start.rules.received, start.rules.when_ended, start.rules.keep_days), (Added::TeamKeepsAndCopy, Rights::Keep, Rights::Keep, None));
-    assert_eq!(start.rules.if_an_owner_cannot_act, IfAnOwnerCannotAct::Nothing);
+    assert_eq!(start.rules.if_an_owner_cannot_act, IfAnOwnerCannotAct::OthersAfter { days: 30 });
     // Anyone invites; the person joins by signing.
     let grown = go(&start, &change(&start, add(&NED, "member"), &ERIN, &[&ERIN, &NED], &NED)).unwrap();
     assert_eq!(grown.members.len(), 4);
@@ -924,13 +970,14 @@ fn sealed_at(seals: &[(String, u64)]) -> impl Fn(&str) -> Option<u64> + '_ {
 }
 
 #[test]
-fn an_owner_who_cannot_act_is_replaced_by_each_of_the_three_choices() {
-    // Choice 1: nothing happens.
-    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &DANA, &[&DANA], &DANA);
-    assert!(go(&start, &begin).unwrap_err().contains("nothing happens"));
+fn an_owner_who_cannot_act_is_replaced_by_each_of_the_two_choices() {
+    // "Nothing happens" is not a choice: a team always has an owner.
+    let silent = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": "nothing" }));
+    let problems = rules(&silent).unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].to_string().contains("A team always has an owner, so say who takes over"), "{}", problems[0]);
 
-    // Choice 2: the other owners, after 30 days between two public seals.
+    // Choice 1: the other owners, after 30 days between two public seals.
     let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
     let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)) }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
@@ -964,7 +1011,7 @@ fn an_owner_who_cannot_act_is_replaced_by_each_of_the_three_choices() {
     let finish_after_cancel = change(&cancelled, Act::ReplaceFinish { start: start_hash }, &DANA, &[&DANA], &DANA);
     assert!(go(&cancelled, &finish_after_cancel).unwrap_err().contains("No such wait"));
 
-    // Choice 3: a named person, who is not in the team, takes over a team with one owner.
+    // Choice 2: a named person, who is not in the team, takes over a team with one owner.
     let (_, _, start) = team(&[&SAM], &[&ERIN], json!({ "if_an_owner_cannot_act": { "named": did(&NED), "after_days": 7 } }));
     assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("names begins this"));
     let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &NED, &[&NED], &NED);
@@ -1182,7 +1229,8 @@ fn the_schemas_name_what_the_checker_reads() {
     assert_eq!(defs["roles"]["properties"]["roles"]["maxProperties"], MAX_ROLES);
     assert_eq!(defs["roles"]["properties"]["open_to_ais"]["maxItems"], MAX_APP_POWERS);
     assert_eq!(defs["needed"]["oneOf"][0]["maximum"], MAX_MEMBERS);
-    assert_eq!(defs["who_may"]["properties"]["if_an_owner_cannot_act"]["oneOf"][1]["properties"]["others_after_days"]["maximum"], MAX_WAIT_DAYS);
+    assert_eq!(defs["who_may"]["properties"]["if_an_owner_cannot_act"]["oneOf"][0]["properties"]["others_after_days"]["maximum"], MAX_WAIT_DAYS);
+    assert_eq!(defs["who_may"]["properties"]["if_an_owner_cannot_act"]["oneOf"].as_array().unwrap().len(), 2, "the other owners, or a named person");
 
     // The example the schema describes reads, with every member it lists.
     let who_may = json!({ "needed": { "remove_member": 1, "change_agreement": "all", "tighten": 1 }, "if_an_owner_cannot_act": { "others_after_days": 30 } });

@@ -82,11 +82,10 @@ impl May {
     }
 }
 
-/// What happens when an owner cannot act (lost access, or dead).
+/// What happens when an owner cannot act (lost access, or dead). A team
+/// always has an owner, so every team's agreement says who takes over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IfAnOwnerCannotAct {
-    /// Nothing: with no owner left able to act the agreement can never change.
-    Nothing,
     /// The other owners may replace them after a wait.
     OthersAfter { days: u32 },
     /// A named person takes over after a wait.
@@ -279,7 +278,7 @@ fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec
     }
 }
 
-const OWNER_CHOICES: &str = "\"nothing\", {\"others_after_days\": days}, or {\"named\": \"did:flowsta:...\", \"after_days\": days}";
+const OWNER_CHOICES: &str = "{\"others_after_days\": days} (the other owners replace them after that wait) or {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it)";
 const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy), \"team_keeps\" (it is the team's alone) or \"goes_with_them\" (it leaves with them and the team does not keep it)";
 const RIGHTS_CHOICES: &str = "\"keep\" or \"no_rights\"";
 
@@ -342,7 +341,7 @@ pub type Founders = Vec<(String, Vec<String>)>;
 /// the [`COUNTED`] kinds of change that some role may make, how many must
 /// sign a change that only takes powers away (`tighten`, when some role
 /// may change the agreement), and what happens when an owner cannot act
-/// (`"nothing"` is written out like any other answer); `keeping` states
+/// (a team always has an owner, so "nothing" is not an answer); `keeping` states
 /// every one of its four answers (`keep_days` is a number of days or
 /// `"no_limit"`). Each answer left out is a problem of its own, saying
 /// what to write. So whoever signs a team's agreement has read every rule
@@ -461,7 +460,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                         match custom.get("if_an_owner_cannot_act") {
                             None => {}
-                            Some(Value::String(nothing)) if nothing == "nothing" => if_an_owner_cannot_act = Some(IfAnOwnerCannotAct::Nothing),
+                            Some(Value::String(nothing)) if nothing == "nothing" => {
+                                unread.push("if_an_owner_cannot_act".into());
+                                say(&mut problems, format!("{at}.if_an_owner_cannot_act"), format!("says nothing happens when an owner cannot act. A team always has an owner, so say who takes over: {OWNER_CHOICES}."))
+                            }
                             Some(Value::Object(choice)) if choice.contains_key("others_after_days") => {
                                 only(choice, &format!("{at}.if_an_owner_cannot_act"), &["others_after_days"], &mut problems);
                                 let days = days_of(choice.get("others_after_days"), &format!("{at}.if_an_owner_cannot_act.others_after_days"), &mut problems);
@@ -594,7 +596,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
 
 /// The agreement of a group with no setup: one role, `member`, held by
 /// everyone, who may each invite, read and contribute. Two members remove
-/// a third; everyone signs to change the agreement or end the group.
+/// a third; everyone signs to change the agreement or end the group; a
+/// member who cannot be reached is replaced by the others after 30 days.
 /// Someone who leaves keeps a copy of what they added and what they had
 /// received, and the group keeps what they added. Every answer a team's
 /// agreement gives is written out in it, like any other. For an app that
@@ -615,8 +618,8 @@ pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until
         "blocks": [
             { "block": "parties", "roles": { "member": people } },
             { "block": "roles", "text": "Everyone in the group is a member. Any member can invite someone, and everyone can read and add to what the group shares.", "custom": { "roles": { "member": may } } },
-            { "block": "who_may", "text": "Any one member can invite someone. Two members together can remove a third. Changing this agreement in any way, or ending the group, takes every member. Nobody stands in for a member who cannot be reached.",
-              "custom": { "needed": { "add_member": 1, "remove_member": 2, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": "nothing" } },
+            { "block": "who_may", "text": "Any one member can invite someone. Two members together can remove a third. Changing this agreement in any way, or ending the group, takes every member. When a member cannot be reached, the other members can replace them after 30 days.",
+              "custom": { "needed": { "add_member": 1, "remove_member": 2, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": { "others_after_days": 30 } } },
             { "block": "keeping", "text": "What someone added stays with the group when they leave or are removed, and they may keep and use a copy of it. They keep whatever they had already received. If the group ends, everyone keeps what they have. Nothing is deleted after a set time.",
               "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
         ]

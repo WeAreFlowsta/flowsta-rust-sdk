@@ -32,6 +32,11 @@
 //!   the team ends are all written in the agreement, and [`rules`] refuses
 //!   one that leaves an answer out, saying which. Whoever signs it has read
 //!   every rule the team runs by.
+//! - **A team always has an owner:** a person whose role may change its
+//!   agreement. The agreement says who takes over when an owner cannot act,
+//!   and no change is applied that would leave a team that goes on with no
+//!   owner ([`State::has_owner`]). The last owner hands the role on first,
+//!   or ends the team.
 //! - **Leaving is in the rules from the start,** and the same however
 //!   someone goes: whether the team keeps what they added and whether they
 //!   may keep a copy ([`Added`]), and whether they may keep what they had
