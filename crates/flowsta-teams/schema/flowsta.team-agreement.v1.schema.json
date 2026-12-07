@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://flowsta.com/schemas/flowsta.team-agreement.v1.schema.json",
   "title": "A team's agreement: what a team adds to a Flowsta agreement, version 1",
-  "description": "A team's agreement is a flowsta.agreement.v1 document. Its parties block names the people who start the team, each under the one role they hold. What makes it a team's is the custom member of three of its blocks, described here: roles (required), who_may and keeping. A team's agreement does not use the ending, changing or ais blocks. The checker also holds to what a schema cannot say: no AI holds a power outside read, contribute, pool and train, whatever an agreement says.",
+  "description": "A team's agreement is a flowsta.agreement.v1 document. Its parties block names the people who start the team, each under the role or roles they hold: a person may be listed under several, and may do whatever any of them allows. What makes it a team's is the custom member of three of its blocks, described here: roles, who_may and keeping. All three are required and nothing in them has a default: a team's agreement states every rule the team runs by, so whoever signs it has read them all. A team's agreement does not use the ending, changing or ais blocks. The checker also holds to what a schema cannot say: no AI holds a power outside read, contribute, pool and train, whatever an agreement says; and a count is required under needed for add_member, remove_member, give_role, change_agreement, end_team and sign wherever some role holds that power, and for tighten wherever some role may change the agreement.",
   "type": "object",
   "properties": {
     "roles": {
@@ -36,7 +36,7 @@
         "set_keeping",
         "delete"
       ],
-      "description": "What a role may do. The list is closed. sign: sign an agreement the team is a party to. An AI member can be given only read, contribute, pool and train."
+      "description": "What a role may do. The list is closed. give_role: give a member a role, or take one away. sign: sign an agreement the team is a party to. An AI member can be given only read, contribute, pool and train."
     },
     "app_power": {
       "type": "string",
@@ -95,7 +95,7 @@
       }
     },
     "who_may": {
-      "description": "The custom member of the who_may block. Where it is silent: changing the agreement or ending the team takes everyone who may; anything else takes one.",
+      "description": "The custom member of the who_may block. Both members are required. needed states how many must sign each kind of change that is decided by count; the checker asks for one wherever some role holds the power.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -105,7 +105,7 @@
           "properties": {
             "tighten": {
               "$ref": "#/$defs/needed",
-              "description": "A change of agreement that only takes away: the same roles each with no new power, no count lowered, nothing else changed."
+              "description": "A change of agreement that only takes away: the same roles each with no new power, no count lowered, nothing else changed. Required when some role may change the agreement."
             },
             "add_member": {
               "$ref": "#/$defs/needed"
@@ -114,7 +114,8 @@
               "$ref": "#/$defs/needed"
             },
             "give_role": {
-              "$ref": "#/$defs/needed"
+              "$ref": "#/$defs/needed",
+              "description": "Giving a member a role, and taking one away from someone else."
             },
             "change_agreement": {
               "$ref": "#/$defs/needed"
@@ -149,7 +150,7 @@
           }
         },
         "if_an_owner_cannot_act": {
-          "description": "An owner is anyone whose role may change the agreement. The wait is measured between public seals.",
+          "description": "Required. An owner is anyone who may change the agreement. nothing: nobody stands in for them, written out like any other answer. The wait is measured between public seals.",
           "oneOf": [
             {
               "const": "nothing"
@@ -187,32 +188,66 @@
                 }
               }
             }
-          ],
-          "default": "nothing"
+          ]
         }
-      }
+      },
+      "required": [
+        "needed",
+        "if_an_owner_cannot_act"
+      ]
     },
     "keeping": {
-      "description": "The custom member of the keeping block.",
+      "description": "The custom member of the keeping block: what happens to the team's material when someone leaves or is removed (the same however they go), and when the team ends. All four answers are required. Nobody can reach into a computer and take a copy back, so received and when_ended state a right; a Vault acts on it for what it holds itself.",
       "type": "object",
+      "required": [
+        "added",
+        "received",
+        "when_ended",
+        "keep_days"
+      ],
       "additionalProperties": false,
       "properties": {
-        "leaver": {
+        "added": {
           "enum": [
-            "copy",
-            "nothing",
-            "deleted"
+            "team_keeps_and_copy",
+            "team_keeps",
+            "goes_with_them"
           ],
-          "default": "copy",
-          "description": "What someone takes when they leave or are removed. copy: a copy of what they contributed. deleted: their contributions are also deleted from the team."
+          "description": "What a person added to the team. team_keeps_and_copy: the team keeps it and they may keep and use a copy. team_keeps: it is the team's alone, and they have no rights to it any more. goes_with_them: it leaves with them and the team does not keep it."
+        },
+        "received": {
+          "enum": [
+            "keep",
+            "no_rights"
+          ],
+          "description": "What others added and the person already has. keep: they may keep it. no_rights: they have no rights to it any more."
+        },
+        "when_ended": {
+          "enum": [
+            "keep",
+            "no_rights"
+          ],
+          "description": "What people have of the team's when the team ends."
         },
         "keep_days": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 36500,
-          "description": "How long the team's data is kept."
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 36500
+            },
+            {
+              "const": "no_limit"
+            }
+          ],
+          "description": "How long the team's data is kept: a number of days, or no_limit written out."
         }
       }
     }
-  }
+  },
+  "required": [
+    "roles",
+    "who_may",
+    "keeping"
+  ]
 }

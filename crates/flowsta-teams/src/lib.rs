@@ -12,7 +12,7 @@
 //! signatures, with no network and no clock of its own. Flowsta Vault, a
 //! web server and an app's own network all run the same check and reach
 //! the same answer. [`read`] turns a founding agreement and the changes
-//! placed since into a [`Record`]: who is a member, with what role, and
+//! placed since into a [`Record`]: who is a member, with what roles, and
 //! which changes did not apply and why.
 //!
 //! # What the check holds to
@@ -22,16 +22,36 @@
 //!   must sign each kind of change. [`apply`] refuses a change its signers
 //!   could not make. Nobody gives, or takes away, a role that may do more
 //!   than their own.
+//! - **A member holds one or more roles** and may do whatever any of them
+//!   allows. A role is given beside the ones held ([`Act::GiveRole`]) and
+//!   taken away again ([`Act::TakeRole`]); anyone gives up a role of their
+//!   own.
+//! - **A team's agreement is never silent.** Nothing has a default: how
+//!   many must sign each kind of change, what happens when an owner cannot
+//!   act, and what becomes of the team's material when someone leaves or
+//!   the team ends are all written in the agreement, and [`rules`] refuses
+//!   one that leaves an answer out, saying which. Whoever signs it has read
+//!   every rule the team runs by.
+//! - **Leaving is in the rules from the start,** and the same however
+//!   someone goes: whether the team keeps what they added and whether they
+//!   may keep a copy ([`Added`]), and whether they may keep what they had
+//!   already received ([`Rights`]). No rule can reach into a computer, so
+//!   these state rights; the person signed them when they joined.
 //! - **A person joins by signing.** The change that adds a person carries
 //!   their own signature: that is their acceptance.
 //! - **An AI is its own kind of member and there are things no AI holds.**
-//!   An AI is in a team under a person who answers for it, with an end
-//!   date a person renews, and never with more than that person may do. It
+//!   A person always answers for an AI, and it is one of two kinds. A
+//!   person's own AI, helping in the team, answers to that person, never
+//!   does more than they may, and leaves when they leave. The team's AI
+//!   answers to a role: whoever holds that role answers for it, it never
+//!   does more than that role may, it stays when a holder leaves, and
+//!   while nobody holds the role it does not act
+//!   ([`State::acting`]). Either kind has an end date a person renews. It
 //!   can hold only [`May::open_to_an_ai`] powers; it cannot own, change or
 //!   end the team, add or remove members, give roles or sign for the team;
 //!   its signature never counts toward "k of n"; it never proposes a
-//!   change. When its person leaves, it leaves. Any person in the team can
-//!   pause it. None of this is a setting: no agreement can switch it off.
+//!   change. Any person in the team can pause it. None of this is a
+//!   setting: no agreement can switch it off.
 //! - **Two changes at the same moment have one outcome.** Each placed
 //!   change names the one before it. When two name the same one, the one
 //!   more people's devices have vouched for goes first, then the one that

@@ -23,9 +23,15 @@ pub struct Paused {
 pub struct Member {
     pub did: String,
     pub kind: Kind,
-    pub role: String,
-    /// An AI: the person who answers for it.
+    /// The roles they hold: one or more, sorted, each once. They may do
+    /// whatever any of them allows.
+    pub roles: Vec<String>,
+    /// A person's own AI, helping in the team: the person who answers for
+    /// it. It leaves when they do.
     pub answers_to: Option<String>,
+    /// The team's AI: the role whose holders answer for it. It stays when
+    /// one of them leaves, and does not act while nobody holds the role.
+    pub answers_to_role: Option<String>,
     /// An AI: when its membership ends unless a person renews it.
     pub until: Option<u64>,
     pub paused: Option<Paused>,
@@ -86,13 +92,17 @@ pub struct Membership {
     pub team: String,
     pub member: String,
     pub kind: Kind,
-    pub role: String,
-    /// What they may do now. Empty for an AI that is paused.
+    pub roles: Vec<String>,
+    /// What they may do now, through any of their roles. Empty for an AI
+    /// that is not acting.
     pub may: Vec<May>,
     /// The powers of apps' own they hold now (`app:proofpoll:vote`).
     pub app_may: Vec<String>,
     pub answers_to: Option<String>,
+    pub answers_to_role: Option<String>,
     pub until: Option<u64>,
+    /// An AI that is not acting: a person paused it, or it answers to a
+    /// role that nobody holds at the moment.
     pub paused: bool,
     pub since: u64,
 }
@@ -107,14 +117,49 @@ impl State {
         self.member(did).filter(|m| m.kind == Kind::Person)
     }
 
-    /// The people whose role may do this. An AI is never one of them.
+    /// The people who may do this through some role of theirs. An AI is
+    /// never one of them.
     pub fn holders(&self, may: May) -> Vec<&Member> {
-        self.members.iter().filter(|m| m.kind == Kind::Person && self.rules.may(&m.role).contains(&may)).collect()
+        self.members.iter().filter(|m| m.kind == Kind::Person && m.roles.iter().any(|role| self.rules.may(role).contains(&may))).collect()
+    }
+
+    /// The people who hold this role.
+    pub fn role_holders(&self, role: &str) -> Vec<&Member> {
+        self.members.iter().filter(|m| m.kind == Kind::Person && m.roles.iter().any(|have| have == role)).collect()
+    }
+
+    /// The people who answer for an AI: the one person it answers to, or
+    /// everyone who holds the role it answers to. Empty for a person, and
+    /// for the team's AI while nobody holds that role.
+    pub fn answerers(&self, ai: &Member) -> Vec<&Member> {
+        match (&ai.answers_to, &ai.answers_to_role) {
+            (Some(did), _) => self.person(did).into_iter().collect(),
+            (None, Some(role)) => self.role_holders(role),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// False for an AI that a person paused, and for the team's AI while
+    /// nobody holds the role that answers for it: a person always answers
+    /// for what an AI does. No change is written when a role empties or
+    /// fills; it reads this way from who holds what.
+    pub fn acting(&self, member: &Member) -> bool {
+        member.kind == Kind::Person || (member.paused.is_none() && !self.answerers(member).is_empty())
     }
 
     /// True for a person who may change the team's agreement.
     pub fn is_owner(&self, did: &str) -> bool {
-        self.person(did).is_some_and(|m| self.rules.may(&m.role).contains(&May::ChangeAgreement))
+        self.person(did).is_some_and(|m| m.roles.iter().any(|role| self.rules.may(role).contains(&May::ChangeAgreement)))
+    }
+
+    /// True when these roles together hold no more than what answers for
+    /// the AI holds: the person's own roles, or the role named.
+    fn ai_within(&self, roles: &[String], answers_to: Option<&str>, answers_to_role: Option<&str>) -> bool {
+        match (answers_to.and_then(|did| self.person(did)), answers_to_role) {
+            (Some(person), _) => self.rules.covered(roles, &person.roles),
+            (None, Some(role)) => self.rules.covered(roles, &[role.to_string()]),
+            (None, None) => false,
+        }
     }
 
     /// A team must always have a person able to add members.
@@ -126,22 +171,25 @@ impl State {
     /// date has passed is no longer one.
     pub fn membership(&self, did: &str, now: u64) -> Option<Membership> {
         let member = self.member(did).filter(|m| !self.ended && m.until.is_none_or(|until| now <= until))?;
+        let acting = self.acting(member);
         Some(Membership {
             team: self.team.clone(),
             member: member.did.clone(),
             kind: member.kind,
-            role: member.role.clone(),
-            may: if member.paused.is_some() { Vec::new() } else { self.rules.may(&member.role).to_vec() },
-            app_may: if member.paused.is_some() { Vec::new() } else { self.rules.app_may(&member.role).to_vec() },
+            roles: member.roles.clone(),
+            may: if acting { self.rules.may_of(&member.roles) } else { Vec::new() },
+            app_may: if acting { self.rules.app_may_of(&member.roles) } else { Vec::new() },
             answers_to: member.answers_to.clone(),
+            answers_to_role: member.answers_to_role.clone(),
             until: member.until,
-            paused: member.paused.is_some(),
+            paused: !acting,
             since: member.since,
         })
     }
 
-    /// The state with `did` gone, and with them every AI that answers to
-    /// them and any wait to replace them.
+    /// The state with `did` gone, and with them every AI of their own (one
+    /// that answers to them) and any wait to replace them. The team's AIs,
+    /// which answer to a role, stay.
     fn without(&self, did: &str) -> State {
         let mut next = self.clone();
         next.members.retain(|m| m.did != did && m.answers_to.as_deref() != Some(did));
@@ -161,17 +209,20 @@ pub struct Progress {
     /// People who must sign whatever the count: the person joining, or the
     /// person an AI answers to.
     pub must_sign: Vec<String>,
+    /// For the team's AI, which answers to a role: the people who hold
+    /// that role, one of whom must sign. Empty once one has.
+    pub one_must_sign: Vec<String>,
 }
 
 impl Progress {
     pub fn complete(&self) -> bool {
-        self.have >= self.needed && self.must_sign.is_empty()
+        self.have >= self.needed && self.must_sign.is_empty() && self.one_must_sign.is_empty()
     }
 }
 
 /// What a kind of change asks for: the power, how many, whose signature
-/// counts (their role holds every power of each of `covers`), and who has
-/// no say because the change is about them.
+/// counts (they hold, through their own roles, every power of each of
+/// `covers`), and who has no say because the change is about them.
 struct Ask<'a> {
     may: May,
     needed: Needed,
@@ -184,14 +235,19 @@ impl State {
     /// one named person makes alone (leaving, pausing an AI).
     fn ask<'a>(&'a self, act: &'a Act) -> Option<Ask<'a>> {
         let rules = &self.rules;
-        let plain = |may: May| Ask { may, needed: rules.needed(may), covers: Vec::new(), except: None };
+        // The agreement states a count for every power a role holds
+        // (`rules` refuses one that does not). A power with no count is one
+        // nobody holds, so the change is refused whatever stands here.
+        let stated = |needed: Option<Needed>| needed.unwrap_or(Needed::All);
+        let plain = |may: May| Ask { may, needed: stated(rules.needed(may)), covers: Vec::new(), except: None };
         Some(match act {
-            Act::Add { role, .. } => Ask { covers: vec![role.as_str()], ..plain(May::AddMember) },
-            Act::Remove { member } => Ask { covers: self.member(member).map(|m| vec![m.role.as_str()]).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
-            Act::GiveRole { member, role } => Ask { covers: self.member(member).map(|m| m.role.as_str()).into_iter().chain([role.as_str()]).collect(), ..plain(May::GiveRole) },
+            Act::Add { roles, .. } => Ask { covers: roles.iter().map(String::as_str).collect(), ..plain(May::AddMember) },
+            Act::Remove { member } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
+            Act::GiveRole { role, .. } => Ask { covers: vec![role.as_str()], ..plain(May::GiveRole) },
+            Act::TakeRole { member, role } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), ..plain(May::GiveRole) },
             Act::ChangeAgreement { document } => {
                 let tightens = crate::rules::rules(document).is_ok_and(|(new, _)| rules.tightened_by(&new));
-                Ask { needed: if tightens { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) }, ..plain(May::ChangeAgreement) }
+                Ask { needed: stated(if tightens { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) }), ..plain(May::ChangeAgreement) }
             }
             Act::EndTeam => plain(May::EndTeam),
             Act::SignFor { .. } => plain(May::Sign),
@@ -205,7 +261,7 @@ impl State {
             Needed::All => holders.len(),
             Needed::Count(count) => (count as usize).min(holders.len()),
         };
-        let counts: Vec<&&Member> = holders.iter().filter(|m| ask.covers.iter().all(|role| self.rules.within(role, &m.role))).collect();
+        let counts: Vec<&&Member> = holders.iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).collect();
         let have = counts.iter().filter(|m| agreed.contains(&m.did)).count();
         (have, needed, counts.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect())
     }
@@ -219,7 +275,7 @@ impl State {
             return Err(format!("Nobody in the team may do this ({}).", ask.may.as_str()));
         }
         if have < needed {
-            return Err(format!("{have} of {needed} signed. It needs {needed} of the people whose role may do this ({}).", ask.may.as_str()));
+            return Err(format!("{have} of {needed} signed. It needs {needed} of the people who may do this ({}).", ask.may.as_str()));
         }
         Ok(())
     }
@@ -228,7 +284,7 @@ impl State {
     /// signed", and who could still sign. It says nothing of whether the
     /// change would otherwise apply; [`apply`] does.
     pub fn progress(&self, act: &Act, agreed: &[String]) -> Progress {
-        let (have, needed, could_sign) = match self.ask(act) {
+        let (have, needed, could_sign) = match self.ask(act).filter(|_| !self.alone(act, agreed)) {
             Some(ask) => self.count(&ask, agreed),
             None => (0, 0, Vec::new()),
         };
@@ -237,10 +293,23 @@ impl State {
             Act::Add { kind: Kind::Ai, answers_to, .. } => answers_to.as_ref(),
             _ => None,
         };
-        Progress { have, needed, could_sign, must_sign: must.filter(|did| !agreed.contains(did)).cloned().into_iter().collect() }
+        let one_of: Vec<String> = match act {
+            Act::Add { kind: Kind::Ai, answers_to: None, answers_to_role: Some(role), .. } => self.role_holders(role).iter().map(|m| m.did.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let one_must_sign = if one_of.iter().any(|did| agreed.contains(did)) { Vec::new() } else { one_of };
+        Progress { have, needed, could_sign, must_sign: must.filter(|did| !agreed.contains(did)).cloned().into_iter().collect(), one_must_sign }
+    }
+
+    /// True for a change one person makes about themselves with nobody
+    /// else's signature: giving up a role of their own. `agreed` holds
+    /// them when they have signed.
+    fn alone(&self, act: &Act, agreed: &[String]) -> bool {
+        matches!(act, Act::TakeRole { member, .. } if agreed.len() == 1 && agreed[0] == *member)
     }
 }
 
+const NO_ANSWERER: &str = "An AI is in a team under a person in the team who answers for it, or under a role whose holders do.";
 const NOT_AN_AI: &str = "An AI cannot hold this. No AI can own a team, change or end its agreement, add or remove members, give roles, sign for the team, or decide what is kept or deleted.";
 
 /// Works out the team a founding agreement starts, from the document and
@@ -260,7 +329,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     if format::standing(&agreement, &checked, last, &|_, _, _| None).complete_at.is_none() {
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
-    let members = founders.into_iter().map(|(did, role)| Member { did, kind: Kind::Person, role, answers_to: None, until: None, paused: None, since: 0 }).collect();
+    let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0 }).collect();
     let state = State { team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     if !state.can_go_on() {
         return Err("Nobody who starts this team may add a member. Give that to at least one of their roles.".into());
@@ -343,11 +412,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
 
     let mut next = state.clone();
     match &proposal.act {
-        Act::Add { member, kind, role, answers_to, until } => {
+        Act::Add { member, kind, roles, answers_to, answers_to_role, until } => {
             if state.member(member).is_some() {
                 return Err("They are already in the team.".into());
             }
-            if !rules.has_role(role) {
+            if let Some(role) = roles.iter().find(|role| !rules.has_role(role)) {
                 return Err(format!("The team has no role called {role}."));
             }
             if state.members.len() >= MAX_MEMBERS {
@@ -355,7 +424,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             match kind {
                 Kind::Person => {
-                    if answers_to.is_some() || until.is_some() {
+                    if answers_to.is_some() || answers_to_role.is_some() || until.is_some() {
                         return Err("A person answers to nobody and their membership has no end date.".into());
                     }
                     if !agreed.contains(member) {
@@ -363,15 +432,34 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     }
                 }
                 Kind::Ai => {
-                    if !rules.open_to_an_ai(role) {
+                    if !roles.iter().all(|role| rules.open_to_an_ai(role)) {
                         return Err(NOT_AN_AI.into());
                     }
-                    let answerer = answers_to.as_deref().and_then(|did| state.person(did)).ok_or("An AI is in a team under a person in the team who answers for it.")?;
-                    if !rules.within(role, &answerer.role) {
-                        return Err("An AI can never do more than the person it answers to.".into());
-                    }
-                    if !agreed.contains(&answerer.did) {
-                        return Err("The person the AI answers to has not signed.".into());
+                    match (answers_to.as_deref(), answers_to_role.as_deref()) {
+                        (Some(_), Some(_)) => return Err("An AI answers to one person or to one role, not both. A person's own AI answers to them; the team's AI answers to a role.".into()),
+                        // A person's own AI, helping in the team.
+                        (Some(did), None) => {
+                            let answerer = state.person(did).ok_or(NO_ANSWERER)?;
+                            if !rules.covered(roles, &answerer.roles) {
+                                return Err("An AI can never do more than the person it answers to.".into());
+                            }
+                            if !agreed.contains(&answerer.did) {
+                                return Err("The person the AI answers to has not signed.".into());
+                            }
+                        }
+                        // The team's AI: whoever holds the role answers for it.
+                        (None, Some(role)) => {
+                            if !rules.has_role(role) {
+                                return Err(format!("The team has no role called {role}, which the AI would answer to."));
+                            }
+                            if !rules.covered(roles, &[role.to_string()]) {
+                                return Err("An AI can never do more than the role it answers to.".into());
+                            }
+                            if !state.role_holders(role).iter().any(|holder| agreed.contains(&holder.did)) {
+                                return Err(format!("Nobody who holds the role the AI answers to ({role}) has signed. One of them does, because they will answer for it."));
+                            }
+                        }
+                        (None, None) => return Err(NO_ANSWERER.into()),
                     }
                     if until.is_none_or(|until| until <= proposal.at) {
                         return Err("An AI's membership has an end date, which a person renews.".into());
@@ -379,7 +467,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 }
             }
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody gives a role that may do more than their own."))?;
-            next.members.push(Member { did: member.clone(), kind: *kind, role: role.clone(), answers_to: answers_to.clone(), until: *until, paused: None, since: entry.number });
+            let mut held = roles.clone();
+            held.sort();
+            next.members.push(Member { did: member.clone(), kind: *kind, roles: held, answers_to: answers_to.clone(), answers_to_role: answers_to_role.clone(), until: *until, paused: None, since: entry.number });
         }
         Act::Remove { member } => {
             state.member(member).ok_or("They are not in the team.")?;
@@ -403,25 +493,46 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if !rules.has_role(role) {
                 return Err(format!("The team has no role called {role}."));
             }
-            if target.role == *role {
+            if target.roles.contains(role) {
                 return Err("They already hold that role.".into());
             }
+            let mut held = target.roles.clone();
+            held.push(role.clone());
+            held.sort();
             if target.kind == Kind::Ai {
-                let answerer = target.answers_to.as_deref().and_then(|did| state.person(did));
                 if !rules.open_to_an_ai(role) {
                     return Err(NOT_AN_AI.into());
                 }
-                if !answerer.is_some_and(|answerer| rules.within(role, &answerer.role)) {
-                    return Err("An AI can never do more than the person it answers to.".into());
+                if !state.ai_within(&held, target.answers_to.as_deref(), target.answers_to_role.as_deref()) {
+                    return Err("An AI can never do more than the person or the role it answers to.".into());
                 }
             }
-            // Up to the giver's own: both the role taken and the role given.
+            // Up to the giver's own.
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} A role is given, or taken, only up to the giver's own."))?;
             if let Some(changed) = next.members.iter_mut().find(|m| m.did == *member) {
-                changed.role = role.clone();
+                changed.roles = held;
             }
-            // Their AIs never hold more than they do.
-            let lowered: Vec<String> = next.members.iter().filter(|m| m.answers_to.as_deref() == Some(member.as_str()) && !rules.within(&m.role, role)).map(|m| m.did.clone()).collect();
+        }
+        Act::TakeRole { member, role } => {
+            let target = state.member(member).ok_or("They are not in the team.")?;
+            if !target.roles.contains(role) {
+                return Err("They do not hold that role.".into());
+            }
+            // Anyone gives up a role of their own. Taking one from someone
+            // else is counted, up to the taker's own, and the person it is
+            // about has no say.
+            if by != member {
+                state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} A role is given, or taken, only up to the giver's own."))?;
+            }
+            if target.roles.len() == 1 {
+                return Err("That is the only role they hold. Give them another role first, or remove them from the team.".into());
+            }
+            let held: Vec<String> = target.roles.iter().filter(|have| *have != role).cloned().collect();
+            if let Some(changed) = next.members.iter_mut().find(|m| m.did == *member) {
+                changed.roles = held.clone();
+            }
+            // Their own AIs never hold more than they do.
+            let lowered: Vec<String> = next.members.iter().filter(|m| m.answers_to.as_deref() == Some(member.as_str()) && !rules.covered(&m.roles, &held)).map(|m| m.did.clone()).collect();
             next.members.retain(|m| !lowered.contains(&m.did));
             if !next.can_go_on() {
                 return Err("This would leave nobody able to add members.".into());
@@ -434,15 +545,28 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("The new agreement does not say it replaces the team's current one.".into());
             }
             for member in &state.members {
-                if !new.has_role(&member.role) {
-                    return Err(format!("The new agreement has no role called {}, which a member holds.", member.role));
+                if let Some(role) = member.roles.iter().find(|role| !new.has_role(role)) {
+                    return Err(format!("The new agreement has no role called {role}, which a member holds."));
                 }
-                if member.kind == Kind::Ai && !new.open_to_an_ai(&member.role) {
-                    return Err(NOT_AN_AI.into());
+                if member.kind == Kind::Ai {
+                    if !member.roles.iter().all(|role| new.open_to_an_ai(role)) {
+                        return Err(NOT_AN_AI.into());
+                    }
+                    if let Some(role) = member.answers_to_role.as_deref().filter(|role| !new.has_role(role)) {
+                        return Err(format!("The new agreement has no role called {role}, which an AI answers to."));
+                    }
+                    let held = match (member.answers_to.as_deref().and_then(|did| state.person(did)), &member.answers_to_role) {
+                        (Some(person), _) => person.roles.clone(),
+                        (None, Some(role)) => vec![role.clone()],
+                        (None, None) => Vec::new(),
+                    };
+                    if !new.covered(&member.roles, &held) {
+                        return Err("Under the new agreement an AI could do more than the person or the role it answers to.".into());
+                    }
                 }
             }
             if let IfAnOwnerCannotAct::Named { who, .. } = &new.if_an_owner_cannot_act {
-                if state.members.iter().any(|m| m.did == *who && new.may(&m.role).contains(&May::ChangeAgreement)) {
+                if state.members.iter().any(|m| m.did == *who && new.may_of(&m.roles).contains(&May::ChangeAgreement)) {
                     return Err("The person named to take over is one of the owners. Name someone else.".into());
                 }
             }
@@ -479,8 +603,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         }
         Act::RenewAi { ai, until } => {
             let target = state.member(ai).filter(|m| m.kind == Kind::Ai).ok_or("That is not an AI in the team.")?;
-            if target.answers_to.as_deref() != Some(by) && !state.is_owner(by) {
-                return Err("An AI's membership is renewed by the person it answers to, or by an owner.".into());
+            if !state.answerers(target).iter().any(|answerer| answerer.did == by) && !state.is_owner(by) {
+                return Err("An AI's membership is renewed by a person who answers for it, or by an owner.".into());
             }
             if target.until.is_some_and(|now| *until <= now) {
                 return Err("The new end date is not later than the one it has.".into());
@@ -534,13 +658,19 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if now < began.saturating_add(u64::from(wait.days) * DAY_MS) {
                 return Err(format!("The wait of {} days is not over.", wait.days));
             }
-            let role = state.member(&wait.owner).map(|m| m.role.clone()).unwrap_or_default();
+            // Whoever takes over holds every role the owner held, beside
+            // their own.
+            let roles = state.member(&wait.owner).map(|m| m.roles.clone()).unwrap_or_default();
             next = state.without(&wait.owner);
             next.replacing.retain(|r| r.start != *start);
             if let Some(takes) = &wait.takes {
                 match next.members.iter_mut().find(|m| m.did == *takes) {
-                    Some(member) => member.role = role,
-                    None => next.members.push(Member { did: takes.clone(), kind: Kind::Person, role, answers_to: None, until: None, paused: None, since: entry.number }),
+                    Some(member) => {
+                        member.roles.extend(roles);
+                        member.roles.sort();
+                        member.roles.dedup();
+                    }
+                    None => next.members.push(Member { did: takes.clone(), kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: entry.number }),
                 }
             }
             if !next.can_go_on() {
@@ -565,8 +695,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             let mut times: Vec<u64> = entry.signatures.iter().filter(|s| holders.iter().any(|m| m.did == s.signer)).map(|s| s.at).collect();
             times.sort();
             let needed = match rules.needed(May::Sign) {
-                Needed::All => holders.len(),
-                Needed::Count(count) => (count as usize).min(holders.len()),
+                Some(Needed::Count(count)) => (count as usize).min(holders.len()),
+                _ => holders.len(),
             };
             let at = times.get(needed.saturating_sub(1)).or(times.last()).copied().unwrap_or(proposal.at);
             next.acted.push(Acted { agreement: agreement.clone(), does: *does, at, number: entry.number });
