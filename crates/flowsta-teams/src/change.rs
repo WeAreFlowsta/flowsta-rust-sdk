@@ -391,6 +391,8 @@ impl Signature {
 /// the first 61 hex characters of SHA-256 over `flowsta-invite-add:v1:`
 /// and the canonical JSON of the proposal with its `member` set to `""`.
 /// `None` unless the change adds a person and says until when it is open.
+/// Two invites written at the same millisecond with the same roles share
+/// one; that is harmless, since such a key only shows who invited.
 pub fn invite_scope(proposal: &Proposal) -> Option<String> {
     let Act::Add { kind: Kind::Person, .. } = &proposal.act else { return None };
     proposal.open_until?;
@@ -408,14 +410,16 @@ impl Signature {
         (format::did_key(&self.signer) != Some(key) && certificate.capabilities == Capability::Invite.as_str()).then_some(certificate.install_id.as_str())
     }
 
-    /// Checks this signature on a proposed change. As [`Signature::holds`],
-    /// and besides: the proposer's own signature may be made with the key
-    /// of an invite they sent, certified for that and nothing else, when
-    /// the change is the one the key was certified for with one person
-    /// named ([`invite_scope`]), that person is not the proposer, and the
-    /// signature is dated while the change was open. Whoever holds such a
-    /// key can name anyone until the change stops being open; a team's
-    /// history takes one change from each invite.
+    /// Checks the signature an invite came with, for the person invited
+    /// to read before they answer. As [`Signature::holds`], and besides:
+    /// the signature of whoever invites may be made with the key of an
+    /// invite they sent, certified for that and nothing else, when the
+    /// change is the one the key was certified for with one person named
+    /// ([`invite_scope`]), that person is not the one inviting, and the
+    /// signature is dated while the change was open. This shows who sent
+    /// the invite and nothing more: a team's history ([`crate::apply`])
+    /// takes no signature made with an invite's key, so a person joins
+    /// only once whoever invited them has signed the change themselves.
     pub fn holds_on(&self, proposal: &Proposal, records: &impl Records) -> Result<(), String> {
         let payload = sign_text(&proposal.team, &proposal.hash(), &self.signer, self.at);
         let (Some(scope), Some(certificate), Some(key)) = (self.by_invite(), self.certificate.as_ref(), self.device_key) else { return self.holds(&payload, records) };
