@@ -1403,3 +1403,25 @@ fn an_invites_key_signs_nothing_else_and_nothing_in_the_history() {
     let ordinary = with_key(&SAM, &DEVICE, device, &start.team, &hash, at);
     assert_eq!((ordinary.by_invite(), ordinary.holds_on(&good.proposal, &NoRecords)), (None, Ok(())));
 }
+
+#[test]
+fn a_copy_of_a_change_with_its_signatures_taken_out_does_not_stand_in_its_place() {
+    let (document, signed, start) = team(&[&SAM], &[&ERIN], json!({}));
+    let good = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    let mut stripped = good.clone();
+    stripped.signatures.clear();
+    let mut unplaced = good.clone();
+    unplaced.placed.signature = vec![0; 64];
+    assert_eq!((stripped.hash(), unplaced.hash()), (good.hash(), good.hash()));
+    // Wherever the copies come in the list, the change is in the history once.
+    for entries in [vec![stripped.clone(), good.clone()], vec![good.clone(), stripped.clone()], vec![unplaced.clone(), stripped.clone(), good.clone(), good.clone()]] {
+        let record = read(&document, &signed, &entries, &[], &NoRecords, &|_| None).unwrap();
+        assert!(record.state.member(&did(&NED)).is_some());
+        assert_eq!((record.applied.len(), record.set_aside.len()), (1, 0));
+        assert_eq!(record.applied[0].entry, good);
+    }
+    // With no copy that holds, it is set aside once, and says why.
+    let record = read(&document, &signed, &[stripped.clone(), unplaced, stripped], &[], &NoRecords, &|_| None).unwrap();
+    assert_eq!((record.applied.len(), record.set_aside.len()), (0, 1));
+    assert!(record.state.member(&did(&NED)).is_none());
+}

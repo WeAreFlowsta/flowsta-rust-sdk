@@ -783,10 +783,13 @@ pub struct Record {
 pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head], records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<Record, String> {
     let mut state = found(document, signed, records)?;
     let mut left: Vec<(String, &Entry)> = Vec::new();
+    // A change's hash leaves out its signatures, so two copies of one
+    // change can differ in them. Every different copy is kept: the one
+    // that holds is the change, and a copy with its signatures taken out
+    // does not stand in its place.
     for entry in entries {
-        let hash = entry.hash();
-        if !left.iter().any(|(have, _)| *have == hash) {
-            left.push((hash, entry));
+        if !left.iter().any(|(_, have)| *have == entry) {
+            left.push((entry.hash(), entry));
         }
     }
     // Who vouches for each placed change: the signer of a note that holds
@@ -815,10 +818,20 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         let (here, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(_, entry)| entry.previous == state.head && entry.number == state.number + 1);
         left = rest;
         let mut holds: Vec<(String, &Entry, State)> = Vec::new();
+        let mut fails: Vec<SetAside> = Vec::new();
         for (hash, entry) in here {
+            if holds.iter().any(|(have, _, _)| *have == hash) {
+                continue;
+            }
             match apply(&state, entry, records, sealed) {
                 Ok(next) => holds.push((hash, entry, next)),
-                Err(why) => set_aside.push(SetAside { hash, entry: entry.clone(), why, went_first: None }),
+                Err(why) => fails.push(SetAside { hash, entry: entry.clone(), why, went_first: None }),
+            }
+        }
+        // A copy that does not hold is set aside only when no copy does, once.
+        for failed in fails {
+            if !holds.iter().any(|(have, _, _)| *have == failed.hash) && !set_aside.iter().any(|have: &SetAside| have.hash == failed.hash) {
+                set_aside.push(failed);
             }
         }
         // Counted: the people in the team at this point, each once.
