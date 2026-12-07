@@ -378,6 +378,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // after the proposal stopped being open.
     let mut agreed: Vec<String> = Vec::new();
     for signature in &entry.signatures {
+        // An invite's key says who sent an invite, to the person invited.
+        // The history takes the signature of the person themselves.
+        if signature.by_invite().is_some() {
+            return Err("A signature made with an invite's key is not one a team's history takes: whoever invited signs the change themselves.".into());
+        }
         signature.holds(&sign_text(&state.team, &hash, &signature.signer, signature.at), records)?;
         if agreed.contains(&signature.signer) {
             return Err("Someone signed this change twice.".into());

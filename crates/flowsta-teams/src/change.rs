@@ -2,7 +2,7 @@
 //! placed in the team's history.
 
 use flowsta_agreements as format;
-use flowsta_certificates::{verify, Capability, Claim, DeviceCertificate, Records};
+use flowsta_certificates::{verify, Capability, Claim, DeviceCertificate, Records, CLOCK_ALLOWANCE_MS};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -381,6 +381,60 @@ impl Signature {
         let identity = format::did_key(&self.signer).ok_or("the signer is not a Flowsta identity")?;
         let signer_key = self.device_key.unwrap_or(identity);
         let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &self.signature, certificate: self.certificate.as_ref(), needs: Capability::Sign, at_ms: self.at };
+        verify(&claim, records).map(|_| ()).map_err(|why| format!("a signature does not hold: {why}"))
+    }
+}
+
+/// What an invite's key is certified for: the change that adds one person
+/// to a team, exactly as whoever invites wrote it, with the person not
+/// named yet. It is the `install_id` of the key's certificate: `inv` and
+/// the first 61 hex characters of SHA-256 over `flowsta-invite-add:v1:`
+/// and the canonical JSON of the proposal with its `member` set to `""`.
+/// `None` unless the change adds a person and says until when it is open.
+/// Two invites written at the same millisecond with the same roles share
+/// one; that is harmless, since such a key only shows who invited.
+pub fn invite_scope(proposal: &Proposal) -> Option<String> {
+    let Act::Add { kind: Kind::Person, .. } = &proposal.act else { return None };
+    proposal.open_until?;
+    let mut value = proposal.to_value();
+    *value.get_mut("change")?.get_mut("member")? = json!("");
+    Some(format!("inv{}", &hex::encode(Sha256::digest(format!("flowsta-invite-add:v1:{}", format::canonical_json(&value)).as_bytes()))[..61]))
+}
+
+impl Signature {
+    /// The invite this signature was made for, when it is made with an
+    /// invite's key: one certified by the signer for an invite and nothing
+    /// else. What comes back is what the key was certified for.
+    pub fn by_invite(&self) -> Option<&str> {
+        let (certificate, key) = (self.certificate.as_ref()?, self.device_key?);
+        (format::did_key(&self.signer) != Some(key) && certificate.capabilities == Capability::Invite.as_str()).then_some(certificate.install_id.as_str())
+    }
+
+    /// Checks the signature an invite came with, for the person invited
+    /// to read before they answer. As [`Signature::holds`], and besides:
+    /// the signature of whoever invites may be made with the key of an
+    /// invite they sent, certified for that and nothing else, when the
+    /// change is the one the key was certified for with one person named
+    /// ([`invite_scope`]), that person is not the one inviting, and the
+    /// signature is dated while the change was open. This shows who sent
+    /// the invite and nothing more: a team's history ([`crate::apply`])
+    /// takes no signature made with an invite's key, so a person joins
+    /// only once whoever invited them has signed the change themselves.
+    pub fn holds_on(&self, proposal: &Proposal, records: &impl Records) -> Result<(), String> {
+        let payload = sign_text(&proposal.team, &proposal.hash(), &self.signer, self.at);
+        let (Some(scope), Some(certificate), Some(key)) = (self.by_invite(), self.certificate.as_ref(), self.device_key) else { return self.holds(&payload, records) };
+        let identity = format::did_key(&self.signer).ok_or("the signer is not a Flowsta identity")?;
+        let Act::Add { member, .. } = &proposal.act else { return Err("a signature does not hold: an invite's key signs only the change that adds the person invited".into()) };
+        if self.signer != proposal.by || format::did_key(member) == Some(identity) {
+            return Err("a signature does not hold: an invite's key signs for whoever sent the invite, and adds someone else".into());
+        }
+        if invite_scope(proposal).as_deref() != Some(scope) {
+            return Err("a signature does not hold: it is made with the key of an invite to something else".into());
+        }
+        if proposal.open_until.is_none_or(|until| self.at > until) || self.at.saturating_add(CLOCK_ALLOWANCE_MS) < proposal.at {
+            return Err("a signature does not hold: made with an invite's key, it is dated outside the time the change was open".into());
+        }
+        let claim = Claim { identity: &identity, signer: &key, payload: payload.as_bytes(), signature: &self.signature, certificate: Some(certificate), needs: Capability::Invite, at_ms: self.at };
         verify(&claim, records).map(|_| ()).map_err(|why| format!("a signature does not hold: {why}"))
     }
 }

@@ -1287,3 +1287,119 @@ fn the_schemas_name_what_the_checker_reads() {
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
+
+/// Sam's invite by email, answered while Sam is away: the change that adds
+/// `member`, signed for Sam with the invite's key (`DEVICE` here) under the
+/// certificate `grant` gives it, signed and placed by the person joining.
+fn by_invite(state: &State, member: &[u8; 32], role: &str, grant: &dyn Fn(&Proposal) -> DeviceCertificate, signed_at: u64) -> Entry {
+    let at = T0 + 10_000;
+    let proposal = Proposal { team: state.team.clone(), act: add(member, role), by: did(&SAM), at, open_until: Some(at + 30 * DAY_MS), note: None, using: None, rests_on: None };
+    let hash = proposal.hash();
+    let for_sam = with_key(&SAM, &DEVICE, grant(&proposal), &state.team, &hash, signed_at);
+    let theirs = sign(member, &sign_text(&state.team, &hash, &did(member), signed_at + 1), signed_at + 1);
+    let placed = sign(member, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(member), signed_at + 2), signed_at + 2);
+    Entry { proposal, signatures: vec![for_sam, theirs], previous: state.head.clone(), number: state.number + 1, placed }
+}
+
+/// A signature on a change for `signer`, made with `key` under `certificate`.
+fn with_key(signer: &[u8; 32], key: &[u8; 32], certificate: DeviceCertificate, team: &str, hash: &str, at: u64) -> Signature {
+    Signature { signer: did(signer), at, device_key: Some(public_key(key)), certificate: Some(certificate), signature: SigningKey::from_bytes(key).sign(sign_text(team, hash, &did(signer), at).as_bytes()).to_bytes().to_vec() }
+}
+
+fn invite_grant(proposal: &Proposal) -> DeviceCertificate {
+    DeviceCertificate::issue(&SAM, public_key(&DEVICE), &invite_scope(proposal).expect("an invite can be made for it"), &[Capability::Invite], proposal.at)
+}
+
+#[test]
+fn an_invites_key_shows_who_invited_the_one_person_it_names() {
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
+    let at = T0 + 10_000 + DAY_MS;
+    let entry = by_invite(&start, &NED, "member", &invite_grant, at);
+    let (for_sam, theirs) = (&entry.signatures[0], &entry.signatures[1]);
+
+    // Ned's Vault reads who invited him while Sam is away.
+    assert_eq!(for_sam.by_invite(), invite_scope(&entry.proposal).as_deref());
+    assert_eq!(for_sam.holds_on(&entry.proposal, &NoRecords), Ok(()));
+    // A person's own signature reads there as anywhere, and is no invite's.
+    assert_eq!((theirs.by_invite(), theirs.holds_on(&entry.proposal, &NoRecords)), (None, Ok(())));
+
+    // The scope does not say who joins, and says everything else.
+    let scope = invite_scope(&entry.proposal).unwrap();
+    assert!(scope.starts_with("inv") && scope.len() == 64);
+    let other = |change: &dyn Fn(&mut Proposal)| {
+        let mut proposal = entry.proposal.clone();
+        change(&mut proposal);
+        invite_scope(&proposal)
+    };
+    assert_eq!(other(&|p| p.act = add(&MIA, "member")), Some(scope.clone()));
+    for different in [other(&|p| p.act = add(&NED, "owner")), other(&|p| p.at += 1), other(&|p| p.open_until = Some(p.at + DAY_MS)), other(&|p| p.by = did(&DANA)), other(&|p| p.team = "0".repeat(64)), other(&|p| p.note = Some("Hello".into()))] {
+        assert!(different.is_some_and(|it| it != scope));
+    }
+    // Only a change that adds a person and says until when it is open.
+    assert_eq!(other(&|p| p.open_until = None), None);
+    assert_eq!(other(&|p| p.act = add_ai(&SAM, "member")), None);
+    assert_eq!(other(&|p| p.act = Act::Remove { member: did(&ERIN) }), None);
+}
+
+#[test]
+fn an_invites_key_signs_nothing_else_and_nothing_in_the_history() {
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
+    let at = T0 + 10_000 + DAY_MS;
+    let good = by_invite(&start, &NED, "member", &invite_grant, at);
+    let grant = invite_grant(&good.proposal);
+    let refused = |signature: &Signature, proposal: &Proposal, why: &str| {
+        let said = signature.holds_on(proposal, &NoRecords).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    };
+    // The same signature made over another change, as a thief of the key would.
+    let over = |proposal: &Proposal, signed_at: u64| with_key(&SAM, &DEVICE, grant.clone(), &start.team, &proposal.hash(), signed_at);
+    let changed = |change: &dyn Fn(&mut Proposal)| {
+        let mut proposal = good.proposal.clone();
+        change(&mut proposal);
+        proposal
+    };
+
+    // A team's history takes no signature made with an invite's key, as a
+    // person's signature or as the one that places a change: Sam signs
+    // the change himself before anyone joins.
+    assert!(go(&start, &good).unwrap_err().contains("not one a team's history takes"));
+    let mut placed = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    placed.proposal.open_until = good.proposal.open_until;
+    let hash = placed.proposal.hash();
+    placed.signatures = [&SAM, &NED].iter().map(|seed| sign(seed, &sign_text(&start.team, &hash, &did(seed), at), at)).collect();
+    let by_sam = placed.clone();
+    placed.placed = Signature { signature: SigningKey::from_bytes(&DEVICE).sign(place_text(&start.team, &hash, &start.head, 1, &did(&SAM), at).as_bytes()).to_bytes().to_vec(), ..with_key(&SAM, &DEVICE, invite_grant(&placed.proposal), &start.team, &hash, at) };
+    assert!(go(&start, &placed).unwrap_err().contains("does not hold"));
+    let mut by_sam = by_sam;
+    by_sam.placed = sign(&SAM, &place_text(&start.team, &hash, &start.head, 1, &did(&SAM), at), at);
+    assert!(go(&start, &by_sam).is_ok(), "the same change, signed and placed by Sam himself");
+
+    // A key certified for one invite does not show another: other roles,
+    // a longer time, another team.
+    for other in [changed(&|p| p.act = add(&NED, "owner")), changed(&|p| p.open_until = Some(p.at + 60 * DAY_MS)), changed(&|p| p.team = "0".repeat(64))] {
+        refused(&over(&other, at), &other, "an invite to something else");
+    }
+    // Not a change of another kind.
+    let removal = changed(&|p| p.act = Act::Remove { member: did(&ERIN) });
+    refused(&over(&removal, at), &removal, "only the change that adds the person invited");
+    // Only for whoever wrote the change, and never to add them.
+    let erins = changed(&|p| p.by = did(&ERIN));
+    refused(&over(&erins, at), &erins, "for whoever sent the invite");
+    let himself = changed(&|p| p.act = add(&SAM, "member"));
+    refused(&over(&himself, at), &himself, "for whoever sent the invite");
+    // Dated while the change was open: not before it was written, not after.
+    refused(&over(&good.proposal, good.proposal.at + 31 * DAY_MS), &good.proposal, "outside the time");
+    refused(&over(&good.proposal, good.proposal.at - DAY_MS), &good.proposal, "outside the time");
+    // The certificate is from whoever invites, and for this key.
+    let scope = invite_scope(&good.proposal).unwrap();
+    let hash = good.proposal.hash();
+    let from_dana = DeviceCertificate::issue(&DANA, public_key(&DEVICE), &scope, &[Capability::Invite], good.proposal.at);
+    refused(&with_key(&SAM, &DEVICE, from_dana, &start.team, &hash, at), &good.proposal, "does not hold");
+    let for_another_key = DeviceCertificate::issue(&SAM, public_key(&MIA), &scope, &[Capability::Invite], good.proposal.at);
+    refused(&with_key(&SAM, &DEVICE, for_another_key, &start.team, &hash, at), &good.proposal, "does not hold");
+    assert!(with_key(&SAM, &DEVICE, grant.clone(), &start.team, &hash, at).holds_on(&good.proposal, &NoRecords).is_ok());
+    // A key that also signs is an ordinary device's, and is read as one.
+    let device = DeviceCertificate::issue(&SAM, public_key(&DEVICE), "install-1", &[Capability::Invite, Capability::Sign], good.proposal.at - DAY_MS);
+    let ordinary = with_key(&SAM, &DEVICE, device, &start.team, &hash, at);
+    assert_eq!((ordinary.by_invite(), ordinary.holds_on(&good.proposal, &NoRecords)), (None, Ok(())));
+}
