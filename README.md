@@ -282,22 +282,39 @@ use flowsta_teams::{read, check_shown};
 
 // The founding agreement, its signatures, and every change anyone placed.
 let record = read(&document, &signed, &entries, &heads, &records, &sealed)?;
-record.state.membership(did, now);   // role and what they may do, if a member
+record.state.membership(did, now);   // roles and what they may do, if a member
 record.set_aside;                    // changes that did not apply, each with why
 ```
 
 - A team's rules are in the `custom` member of three blocks of its
   agreement: `roles` (each role and what it may do, from a closed list),
   `who_may` (how many must sign each kind of change, and what happens when an
-  owner cannot act) and `keeping`. `rules` reads them and answers in
+  owner cannot act) and `keeping` (what becomes of the team's material when
+  someone leaves or the team ends). `rules` reads them and answers in
   sentences. The schemas for those three and for a proposed change are in
   [`crates/flowsta-teams/schema`](crates/flowsta-teams/schema).
+- A team's agreement is never silent. Nothing has a default: every count,
+  what happens when an owner cannot act, and every answer about keeping is
+  written in the agreement, and `rules` refuses one that leaves an answer
+  out, saying which and what to write. Whoever signs it has read every rule
+  the team runs by.
+- A member holds one or more roles and may do whatever any of them allows.
+  `give_role` adds a role beside the ones held; `take_role` takes one away;
+  anyone gives up a role of their own.
+- What happens when someone leaves or is removed is the same however they
+  go: `added` says whether the team keeps what they added and whether they
+  may keep a copy, `received` whether they may keep what they already had.
+  No rule can reach into a computer, so these state rights, which the person
+  signed when they joined.
 - A person joins by signing the change that adds them. Nobody gives, or takes
   away, a role that may do more than their own.
-- An AI is its own kind of member: under a person who answers for it, with an
-  end date, never with more than that person may do, and never with a power
-  outside read, contribute, pool and train. Its signature never counts. No
-  agreement can switch this off.
+- An AI is its own kind of member, a person always answers for it, and it is
+  one of two kinds. A person's own AI answers to that person, never does more
+  than they may, and leaves when they leave. The team's AI answers to a role:
+  whoever holds that role answers for it, it stays when a holder leaves, and
+  it does not act while nobody holds the role. Either has an end date and
+  never a power outside read, contribute, pool and train. Its signature never
+  counts. No agreement can switch this off.
 - Agreeing to a change and placing it in the history are separate signatures,
   so a change that waits days for its second signer is placed after the
   latest change and nobody signs twice. When two changes are placed at the
@@ -311,7 +328,8 @@ record.set_aside;                    // changes that did not apply, each with wh
   `membership` hands them to it. An AI holds one only where the agreement
   lists it under `open_to_ais`.
 - `group_agreement` writes the agreement of a group with no setup: one role
-  held by everyone, who may each invite, read and contribute.
+  held by everyone, who may each invite, read and contribute, with every
+  answer written out like any other team's.
 - A change that would leave no person able to add members is refused.
 - Whoever proposed a change can take it back until it is in the history, so
   an invite sent to the wrong person stops working.
