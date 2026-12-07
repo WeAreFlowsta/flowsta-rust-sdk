@@ -70,6 +70,10 @@ pub enum Capability {
     Read,
     /// Hold and pass on copies of data without reading it (a server).
     Replicate,
+    /// Finish one invite the person sent: the key is made for that invite,
+    /// and what it may finish is named by the certificate's `install_id`.
+    /// It signs nothing else as the person.
+    Invite,
 }
 
 impl Capability {
@@ -80,6 +84,7 @@ impl Capability {
             Capability::Approve => "approve",
             Capability::Read => "read",
             Capability::Replicate => "replicate",
+            Capability::Invite => "invite",
         }
     }
 }

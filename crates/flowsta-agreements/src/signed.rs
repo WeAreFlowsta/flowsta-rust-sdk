@@ -199,7 +199,9 @@ pub struct Checked {
 /// - a signature that draws on the maker's cover is on an agreement that
 ///   has one, and is not the maker's own;
 /// - the signature is the identity's over [`statement`], or a device's with
-///   the device's certificate, as `flowsta-certificates` checks it.
+///   the device's certificate, as `flowsta-certificates` checks it;
+/// - or, for `made` alone, the key of an invite the maker sent, certified
+///   for this agreement with one person's place open ([`invite_scope`]).
 ///
 /// The error is a sentence a person can be shown.
 pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Records) -> Result<Checked, String> {
@@ -243,7 +245,19 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
     let identity = did_key(&signed.signer).ok_or("the signer is not a Flowsta identity")?;
     let signer_key = signed.device_key.unwrap_or(identity);
     let payload = signed.statement(&agreement.hash);
-    let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &signed.signature, certificate: signed.certificate.as_ref(), needs: Capability::Sign, at_ms: signed.at };
+    // The record that makes an agreement may be signed by the key of an
+    // invite its maker sent: a key certified for this one agreement with
+    // one place open, and for nothing else.
+    let needs = match signed.certificate.as_ref() {
+        Some(certificate) if signed.act == Act::Made && !certificate.grants(Capability::Sign) && certificate.grants(Capability::Invite) => {
+            if !agreement.invite_scopes.contains(&certificate.install_id) {
+                return Err("This record is made with the key of an invite to another agreement.".into());
+            }
+            Capability::Invite
+        }
+        _ => Capability::Sign,
+    };
+    let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &signed.signature, certificate: signed.certificate.as_ref(), needs, at_ms: signed.at };
     let verified = verify(&claim, records).map_err(|why| format!("The signature does not hold: {why}."))?;
     Ok(Checked { signed, verified })
 }
