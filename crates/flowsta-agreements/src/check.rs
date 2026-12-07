@@ -218,11 +218,11 @@ pub const INVITED_PLACE: &str = "Invited by email";
 /// It is the `install_id` of the key's certificate: `inv` and the first 61
 /// hex characters of SHA-256 over `flowsta-invite-made:v1:` and the
 /// canonical JSON of the document with every place `who` holds in the
-/// parties block replaced by `{"open":"Invited by email"}`. `None` when
-/// `who` is not a party.
+/// parties block replaced by `{"open":"Invited by email"}`. `None` unless
+/// `who` holds exactly one place.
 pub fn invite_scope(document: &Value, who: &str) -> Option<String> {
     let mut open = document.clone();
-    let mut found = false;
+    let mut found = 0;
     for block in open.get_mut("blocks")?.as_array_mut()? {
         if block.get("block").and_then(Value::as_str) != Some("parties") {
             continue;
@@ -230,11 +230,12 @@ pub fn invite_scope(document: &Value, who: &str) -> Option<String> {
         for (_, list) in block.get_mut("roles")?.as_object_mut()?.iter_mut() {
             for party in list.as_array_mut()?.iter_mut().filter(|party| party.as_str() == Some(who)) {
                 *party = serde_json::json!({ "open": INVITED_PLACE });
-                found = true;
+                found += 1;
             }
         }
     }
-    found.then(|| invite_scope_as_it_stands(&open))
+    // One place: a person named in two would have been two invites.
+    (found == 1).then(|| invite_scope_as_it_stands(&open))
 }
 
 /// The same, for the document as its maker holds it while the invite is
@@ -924,7 +925,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
     if !problems.is_empty() {
         return Err(problems);
     }
-    let invite_scopes = blocks_people(document).into_iter().filter(|who| Some(who) != made_by.as_ref()).filter_map(|who| invite_scope(document, &who)).collect();
+    let invite_scopes = blocks_people(document).into_iter().filter(|who| did_key(who) != made_by.as_deref().and_then(did_key)).filter_map(|who| invite_scope(document, &who)).collect();
     Ok(Agreement {
         invite_scopes,
         hash: hash(document),

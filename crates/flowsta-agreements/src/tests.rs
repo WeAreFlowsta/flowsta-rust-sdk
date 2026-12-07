@@ -713,9 +713,48 @@ fn an_invites_key_makes_the_one_agreement_it_was_certified_for() {
     let two = check(&two).expect("a good agreement");
     assert!(check_signed(&two, &made_by_key(&two, &INVITE, certificate.clone(), Act::Made, t), &NoRecords).is_err(), "one place, not two");
 
+    // The same person in two places is not one place.
+    let mut twice = design();
+    twice["blocks"][0]["roles"]["witnessing_party"] = json!([did(&DANA)]);
+    assert_eq!(invite_scope(&twice, &did(&DANA)), None);
+
     // It signs nothing else as the maker.
-    for act in [Act::Sign, Act::Withdraw, Act::End, Act::Decline] {
-        assert!(check_signed(&agreement, &made_by_key(&agreement, &INVITE, certificate.clone(), act, t), &NoRecords).is_err(), "{act:?}");
+    for act in [Act::Sign, Act::Withdraw, Act::End, Act::Decline, Act::Review] {
+        let why = check_signed(&agreement, &made_by_key(&agreement, &INVITE, certificate.clone(), act, t), &NoRecords).unwrap_err();
+        assert!(why.contains("does not hold") || why.contains("Only the maker") || why.contains("not a party"), "{act:?}: {why}");
+    }
+    // It says nothing in the maker's name.
+    for (key, value) in [("note", "We also promise to pay 10,000."), ("stated_name", "Acme Ltd, by its director"), ("username", "acme")] {
+        let signer = did(&ACME);
+        let mut signed = Signed { act: Act::Made, party: signer.clone(), signer, at: t, username: None, stated_name: None, note: None, covered: false, device_key: Some(public_key(&INVITE)), certificate: Some(certificate.clone()), signature: Vec::new() };
+        match key {
+            "note" => signed.note = Some(value.into()),
+            "stated_name" => signed.stated_name = Some(value.into()),
+            _ => signed.username = Some(value.into()),
+        }
+        signed.signature = SigningKey::from_bytes(&INVITE).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+        assert!(check_signed(&agreement, &signed.to_value(), &NoRecords).unwrap_err().contains("no name and no note"), "{key}");
+    }
+    // Dated while the agreement was open.
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &INVITE, certificate.clone(), Act::Made, ms("2027-02-04T09:00:01Z")), &NoRecords).unwrap_err().contains("outside the time"));
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &INVITE, certificate.clone(), Act::Made, t - DAY), &NoRecords).is_err());
+    // The scope is what the identity signed: rewritten, the certificate no longer holds.
+    let mut rewritten = certificate.clone();
+    rewritten.install_id = changed.invite_scopes[0].clone();
+    assert!(check_signed(&changed, &made_by_key(&changed, &INVITE, rewritten, Act::Made, t), &NoRecords).unwrap_err().contains("does not hold"));
+    // A certificate that grants more than the invite is not an invite's.
+    let more = DeviceCertificate::issue(&ACME, public_key(&INVITE), &scope, &[Capability::Invite, Capability::Login], t - DAY);
+    assert!(check_signed(&agreement, &made_by_key(&agreement, &INVITE, more, Act::Made, t), &NoRecords).is_err());
+    // The maker's own record is not spoiled by an invite certificate laid beside it.
+    let mut own = Signed::from_value(&record(&agreement, Act::Made, &ACME, t)).expect("a record");
+    own.certificate = Some(certificate.clone());
+    assert!(check_signed(&agreement, &own.to_value(), &NoRecords).is_ok());
+    // The maker under another spelling of their own identity is not a place to fill.
+    let alias = { let mut raw = vec![0x84, 0x20, 0x24]; raw.extend_from_slice(&public_key(&ACME)); raw.extend_from_slice(&[1, 2, 3, 4]); format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)) };
+    let mut aliased = design();
+    aliased["blocks"][0]["roles"]["contractor"] = json!([alias]);
+    if let Ok(aliased) = check(&aliased) {
+        assert!(aliased.invite_scopes.is_empty());
     }
     // Nor does another key with its certificate, nor a certificate the maker did not sign.
     assert!(check_signed(&agreement, &made_by_key(&agreement, &DEVICE, certificate.clone(), Act::Made, t), &NoRecords).is_err());
