@@ -17,6 +17,8 @@ pub const HEAD_LABEL: &str = "flowsta-team-head:v1:";
 pub const MAX_NOTE: usize = 500;
 pub const MAX_PROGRAM_NAME: usize = 100;
 pub const MAX_RESTS_ON: usize = 200;
+/// The most roles one member holds: as many as a team can have.
+pub const MAX_ROLES_HELD: usize = crate::rules::MAX_ROLES;
 /// What a team can do with an agreement it is a party to.
 pub const TEAM_ACTS: [format::Act; 4] = [format::Act::Sign, format::Act::Decline, format::Act::End, format::Act::Review];
 
@@ -30,13 +32,20 @@ pub enum Kind {
 /// What a change does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    /// Someone joins. A person signs it too: that is their acceptance. An
-    /// AI never signs; the person it answers to does, and it has an end date.
-    Add { member: String, kind: Kind, role: String, answers_to: Option<String>, until: Option<u64> },
+    /// Someone joins, with one or more roles. A person signs it too: that
+    /// is their acceptance. An AI never signs and has an end date. It is
+    /// one of two kinds: a person's own, helping in the team (`answers_to`,
+    /// that person, who signs), or the team's (`answers_to_role`: whoever
+    /// holds that role answers for it, and one of them signs).
+    Add { member: String, kind: Kind, roles: Vec<String>, answers_to: Option<String>, answers_to_role: Option<String>, until: Option<u64> },
     Remove { member: String },
     /// Whoever proposes it leaves.
     Leave,
+    /// A member is given one more role, beside those they hold.
     GiveRole { member: String, role: String },
+    /// A role is taken away from a member who holds more than one. Anyone
+    /// gives up a role of their own by proposing this about themselves.
+    TakeRole { member: String, role: String },
     /// A new version of the team's agreement, whole.
     ChangeAgreement { document: Value },
     EndTeam,
@@ -73,6 +82,7 @@ impl Act {
             Act::Remove { .. } => "remove",
             Act::Leave => "leave",
             Act::GiveRole { .. } => "give_role",
+            Act::TakeRole { .. } => "take_role",
             Act::ChangeAgreement { .. } => "change_agreement",
             Act::EndTeam => "end_team",
             Act::PauseAi { .. } => "pause_ai",
@@ -90,7 +100,7 @@ impl Act {
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::PauseAi { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::PauseAi { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. })
     }
 }
 
@@ -161,12 +171,15 @@ impl Proposal {
         let mut act = Map::new();
         act.insert("act".into(), json!(self.act.name()));
         match &self.act {
-            Act::Add { member, kind, role, answers_to, until } => {
+            Act::Add { member, kind, roles, answers_to, answers_to_role, until } => {
                 act.insert("member".into(), json!(member));
                 act.insert("kind".into(), json!(if *kind == Kind::Ai { "ai" } else { "person" }));
-                act.insert("role".into(), json!(role));
+                act.insert("roles".into(), json!(roles));
                 if let Some(answers_to) = answers_to {
                     act.insert("answers_to".into(), json!(answers_to));
+                }
+                if let Some(answers_to_role) = answers_to_role {
+                    act.insert("answers_to_role".into(), json!(answers_to_role));
                 }
                 if let Some(until) = until {
                     act.insert("until".into(), json!(until));
@@ -175,7 +188,7 @@ impl Proposal {
             Act::Remove { member } => {
                 act.insert("member".into(), json!(member));
             }
-            Act::GiveRole { member, role } => {
+            Act::GiveRole { member, role } | Act::TakeRole { member, role } => {
                 act.insert("member".into(), json!(member));
                 act.insert("role".into(), json!(role));
             }
@@ -239,22 +252,46 @@ impl Proposal {
         let change = map.get("change").ok_or(format!("{what} does not say what it changes"))?;
         let name = change.get("act").and_then(Value::as_str).unwrap_or("");
         let fields = |allowed: &[&str]| members(change, what, &[&["act"], allowed].concat());
-        let role = |c: &Map<String, Value>| text(c, "role", what).map(str::to_string);
+        let role = |c: &Map<String, Value>, key: &str| Some(text(c, key, what)?).filter(|role| !role.is_empty()).map(str::to_string).ok_or(format!("{what}: {key} is not the name of a role"));
+        // One or more roles, each once, in the order written.
+        let roles = |c: &Map<String, Value>| -> Result<Vec<String>, String> {
+            let list = c.get("roles").and_then(Value::as_array).filter(|list| !list.is_empty() && list.len() <= MAX_ROLES_HELD).ok_or(format!("{what}: roles is a list of 1 to {MAX_ROLES_HELD} role names"))?;
+            let mut found: Vec<String> = Vec::new();
+            for item in list {
+                match item.as_str().filter(|role| !role.is_empty()) {
+                    Some(role) if found.iter().any(|have| have == role) => return Err(format!("{what}: roles lists {role} twice")),
+                    Some(role) => found.push(role.to_string()),
+                    None => return Err(format!("{what}: roles is a list of role names")),
+                }
+            }
+            Ok(found)
+        };
         let act = match name {
             "add" => {
-                let c = fields(&["member", "kind", "role", "answers_to", "until"])?;
+                let c = fields(&["member", "kind", "roles", "answers_to", "answers_to_role", "until"])?;
                 let kind = match text(c, "kind", what)? {
                     "person" => Kind::Person,
                     "ai" => Kind::Ai,
                     _ => return Err(format!("{what}: kind is \"person\" or \"ai\"")),
                 };
-                Act::Add { member: did(c, "member", what)?, kind, role: role(c)?, answers_to: maybe(c, "answers_to", || did(c, "answers_to", what))?, until: maybe(c, "until", || whole(c, "until", what))? }
+                Act::Add {
+                    member: did(c, "member", what)?,
+                    kind,
+                    roles: roles(c)?,
+                    answers_to: maybe(c, "answers_to", || did(c, "answers_to", what))?,
+                    answers_to_role: maybe(c, "answers_to_role", || role(c, "answers_to_role"))?,
+                    until: maybe(c, "until", || whole(c, "until", what))?,
+                }
             }
             "remove" => Act::Remove { member: did(fields(&["member"])?, "member", what)? },
             "leave" => fields(&[]).map(|_| Act::Leave)?,
             "give_role" => {
                 let c = fields(&["member", "role"])?;
-                Act::GiveRole { member: did(c, "member", what)?, role: role(c)? }
+                Act::GiveRole { member: did(c, "member", what)?, role: role(c, "role")? }
+            }
+            "take_role" => {
+                let c = fields(&["member", "role"])?;
+                Act::TakeRole { member: did(c, "member", what)?, role: role(c, "role")? }
             }
             "change_agreement" => {
                 let c = fields(&["document"])?;

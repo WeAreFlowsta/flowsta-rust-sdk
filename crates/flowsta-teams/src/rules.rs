@@ -30,7 +30,7 @@ pub enum May {
     AddMember,
     /// End someone's membership.
     RemoveMember,
-    /// Change a member's role, up to the giver's own.
+    /// Give a member a role, or take one away, up to the giver's own.
     GiveRole,
     /// Put a new version of the team's agreement in place.
     ChangeAgreement,
@@ -93,15 +93,62 @@ pub enum IfAnOwnerCannotAct {
     Named { who: String, days: u32 },
 }
 
-/// What someone takes with them when they leave or are removed.
+/// What becomes of what a person added to the team when they leave or are
+/// removed. The same however they go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LeaverTakes {
-    /// A copy of what they contributed.
-    Copy,
-    Nothing,
-    /// Their contributions are also deleted from the team.
-    Deleted,
+pub enum Added {
+    /// The team keeps it, and they may keep and use a copy.
+    TeamKeepsAndCopy,
+    /// It is the team's alone: they have no rights to it any more.
+    TeamKeeps,
+    /// It leaves with them, and the team does not keep it.
+    GoesWithThem,
 }
+
+impl Added {
+    pub const ALL: [Added; 3] = [Added::TeamKeepsAndCopy, Added::TeamKeeps, Added::GoesWithThem];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Added::TeamKeepsAndCopy => "team_keeps_and_copy",
+            Added::TeamKeeps => "team_keeps",
+            Added::GoesWithThem => "goes_with_them",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Added> {
+        Added::ALL.into_iter().find(|added| added.as_str() == text)
+    }
+}
+
+/// Whether someone may keep what they already hold of the team's: what
+/// others added, when they leave; everything, when the team ends. Nobody
+/// can reach into a computer and take a copy back, so this states a right.
+/// A Vault acts on it for what it holds itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rights {
+    Keep,
+    NoRights,
+}
+
+impl Rights {
+    pub const ALL: [Rights; 2] = [Rights::Keep, Rights::NoRights];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rights::Keep => "keep",
+            Rights::NoRights => "no_rights",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Rights> {
+        Rights::ALL.into_iter().find(|rights| rights.as_str() == text)
+    }
+}
+
+/// The kinds of change that are decided by a count of signatures. A team's
+/// agreement states the count for each one that some role may make.
+pub const COUNTED: [May; 6] = [May::AddMember, May::RemoveMember, May::GiveRole, May::ChangeAgreement, May::EndTeam, May::Sign];
 
 /// A team's rules, as one version of its agreement states them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,12 +164,19 @@ pub struct Rules {
     /// The app powers the agreement lets an AI member hold. None unless
     /// the agreement lists them.
     pub open_to_ais: Vec<String>,
-    /// How many must sign for a kind of change, where the agreement says.
+    /// How many must sign for a kind of change, as the agreement states.
     /// `tighten` is a change of agreement that only takes powers away.
     needed: Vec<(String, Needed)>,
     pub if_an_owner_cannot_act: IfAnOwnerCannotAct,
-    pub leaver_takes: LeaverTakes,
-    /// How long the team's data is kept, when the agreement says.
+    /// What becomes of what a person added, when they leave or are removed.
+    pub added: Added,
+    /// Whether someone who leaves or is removed may keep what others added
+    /// and they already hold.
+    pub received: Rights,
+    /// Whether people may keep what they hold of the team's when it ends.
+    pub when_ended: Rights,
+    /// How long the team's data is kept. `None` when the agreement states
+    /// that there is no limit.
     pub keep_days: Option<u32>,
 }
 
@@ -141,26 +195,49 @@ impl Rules {
         self.roles.iter().any(|(name, _)| name == role)
     }
 
-    /// How many of the people who may do it must sign. Where the agreement
-    /// is silent: everyone who may, to change the agreement or end the
-    /// team; one, for anything else.
-    pub fn needed(&self, may: May) -> Needed {
-        self.needed.iter().find(|(key, _)| key == may.as_str()).map(|(_, needed)| *needed).unwrap_or(match may {
-            May::ChangeAgreement | May::EndTeam => Needed::All,
-            _ => Needed::Count(1),
-        })
+    /// How many of the people who may do it must sign, as the agreement
+    /// states. There is no default: [`rules`] refuses an agreement that
+    /// gives a role one of the [`COUNTED`] powers and does not say how
+    /// many. `None` only for a power no role holds, or one that is not
+    /// decided by count.
+    pub fn needed(&self, may: May) -> Option<Needed> {
+        self.needed.iter().find(|(key, _)| key == may.as_str()).map(|(_, needed)| *needed)
     }
 
     /// How many must sign a change of agreement that only takes powers
-    /// away. Where the agreement is silent: as many as any other change.
-    pub fn needed_to_tighten(&self) -> Needed {
-        self.needed.iter().find(|(key, _)| key == "tighten").map(|(_, needed)| *needed).unwrap_or(self.needed(May::ChangeAgreement))
+    /// away, as the agreement states. `None` only when no role may change
+    /// the agreement.
+    pub fn needed_to_tighten(&self) -> Option<Needed> {
+        self.needed.iter().find(|(key, _)| key == "tighten").map(|(_, needed)| *needed)
+    }
+
+    /// Everything these roles may do together: a member holds one or more
+    /// roles and may do whatever any of them allows.
+    pub fn may_of(&self, roles: &[String]) -> Vec<May> {
+        let mut all: Vec<May> = roles.iter().flat_map(|role| self.may(role).iter().copied()).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// The powers of apps' own these roles hold together.
+    pub fn app_may_of(&self, roles: &[String]) -> Vec<String> {
+        let mut all: Vec<String> = roles.iter().flat_map(|role| self.app_may(role).iter().cloned()).collect();
+        all.sort();
+        all.dedup();
+        all
     }
 
     /// True when every power of `role` is one `other` has too.
     pub fn within(&self, role: &str, other: &str) -> bool {
-        let (theirs, their_apps) = (self.may(other), self.app_may(other));
-        self.may(role).iter().all(|may| theirs.contains(may)) && self.app_may(role).iter().all(|may| their_apps.contains(may))
+        self.covered(&[role], &[other.to_string()])
+    }
+
+    /// True when every power of each of `roles` is one that someone holding
+    /// `held` has through some role of theirs.
+    pub fn covered<R: AsRef<str>>(&self, roles: &[R], held: &[String]) -> bool {
+        let (theirs, their_apps) = (self.may_of(held), self.app_may_of(held));
+        roles.iter().all(|role| self.may(role.as_ref()).iter().all(|may| theirs.contains(may)) && self.app_may(role.as_ref()).iter().all(|may| their_apps.contains(may)))
     }
 
     /// True when the role holds only what an AI can be given.
@@ -171,10 +248,12 @@ impl Rules {
     /// True when `new` only takes away: the same roles each with no new
     /// power, no count lowered, and nothing else about the rules changed.
     pub fn tightened_by(&self, new: &Rules) -> bool {
-        let at_least = |old: Needed, new: Needed| match (old, new) {
-            (_, Needed::All) => true,
-            (Needed::All, Needed::Count(_)) => false,
-            (Needed::Count(old), Needed::Count(new)) => new >= old,
+        // A count that only one of the two states is about a power no
+        // role holds there: the roles themselves are compared below.
+        let at_least = |old: Option<Needed>, new: Option<Needed>| match (old, new) {
+            (Some(Needed::All), Some(Needed::Count(_))) => false,
+            (Some(Needed::Count(old)), Some(Needed::Count(new))) => new >= old,
+            _ => true,
         };
         self.title == new.title
             && self.roles.len() == new.roles.len()
@@ -183,7 +262,9 @@ impl Rules {
             && May::ALL.into_iter().all(|may| at_least(self.needed(may), new.needed(may)))
             && at_least(self.needed_to_tighten(), new.needed_to_tighten())
             && self.if_an_owner_cannot_act == new.if_an_owner_cannot_act
-            && self.leaver_takes == new.leaver_takes
+            && self.added == new.added
+            && self.received == new.received
+            && self.when_ended == new.when_ended
             && self.keep_days == new.keep_days
     }
 }
@@ -195,6 +276,23 @@ fn say(problems: &mut Vec<Problem>, at: impl Into<String>, says: impl Into<Strin
 fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec<Problem>) {
     for key in map.keys().filter(|key| !allowed.contains(&key.as_str())) {
         say(problems, format!("{at}.{key}"), format!("is not something a team's agreement holds here. It holds: {}.", allowed.join(", ")));
+    }
+}
+
+const OWNER_CHOICES: &str = "\"nothing\", {\"others_after_days\": days}, or {\"named\": \"did:flowsta:...\", \"after_days\": days}";
+const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy), \"team_keeps\" (it is the team's alone) or \"goes_with_them\" (it leaves with them and the team does not keep it)";
+const RIGHTS_CHOICES: &str = "\"keep\" or \"no_rights\"";
+
+/// A counted kind of change, as it reads in a sentence after "may".
+fn counted_in_words(may: May) -> &'static str {
+    match may {
+        May::AddMember => "add members",
+        May::RemoveMember => "remove members",
+        May::GiveRole => "give and take away roles",
+        May::ChangeAgreement => "change the agreement",
+        May::EndTeam => "end the team",
+        May::Sign => "sign for the team",
+        _ => "do this",
     }
 }
 
@@ -216,8 +314,9 @@ fn days_of(value: Option<&Value>, at: &str, problems: &mut Vec<Problem>) -> u32 
     }
 }
 
-/// The people a founding agreement names, each with their one role.
-pub type Founders = Vec<(String, String)>;
+/// The people a founding agreement names, each with the roles they hold
+/// (sorted, each once).
+pub type Founders = Vec<(String, Vec<String>)>;
 
 /// Reads a team's rules from a version of its agreement.
 ///
@@ -228,18 +327,29 @@ pub type Founders = Vec<(String, String)>;
 /// { "block": "roles", "text": "Owners run the team. Members take part.",
 ///   "custom": { "roles": { "owner": ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "read", "contribute"],
 ///                          "member": ["read", "contribute"] } } }
-/// { "block": "who_may", "text": "Any owner can remove a member. Both owners sign a change to this agreement.",
-///   "custom": { "needed": { "remove_member": 1, "change_agreement": "all", "tighten": 1 },
+/// { "block": "who_may", "text": "Any owner can invite, remove or give a role. Both owners sign a change to this agreement or the end of the team.",
+///   "custom": { "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "tighten": 1 },
 ///               "if_an_owner_cannot_act": { "others_after_days": 30 } } }
-/// { "block": "keeping", "text": "Someone who leaves takes a copy of what they contributed.",
-///   "custom": { "leaver": "copy", "keep_days": 2555 } }
+/// { "block": "keeping", "text": "What you add stays with the team and you may keep a copy. You keep what you already received.",
+///   "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": 2555 } }
 /// ```
 ///
 /// The `parties` block names the people who start the team, each under
-/// the role they hold. `roles` is required; the other two have defaults
-/// (see [`Rules::needed`]; an owner who cannot act: nothing; a leaver
-/// takes a copy). The `ending` and `changing` blocks are refused: a team
-/// says who may end or change it in `roles`, and how many in `who_may`.
+/// the role or roles they hold.
+///
+/// **A team's agreement is never silent.** All three blocks are required,
+/// and nothing has a default: `who_may` states how many must sign each of
+/// the [`COUNTED`] kinds of change that some role may make, how many must
+/// sign a change that only takes powers away (`tighten`, when some role
+/// may change the agreement), and what happens when an owner cannot act
+/// (`"nothing"` is written out like any other answer); `keeping` states
+/// every one of its four answers (`keep_days` is a number of days or
+/// `"no_limit"`). Each answer left out is a problem of its own, saying
+/// what to write. So whoever signs a team's agreement has read every rule
+/// the team runs by.
+///
+/// The `ending` and `changing` blocks are refused: a team says who may end
+/// or change it in `roles`, and how many in `who_may`.
 ///
 /// Every problem is a sentence that can be handed back to whoever wrote
 /// the document.
@@ -250,10 +360,18 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut app_powers: Vec<(String, Vec<String>)> = Vec::new();
     let mut open_to_ais: Vec<String> = Vec::new();
     let mut needed: Vec<(String, Needed)> = Vec::new();
-    let mut if_an_owner_cannot_act = IfAnOwnerCannotAct::Nothing;
-    let mut leaver_takes = LeaverTakes::Copy;
-    let mut keep_days = None;
+    let mut if_an_owner_cannot_act: Option<IfAnOwnerCannotAct> = None;
+    let mut added: Option<Added> = None;
+    let mut received: Option<Rights> = None;
+    let mut when_ended: Option<Rights> = None;
+    // `Some(None)` is "no_limit", written out.
+    let mut keep_days: Option<Option<u32>> = None;
     let mut seen: Vec<&str> = Vec::new();
+    // Where each block's answers are written, for the sentences about
+    // answers left out; and the answers that were written but do not read,
+    // which have their own sentence already.
+    let mut where_is: Vec<(&str, String)> = Vec::new();
+    let mut unread: Vec<String> = Vec::new();
 
     let blocks = document.get("blocks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
     for (i, block) in blocks.iter().enumerate() {
@@ -261,13 +379,14 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         let at = format!("blocks[{i}]");
         match kind {
             "ending" | "changing" => say(&mut problems, &at, "is not used in a team's agreement. Who may end or change a team is said in the roles block, and how many must sign in the who_may block."),
-            "ais" => say(&mut problems, &at, "is not used in a team's agreement. An AI joins a team by a change its people sign, under the person who answers for it."),
+            "ais" => say(&mut problems, &at, "is not used in a team's agreement. An AI joins a team by a change its people sign, under the person or the role that answers for it."),
             "roles" | "who_may" | "keeping" => {
                 if seen.contains(&kind) {
                     say(&mut problems, &at, format!("is a second {kind} block. A team's agreement has one."));
                     continue;
                 }
                 seen.push(kind);
+                where_is.push((kind, format!("{at}.custom")));
                 let Some(custom) = block.get("custom").and_then(Value::as_object) else {
                     if kind == "roles" {
                         say(&mut problems, format!("{at}.custom"), "is missing: {\"roles\": {\"owner\": [what the role may do], ...}}.");
@@ -331,7 +450,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                     match needed_of(value).filter(|_| known) {
                                         Some(count) => needed.push((key.clone(), count)),
                                         None if !known => say(&mut problems, format!("{at}.needed.{key}"), format!("is not a kind of change. The kinds are: tighten, {}.", May::ALL.map(May::as_str).join(", "))),
-                                        None => say(&mut problems, format!("{at}.needed.{key}"), "must be a whole number from 1, or \"all\"."),
+                                        None => {
+                                            unread.push(format!("needed.{key}"));
+                                            say(&mut problems, format!("{at}.needed.{key}"), "must be a whole number from 1, or \"all\".")
+                                        }
                                     }
                                 }
                             }
@@ -339,37 +461,57 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                         match custom.get("if_an_owner_cannot_act") {
                             None => {}
-                            Some(Value::String(nothing)) if nothing == "nothing" => {}
+                            Some(Value::String(nothing)) if nothing == "nothing" => if_an_owner_cannot_act = Some(IfAnOwnerCannotAct::Nothing),
                             Some(Value::Object(choice)) if choice.contains_key("others_after_days") => {
                                 only(choice, &format!("{at}.if_an_owner_cannot_act"), &["others_after_days"], &mut problems);
                                 let days = days_of(choice.get("others_after_days"), &format!("{at}.if_an_owner_cannot_act.others_after_days"), &mut problems);
-                                if_an_owner_cannot_act = IfAnOwnerCannotAct::OthersAfter { days };
+                                if_an_owner_cannot_act = Some(IfAnOwnerCannotAct::OthersAfter { days });
                             }
                             Some(Value::Object(choice)) if choice.contains_key("named") => {
                                 only(choice, &format!("{at}.if_an_owner_cannot_act"), &["named", "after_days"], &mut problems);
                                 let days = days_of(choice.get("after_days"), &format!("{at}.if_an_owner_cannot_act.after_days"), &mut problems);
                                 match choice.get("named").and_then(Value::as_str).filter(|did| format::did_key(did).is_some()) {
-                                    Some(who) => if_an_owner_cannot_act = IfAnOwnerCannotAct::Named { who: who.to_string(), days },
-                                    None => say(&mut problems, format!("{at}.if_an_owner_cannot_act.named"), "must be the identity of the person who takes over (\"did:flowsta:...\")."),
+                                    Some(who) => if_an_owner_cannot_act = Some(IfAnOwnerCannotAct::Named { who: who.to_string(), days }),
+                                    None => {
+                                        unread.push("if_an_owner_cannot_act".into());
+                                        say(&mut problems, format!("{at}.if_an_owner_cannot_act.named"), "must be the identity of the person who takes over (\"did:flowsta:...\").")
+                                    }
                                 }
                             }
-                            Some(_) => say(&mut problems, format!("{at}.if_an_owner_cannot_act"), "must be \"nothing\", {\"others_after_days\": days}, or {\"named\": \"did:flowsta:...\", \"after_days\": days}."),
+                            Some(_) => {
+                                unread.push("if_an_owner_cannot_act".into());
+                                say(&mut problems, format!("{at}.if_an_owner_cannot_act"), format!("must be {OWNER_CHOICES}."))
+                            }
                         }
                     }
                     _ => {
-                        only(custom, &at, &["leaver", "keep_days"], &mut problems);
-                        match custom.get("leaver").map(|v| v.as_str()) {
-                            None => {}
-                            Some(Some("copy")) => leaver_takes = LeaverTakes::Copy,
-                            Some(Some("nothing")) => leaver_takes = LeaverTakes::Nothing,
-                            Some(Some("deleted")) => leaver_takes = LeaverTakes::Deleted,
-                            Some(_) => say(&mut problems, format!("{at}.leaver"), "must be \"copy\", \"nothing\" or \"deleted\"."),
-                        }
-                        if let Some(days) = custom.get("keep_days") {
-                            match days.as_u64().filter(|days| (1..=36_500).contains(days)) {
-                                Some(days) => keep_days = Some(days as u32),
-                                None => say(&mut problems, format!("{at}.keep_days"), "must be a whole number of days, 1 to 36500."),
+                        only(custom, &at, &["added", "received", "when_ended", "keep_days"], &mut problems);
+                        if let Some(value) = custom.get("added") {
+                            added = value.as_str().and_then(Added::parse);
+                            if added.is_none() {
+                                unread.push("added".into());
+                                say(&mut problems, format!("{at}.added"), format!("must be {ADDED_CHOICES}."));
                             }
+                        }
+                        for (key, into) in [("received", &mut received), ("when_ended", &mut when_ended)] {
+                            if let Some(value) = custom.get(key) {
+                                *into = value.as_str().and_then(Rights::parse);
+                                if into.is_none() {
+                                    unread.push(key.into());
+                                    say(&mut problems, format!("{at}.{key}"), format!("must be {RIGHTS_CHOICES}."));
+                                }
+                            }
+                        }
+                        match custom.get("keep_days") {
+                            None => {}
+                            Some(Value::String(none)) if none == "no_limit" => keep_days = Some(None),
+                            Some(days) => match days.as_u64().filter(|days| (1..=36_500).contains(days)) {
+                                Some(days) => keep_days = Some(Some(days as u32)),
+                                None => {
+                                    unread.push("keep_days".into());
+                                    say(&mut problems, format!("{at}.keep_days"), "must be a whole number of days, 1 to 36500, or \"no_limit\".")
+                                }
+                            },
                         }
                     }
                 }
@@ -381,8 +523,40 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         say(&mut problems, "blocks", "has no roles block. A team's agreement names its roles and what each may do.");
     }
 
-    // The people who start the team: each a person, each in one role the
-    // agreement has.
+    // Nothing is left unsaid. Each answer the agreement does not give is a
+    // problem of its own, saying where it goes and what to write.
+    let place = |block: &str, key: &str| match where_is.iter().find(|(kind, _)| *kind == block) {
+        Some((_, at)) => format!("{at}.{key}"),
+        None => format!("the {block} block (missing), custom.{key}"),
+    };
+    let asked = |key: &str| !unread.iter().any(|have| have == key);
+    for may in COUNTED {
+        let key = format!("needed.{}", may.as_str());
+        if roles.iter().any(|(_, can)| can.contains(&may)) && !needed.iter().any(|(have, _)| have == may.as_str()) && asked(&key) {
+            say(&mut problems, place("who_may", &key), format!("is missing. A role here may {}, so the agreement says how many of the people who may must sign it: a whole number from 1, or \"all\".", counted_in_words(may)));
+        }
+    }
+    if roles.iter().any(|(_, can)| can.contains(&May::ChangeAgreement)) && !needed.iter().any(|(have, _)| have == "tighten") && asked("needed.tighten") {
+        say(&mut problems, place("who_may", "needed.tighten"), "is missing. Say how many must sign a change to the agreement that only takes powers away: a whole number from 1, or \"all\".");
+    }
+    if if_an_owner_cannot_act.is_none() && asked("if_an_owner_cannot_act") {
+        say(&mut problems, place("who_may", "if_an_owner_cannot_act"), format!("is missing. Say what happens when an owner cannot act: {OWNER_CHOICES}."));
+    }
+    if added.is_none() && asked("added") {
+        say(&mut problems, place("keeping", "added"), format!("is missing. Say what becomes of what a person added to the team when they leave or are removed: {ADDED_CHOICES}."));
+    }
+    if received.is_none() && asked("received") {
+        say(&mut problems, place("keeping", "received"), format!("is missing. Say whether someone who leaves or is removed may keep what others added and they already have: {RIGHTS_CHOICES}."));
+    }
+    if when_ended.is_none() && asked("when_ended") {
+        say(&mut problems, place("keeping", "when_ended"), format!("is missing. Say whether people may keep what they have of the team's when the team ends: {RIGHTS_CHOICES}."));
+    }
+    if keep_days.is_none() && asked("keep_days") {
+        say(&mut problems, place("keeping", "keep_days"), "is missing. Say how long the team's data is kept: a whole number of days, 1 to 36500, or \"no_limit\".");
+    }
+
+    // The people who start the team: each a person, each in one or more
+    // roles the agreement has.
     let mut founders: Founders = Vec::new();
     for (role, holders) in agreement.roles() {
         if !roles.is_empty() && !roles.iter().any(|(name, _)| name == role) {
@@ -390,8 +564,14 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         }
         for holder in holders {
             match holder {
-                Party::Person(did) if founders.iter().any(|(have, _)| have == did) => say(&mut problems, format!("the parties block, role {role}"), format!("names {did}, who already holds another role. A member holds one role.")),
-                Party::Person(did) => founders.push((did.clone(), role.clone())),
+                Party::Person(did) => match founders.iter_mut().find(|(have, _)| have == did) {
+                    Some((_, held)) if held.contains(role) => {}
+                    Some((_, held)) => {
+                        held.push(role.clone());
+                        held.sort();
+                    }
+                    None => founders.push((did.clone(), vec![role.clone()])),
+                },
                 Party::Team(_) => say(&mut problems, format!("the parties block, role {role}"), "names a team. A team is started by people."),
                 Party::Open(label) => say(&mut problems, format!("the parties block, role {role}"), format!("is held open for \"{label}\". A team is started by the people it names; anyone else is invited once it exists.")),
             }
@@ -400,23 +580,26 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     if founders.len() > MAX_MEMBERS {
         say(&mut problems, "the parties block", format!("names more than {MAX_MEMBERS} people."));
     }
-    if let IfAnOwnerCannotAct::Named { who, .. } = &if_an_owner_cannot_act {
-        if founders.iter().any(|(did, role)| did == who && roles.iter().any(|(name, may)| name == role && may.contains(&May::ChangeAgreement))) {
+    if let Some(IfAnOwnerCannotAct::Named { who, .. }) = &if_an_owner_cannot_act {
+        if founders.iter().any(|(did, held)| did == who && roles.iter().any(|(name, may)| held.contains(name) && may.contains(&May::ChangeAgreement))) {
             say(&mut problems, "if_an_owner_cannot_act.named", "is one of the owners. Name someone else to take over.");
         }
     }
-    if !problems.is_empty() {
+    let (Some(if_an_owner_cannot_act), Some(added), Some(received), Some(when_ended), Some(keep_days), true) = (if_an_owner_cannot_act, added, received, when_ended, keep_days, problems.is_empty()) else {
         return Err(problems);
-    }
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, leaver_takes, keep_days };
+    };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days };
     Ok((rules, founders))
 }
 
 /// The agreement of a group with no setup: one role, `member`, held by
 /// everyone, who may each invite, read and contribute. Two members remove
-/// a third; everyone signs to change the agreement or end the group. For an
-/// app that wants "these people, together" and nothing more. `app_powers`
-/// are the app's own, given to every member.
+/// a third; everyone signs to change the agreement or end the group.
+/// Someone who leaves keeps a copy of what they added and what they had
+/// received, and the group keeps what they added. Every answer a team's
+/// agreement gives is written out in it, like any other. For an app that
+/// wants "these people, together" and nothing more. `app_powers` are the
+/// app's own, given to every member.
 ///
 /// `made_at` and `open_until` are moments as an agreement writes them
 /// (`2027-01-05T09:00:00Z`).
@@ -432,8 +615,10 @@ pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until
         "blocks": [
             { "block": "parties", "roles": { "member": people } },
             { "block": "roles", "text": "Everyone in the group is a member. Any member can invite someone, and everyone can read and add to what the group shares.", "custom": { "roles": { "member": may } } },
-            { "block": "who_may", "text": "Two members together can remove a third. Changing this agreement or ending the group takes every member.", "custom": { "needed": { "remove_member": 2, "change_agreement": "all", "end_team": "all" } } },
-            { "block": "keeping", "text": "Someone who leaves or is removed takes a copy of what they added, and keeps whatever they had already received.", "custom": { "leaver": "copy" } }
+            { "block": "who_may", "text": "Any one member can invite someone. Two members together can remove a third. Changing this agreement in any way, or ending the group, takes every member. Nobody stands in for a member who cannot be reached.",
+              "custom": { "needed": { "add_member": 1, "remove_member": 2, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": "nothing" } },
+            { "block": "keeping", "text": "What someone added stays with the group when they leave or are removed, and they may keep and use a copy of it. They keep whatever they had already received. If the group ends, everyone keeps what they have. Nothing is deleted after a set time.",
+              "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
         ]
     })
 }

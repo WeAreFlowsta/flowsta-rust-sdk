@@ -28,12 +28,26 @@ fn dids(seeds: &[&[u8; 32]]) -> Vec<String> {
 
 const OWNER: [&str; 9] = ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute", "pool"];
 
-/// A team's agreement: owners, editors who can invite, and members.
+/// A team's agreement: owners, editors who can invite, and members. Every
+/// answer a team's agreement gives is written out; `who_may` changes the
+/// ones a test is about (a count under `needed`, or what happens when an
+/// owner cannot act).
 fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Value {
     let mut parties = json!({ "owner": dids(owners) });
     if !members.is_empty() {
         parties["member"] = json!(dids(members));
     }
+    let mut stated = json!({
+        "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "sign": 1, "tighten": "all" },
+        "if_an_owner_cannot_act": "nothing"
+    });
+    for (kind, count) in who_may.get("needed").and_then(Value::as_object).into_iter().flatten() {
+        stated["needed"][kind] = count.clone();
+    }
+    if let Some(choice) = who_may.get("if_an_owner_cannot_act") {
+        stated["if_an_owner_cannot_act"] = choice.clone();
+    }
+    let who_may = stated;
     json!({
         "format": "flowsta.agreement.v1",
         "title": "Acme",
@@ -45,7 +59,8 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
             { "block": "roles", "text": "Owners run the team. Editors can invite. Members take part.",
               "custom": { "roles": { "owner": OWNER, "editor": ["add_member", "read", "contribute"], "member": ["read", "contribute"] } } },
             { "block": "who_may", "text": "As set out here.", "custom": who_may },
-            { "block": "keeping", "text": "Someone who leaves takes a copy of what they contributed.", "custom": { "leaver": "copy" } }
+            { "block": "keeping", "text": "What someone added stays with the team and they may keep a copy. They keep what they had received.",
+              "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
         ]
     })
 }
@@ -91,15 +106,30 @@ fn go(state: &State, entry: &Entry) -> Result<State, String> {
 }
 
 fn add(member: &[u8; 32], role: &str) -> Act {
-    Act::Add { member: did(member), kind: Kind::Person, role: role.into(), answers_to: None, until: None }
+    Act::Add { member: did(member), kind: Kind::Person, roles: vec![role.into()], answers_to: None, answers_to_role: None, until: None }
 }
 
+/// A person's own AI, helping in the team.
 fn add_ai(answers_to: &[u8; 32], role: &str) -> Act {
-    Act::Add { member: did(&BOT), kind: Kind::Ai, role: role.into(), answers_to: Some(did(answers_to)), until: Some(T0 + 90 * DAY_MS) }
+    Act::Add { member: did(&BOT), kind: Kind::Ai, roles: vec![role.into()], answers_to: Some(did(answers_to)), answers_to_role: None, until: Some(T0 + 90 * DAY_MS) }
 }
 
+/// The team's AI: whoever holds `answers_to_role` answers for it.
+fn add_team_ai(answers_to_role: &str, role: &str) -> Act {
+    Act::Add { member: did(&BOT), kind: Kind::Ai, roles: vec![role.into()], answers_to: None, answers_to_role: Some(answers_to_role.into()), until: Some(T0 + 90 * DAY_MS) }
+}
+
+fn give(member: &[u8; 32], role: &str) -> Act {
+    Act::GiveRole { member: did(member), role: role.into() }
+}
+
+fn take(member: &[u8; 32], role: &str) -> Act {
+    Act::TakeRole { member: did(member), role: role.into() }
+}
+
+/// Each member with the roles they hold, as "editor+member".
 fn roles_of(state: &State) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = state.members.iter().map(|m| (m.did.clone(), m.role.clone())).collect();
+    let mut out: Vec<(String, String)> = state.members.iter().map(|m| (m.did.clone(), m.roles.join("+"))).collect();
     out.sort();
     out
 }
@@ -112,14 +142,17 @@ fn a_teams_rules_are_read_from_its_agreement() {
     assert_eq!(rules.hash, format::check(&document).unwrap().hash);
     assert!(rules.may("owner").contains(&May::ChangeAgreement) && !rules.may("member").contains(&May::AddMember));
     assert!(rules.may("nobody").is_empty());
-    assert_eq!(rules.needed(May::RemoveMember), format::Needed::Count(2));
-    assert_eq!(rules.needed(May::AddMember), format::Needed::Count(1), "one, where the agreement is silent");
-    assert_eq!(rules.needed(May::ChangeAgreement), format::Needed::All, "everyone, to change the agreement");
-    assert_eq!(rules.needed_to_tighten(), format::Needed::Count(1));
+    assert_eq!(rules.needed(May::RemoveMember), Some(format::Needed::Count(2)));
+    assert_eq!(rules.needed(May::AddMember), Some(format::Needed::Count(1)));
+    assert_eq!(rules.needed(May::ChangeAgreement), Some(format::Needed::All));
+    assert_eq!(rules.needed(May::Read), None, "reading is not decided by a count");
+    assert_eq!(rules.needed_to_tighten(), Some(format::Needed::Count(1)));
     assert_eq!(rules.if_an_owner_cannot_act, IfAnOwnerCannotAct::OthersAfter { days: 30 });
-    assert_eq!(rules.leaver_takes, LeaverTakes::Copy);
-    assert_eq!(founders, [(did(&ERIN), "member".to_string()), (did(&SAM), "owner".to_string()), (did(&DANA), "owner".to_string())]);
+    assert_eq!((rules.added, rules.received, rules.when_ended, rules.keep_days), (Added::TeamKeepsAndCopy, Rights::Keep, Rights::Keep, None));
+    assert_eq!(founders, [(did(&ERIN), vec!["member".to_string()]), (did(&SAM), vec!["owner".to_string()]), (did(&DANA), vec!["owner".to_string()])]);
     assert!(rules.within("member", "editor") && !rules.within("editor", "member"));
+    assert!(rules.covered(&["editor", "member"], &["owner".to_string()]) && !rules.covered(&["owner"], &["editor".to_string(), "member".to_string()]));
+    assert_eq!(rules.may_of(&["editor".to_string(), "member".to_string()]), [May::AddMember, May::Read, May::Contribute]);
     assert!(rules.open_to_an_ai("member") && !rules.open_to_an_ai("editor") && !rules.open_to_an_ai("owner"));
 
     let refused = |edit: &dyn Fn(&mut Value), expect: &str| {
@@ -137,7 +170,6 @@ fn a_teams_rules_are_read_from_its_agreement() {
         "no roles block",
     );
     refused(&|d| d["blocks"][0]["roles"]["chair"] = json!([did(&NED)]), "not a role the roles block names");
-    refused(&|d| d["blocks"][0]["roles"]["member"] = json!([did(&SAM)]), "A member holds one role");
     refused(&|d| d["blocks"][0]["roles"]["member"] = json!([{ "open": "our next hire" }]), "invited once it exists");
     refused(&|d| d["blocks"][0]["roles"]["member"] = json!([{ "team": "ab".repeat(32) }]), "started by people");
     refused(
@@ -151,8 +183,96 @@ fn a_teams_rules_are_read_from_its_agreement() {
     refused(&|d| d["blocks"][2]["custom"] = json!({ "needed": { "dance": 1 } }), "not a kind of change");
     refused(&|d| d["blocks"][2]["custom"] = json!({ "if_an_owner_cannot_act": { "named": did(&SAM), "after_days": 30 } }), "one of the owners");
     refused(&|d| d["blocks"][2]["custom"] = json!({ "if_an_owner_cannot_act": { "others_after_days": 9999 } }), "whole number of days");
-    refused(&|d| d["blocks"][3]["custom"]["leaver"] = json!("everything"), "\"copy\", \"nothing\" or \"deleted\"");
+    refused(&|d| d["blocks"][3]["custom"]["added"] = json!("everything"), "\"team_keeps_and_copy\"");
+    refused(&|d| d["blocks"][3]["custom"]["received"] = json!("some"), "\"keep\" or \"no_rights\"");
+    refused(&|d| d["blocks"][3]["custom"]["keep_days"] = json!(0), "or \"no_limit\"");
+    refused(&|d| d["blocks"][3]["custom"]["leaver"] = json!("copy"), "not something a team's agreement holds");
     refused(&|d| d["title"] = json!(""), "title");
+}
+
+#[test]
+fn a_teams_agreement_is_never_silent() {
+    let whole = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
+    assert!(crate::rules(&whole).is_ok());
+    // Each answer left out is one problem of its own, which says where it
+    // goes and what to write. Nothing is filled in for the people signing.
+    let left_out = |edit: &dyn Fn(&mut Value)| -> Vec<String> {
+        let mut changed = whole.clone();
+        edit(&mut changed);
+        crate::rules(&changed).err().unwrap_or_default().iter().map(|p| p.to_string()).collect()
+    };
+    let drop = |block: usize, path: &[&str]| {
+        let path: Vec<String> = path.iter().map(|part| part.to_string()).collect();
+        move |d: &mut Value| {
+            let mut at = &mut d["blocks"][block]["custom"];
+            for part in &path[..path.len() - 1] {
+                at = &mut at[part.as_str()];
+            }
+            at.as_object_mut().unwrap().remove(path.last().unwrap());
+        }
+    };
+    let cases: [(usize, &[&str], &str); 12] = [
+        (2, &["needed", "add_member"], "may add members"),
+        (2, &["needed", "remove_member"], "may remove members"),
+        (2, &["needed", "give_role"], "may give and take away roles"),
+        (2, &["needed", "change_agreement"], "may change the agreement"),
+        (2, &["needed", "end_team"], "may end the team"),
+        (2, &["needed", "sign"], "may sign for the team"),
+        (2, &["needed", "tighten"], "only takes powers away"),
+        (2, &["if_an_owner_cannot_act"], "when an owner cannot act"),
+        (3, &["added"], "what a person added"),
+        (3, &["received"], "what others added"),
+        (3, &["when_ended"], "when the team ends"),
+        (3, &["keep_days"], "how long the team's data is kept"),
+    ];
+    for (block, path, expect) in cases {
+        let found = left_out(&drop(block, path));
+        assert_eq!(found.len(), 1, "{path:?}: {found:#?}");
+        assert!(found[0].contains("is missing") && found[0].contains(expect) && found[0].contains(path.last().unwrap()), "{path:?}: {found:#?}");
+    }
+    // A whole block left out: every answer it would hold is asked for.
+    let no_keeping = left_out(&|d| {
+        d["blocks"].as_array_mut().unwrap().remove(3);
+    });
+    assert_eq!(no_keeping.len(), 4, "{no_keeping:#?}");
+    assert!(no_keeping.iter().all(|p| p.contains("the keeping block (missing)")));
+    let no_who_may = left_out(&|d| {
+        d["blocks"].as_array_mut().unwrap().remove(2);
+    });
+    assert_eq!(no_who_may.len(), 8, "{no_who_may:#?}");
+    // An answer that is written and does not read has one sentence, not two.
+    let unread = left_out(&|d| d["blocks"][3]["custom"]["when_ended"] = json!("burn"));
+    assert_eq!(unread.len(), 1, "{unread:#?}");
+    // A count is asked only for what some role may do: with nobody able to
+    // sign for the team, the agreement need not say how many would.
+    let found = left_out(&|d| {
+        let owner = d["blocks"][1]["custom"]["roles"]["owner"].as_array_mut().unwrap();
+        owner.retain(|may| may != "sign");
+        d["blocks"][2]["custom"]["needed"].as_object_mut().unwrap().remove("sign");
+    });
+    assert!(found.is_empty(), "{found:#?}");
+
+    // What is stated reads back: each choice for what a leaver added, what
+    // they had received, and what everyone holds when the team ends.
+    for (written, want) in [("team_keeps_and_copy", Added::TeamKeepsAndCopy), ("team_keeps", Added::TeamKeeps), ("goes_with_them", Added::GoesWithThem)] {
+        let mut document = whole.clone();
+        document["blocks"][3]["custom"]["added"] = json!(written);
+        assert_eq!(crate::rules(&document).unwrap().0.added, want);
+        assert_eq!(want.as_str(), written);
+    }
+    for (written, want) in [("keep", Rights::Keep), ("no_rights", Rights::NoRights)] {
+        let mut document = whole.clone();
+        document["blocks"][3]["custom"]["received"] = json!(written);
+        document["blocks"][3]["custom"]["when_ended"] = json!(written);
+        document["blocks"][3]["custom"]["keep_days"] = json!(2555);
+        let (rules, _) = crate::rules(&document).unwrap();
+        assert_eq!((rules.received, rules.when_ended, rules.keep_days), (want, want, Some(2555)));
+    }
+    // Changing any of them is a full change of the agreement, never a tightening.
+    let (old, _) = crate::rules(&whole).unwrap();
+    let mut stricter = whole.clone();
+    stricter["blocks"][3]["custom"]["received"] = json!("no_rights");
+    assert!(!old.tightened_by(&crate::rules(&stricter).unwrap().0));
 }
 
 #[test]
@@ -186,7 +306,7 @@ fn a_person_joins_by_signing_and_nobody_gives_more_than_they_hold() {
     assert!(go(&start, &unaccepted).unwrap_err().contains("not accepted"));
     // Ned accepts while Sam is away, and places it himself.
     let joined = go(&start, &change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED)).unwrap();
-    assert_eq!(joined.member(&did(&NED)).map(|m| (m.role.as_str(), m.since)), Some(("member", 1)));
+    assert_eq!(joined.member(&did(&NED)).map(|m| (m.roles.join("+"), m.since)), Some(("member".to_string(), 1)));
     assert_eq!((joined.number, joined.head != start.head), (1, true));
     // A member cannot add anyone; an outsider cannot place a change.
     assert!(go(&start, &change(&start, add(&NED, "member"), &ERIN, &[&ERIN, &NED], &ERIN)).unwrap_err().contains("0 of 1"));
@@ -348,14 +468,14 @@ fn there_are_things_no_ai_holds() {
         let refused = go(&start, &change(&start, add_ai(&SAM, role), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
         assert!(refused.contains("An AI cannot hold this"), "{refused}");
     }
-    assert!(go(&with_ai, &change(&with_ai, Act::GiveRole { member: did(&BOT), role: "owner".into() }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("An AI cannot hold this"));
+    assert!(go(&with_ai, &change(&with_ai, give(&BOT, "owner"), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("An AI cannot hold this"));
     // Not without the person it answers to, not under an outsider, not without an end date.
     assert!(go(&start, &change(&start, add_ai(&ERIN, "member"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("has not signed"));
     assert!(go(&start, &change(&start, add_ai(&NED, "member"), &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("answers for it"));
-    let no_end = Act::Add { member: did(&BOT), kind: Kind::Ai, role: "member".into(), answers_to: Some(did(&ERIN)), until: None };
+    let no_end = Act::Add { member: did(&BOT), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&ERIN)), answers_to_role: None, until: None };
     assert!(go(&start, &change(&start, no_end, &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("end date"));
     // An AI cannot answer for another AI.
-    let second = Act::Add { member: did(&MIA), kind: Kind::Ai, role: "member".into(), answers_to: Some(did(&BOT)), until: Some(T0 + DAY_MS) };
+    let second = Act::Add { member: did(&MIA), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&BOT)), answers_to_role: None, until: Some(T0 + DAY_MS) };
     assert!(go(&with_ai, &change(&with_ai, second, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("answers for it"));
 
     // It proposes nothing, places nothing, and its signature counts for nothing.
@@ -397,13 +517,14 @@ fn there_are_things_no_ai_holds() {
 #[test]
 fn a_team_is_never_left_unable_to_go_on() {
     let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
-    // The only owner cannot simply leave, or give the role away to nobody.
+    // The only owner cannot simply leave, or give up being the owner.
     assert!(go(&start, &change(&start, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap_err().contains("Hand your role on first"));
-    assert!(go(&start, &change(&start, Act::GiveRole { member: did(&SAM), role: "member".into() }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("nobody able to add members"));
+    let also_member = go(&start, &change(&start, give(&SAM, "member"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(go(&also_member, &change(&also_member, take(&SAM, "owner"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("nobody able to add members"));
     // Handing it on first, they can.
-    let handed = go(&start, &change(&start, Act::GiveRole { member: did(&ERIN), role: "owner".into() }, &SAM, &[&SAM], &SAM)).unwrap();
+    let handed = go(&start, &change(&start, give(&ERIN, "owner"), &SAM, &[&SAM], &SAM)).unwrap();
     let left = go(&handed, &change(&handed, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap();
-    assert_eq!(roles_of(&left), [(did(&ERIN), "owner".to_string())]);
+    assert_eq!(roles_of(&left), [(did(&ERIN), "member+owner".to_string())]);
     // The last person leaving ends the team.
     let over = go(&left, &change(&left, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap();
     assert!(over.ended && over.members.is_empty());
@@ -419,10 +540,10 @@ fn a_role_is_given_or_taken_only_up_to_the_givers_own() {
     let start = found(&document, &records, &NoRecords).unwrap();
     let with_editor = go(&start, &change(&start, add(&DANA, "editor"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
     // An editor may give roles: up to editor, and never to or from an owner.
-    assert!(go(&with_editor, &change(&with_editor, Act::GiveRole { member: did(&ERIN), role: "editor".into() }, &DANA, &[&DANA], &DANA)).is_ok());
-    assert!(go(&with_editor, &change(&with_editor, Act::GiveRole { member: did(&ERIN), role: "owner".into() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("up to the giver's own"));
-    assert!(go(&with_editor, &change(&with_editor, Act::GiveRole { member: did(&SAM), role: "member".into() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("up to the giver's own"));
-    assert!(go(&with_editor, &change(&with_editor, Act::GiveRole { member: did(&ERIN), role: "member".into() }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("already hold"));
+    assert!(go(&with_editor, &change(&with_editor, give(&ERIN, "editor"), &DANA, &[&DANA], &DANA)).is_ok());
+    assert!(go(&with_editor, &change(&with_editor, give(&ERIN, "owner"), &DANA, &[&DANA], &DANA)).unwrap_err().contains("up to the giver's own"));
+    assert!(go(&with_editor, &change(&with_editor, take(&SAM, "owner"), &DANA, &[&DANA], &DANA)).unwrap_err().contains("up to the giver's own"));
+    assert!(go(&with_editor, &change(&with_editor, give(&ERIN, "member"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("already hold"));
     // Nor does an editor remove an owner.
     let mut can_remove = document.clone();
     can_remove["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "remove_member", "read", "contribute"]);
@@ -431,9 +552,154 @@ fn a_role_is_given_or_taken_only_up_to_the_givers_own() {
     let with_editor = go(&start, &change(&start, add(&DANA, "editor"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
     assert!(go(&with_editor, &change(&with_editor, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("more than their own"));
     assert!(go(&with_editor, &change(&with_editor, Act::Remove { member: did(&ERIN) }, &DANA, &[&DANA], &DANA)).is_ok());
-    // A person whose role is lowered keeps no AI that could do more than they now can.
-    let with_ai = go(&with_editor, &change(&with_editor, add_ai(&SAM, "member"), &SAM, &[&SAM], &SAM)).unwrap();
+    // A person who loses a role keeps no AI of their own that could do more than they now can.
+    let mut with_pool = document.clone();
+    with_pool["blocks"][1]["custom"]["roles"]["pooler"] = json!(["read", "pool"]);
+    let records = signed(&with_pool, &[&SAM, &ERIN]);
+    let start = found(&with_pool, &records, &NoRecords).unwrap();
+    let pooling = go(&start, &change(&start, give(&ERIN, "pooler"), &SAM, &[&SAM], &SAM)).unwrap();
+    let with_ai = go(&pooling, &change(&pooling, add_ai(&ERIN, "pooler"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
     assert!(with_ai.member(&did(&BOT)).is_some());
+    let lowered = go(&with_ai, &change(&with_ai, take(&ERIN, "pooler"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(roles_of(&lowered), {
+        let mut want = vec![(did(&ERIN), "member".to_string()), (did(&SAM), "owner".to_string())];
+        want.sort();
+        want
+    });
+}
+
+#[test]
+fn a_person_holds_several_roles_and_may_do_what_any_of_them_allows() {
+    // Three roles that each hold something the others do not.
+    let mut document = agreement(&[&SAM], &[&ERIN, &DANA], json!({}));
+    document["blocks"][1]["custom"]["roles"]["treasurer"] = json!(["read", "pool"]);
+    document["blocks"][1]["custom"]["roles"]["recruiter"] = json!(["add_member", "read"]);
+    // The founding agreement can itself name a person under two roles.
+    document["blocks"][0]["roles"]["treasurer"] = json!([did(&DANA)]);
+    let (_, founders) = crate::rules(&document).unwrap();
+    assert!(founders.contains(&(did(&DANA), vec!["member".to_string(), "treasurer".to_string()])));
+    let start = found(&document, &signed(&document, &[&SAM, &ERIN, &DANA]), &NoRecords).unwrap();
+    assert_eq!(start.membership(&did(&DANA), T0).unwrap().may, [May::Read, May::Contribute, May::Pool]);
+
+    // Erin, a member, can invite nobody. Given the recruiter role beside
+    // her own, she can; and she is still a member.
+    assert!(go(&start, &change(&start, add(&NED, "member"), &ERIN, &[&ERIN, &NED], &ERIN)).unwrap_err().contains("0 of 1"));
+    let two = go(&start, &change(&start, give(&ERIN, "recruiter"), &SAM, &[&SAM], &SAM)).unwrap();
+    let erin = two.membership(&did(&ERIN), T0).unwrap();
+    assert_eq!((erin.roles.clone(), erin.may.clone()), (vec!["member".to_string(), "recruiter".to_string()], vec![May::AddMember, May::Read, May::Contribute]));
+    assert_eq!(two.role_holders("recruiter").len(), 1);
+    // She invites as a member (through one role she adds, and the role she
+    // gives is within what her two hold together), and as both of her own.
+    assert!(go(&two, &change(&two, add(&NED, "member"), &ERIN, &[&ERIN, &NED], &ERIN)).is_ok());
+    let both = Act::Add { member: did(&NED), kind: Kind::Person, roles: vec!["recruiter".into(), "member".into()], answers_to: None, answers_to_role: None, until: None };
+    let joined = go(&two, &change(&two, both, &ERIN, &[&ERIN, &NED], &NED)).unwrap();
+    assert_eq!(joined.member(&did(&NED)).unwrap().roles, ["member", "recruiter"], "kept sorted");
+    // What neither of her roles holds she still cannot do or give.
+    assert!(go(&two, &change(&two, add(&NED, "treasurer"), &ERIN, &[&ERIN, &NED], &ERIN)).unwrap_err().contains("more than their own"));
+    assert!(go(&two, &change(&two, Act::Remove { member: did(&DANA) }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("0 of 1 signed"));
+    assert!(go(&two, &change(&two, Act::EndTeam, &ERIN, &[&ERIN], &ERIN)).is_err());
+    assert!(!two.is_owner(&did(&ERIN)));
+    // A role that does not exist, or one named twice, joins nobody.
+    let unknown = Act::Add { member: did(&NED), kind: Kind::Person, roles: vec!["member".into(), "captain".into()], answers_to: None, answers_to_role: None, until: None };
+    assert!(go(&two, &change(&two, unknown, &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("no role called captain"));
+    let mut twice = change(&two, add(&NED, "member"), &SAM, &[&SAM], &SAM).proposal.to_value();
+    twice["change"]["roles"] = json!(["member", "member"]);
+    assert!(Proposal::from_value(&twice).unwrap_err().contains("twice"));
+    twice["change"]["roles"] = json!([]);
+    assert!(Proposal::from_value(&twice).is_err());
+
+    // A role is taken away again: by someone who holds its powers, never by
+    // the person it is about counting for themselves, and not the last one.
+    assert!(go(&two, &change(&two, take(&ERIN, "recruiter"), &DANA, &[&DANA], &DANA)).unwrap_err().contains("up to the giver's own"));
+    let back = go(&two, &change(&two, take(&ERIN, "recruiter"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(back.member(&did(&ERIN)).unwrap().roles, ["member"]);
+    assert!(go(&back, &change(&back, take(&ERIN, "member"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("only role they hold"));
+    assert!(go(&back, &change(&back, take(&ERIN, "recruiter"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("do not hold"));
+    // Anyone gives up a role of their own, alone; it takes trust away, so
+    // placed beside another change it goes first.
+    let stepped_down = go(&two, &change(&two, take(&ERIN, "recruiter"), &ERIN, &[&ERIN], &ERIN)).unwrap();
+    assert_eq!(stepped_down.member(&did(&ERIN)).unwrap().roles, ["member"]);
+    assert!(two.progress(&take(&ERIN, "recruiter"), &[did(&ERIN)]).complete());
+    let by_another = two.progress(&take(&ERIN, "recruiter"), &[]);
+    assert_eq!((by_another.needed, by_another.could_sign.clone()), (1, vec![did(&SAM)]));
+    assert!(take(&ERIN, "recruiter").reduces_trust() && !give(&ERIN, "recruiter").reduces_trust());
+    // Removing someone takes a person who holds every power of every role they have.
+    let wide = go(&two, &change(&two, give(&DANA, "recruiter"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(wide.member(&did(&DANA)).unwrap().roles, ["member", "recruiter", "treasurer"]);
+    assert!(go(&wide, &change(&wide, Act::Remove { member: did(&DANA) }, &SAM, &[&SAM], &SAM)).is_ok());
+}
+
+#[test]
+fn the_teams_own_ai_answers_to_a_role() {
+    let mut document = agreement(&[&SAM], &[&ERIN, &DANA], json!({}));
+    document["blocks"][1]["custom"]["roles"]["support"] = json!(["read", "contribute"]);
+    document["blocks"][1]["custom"]["roles"]["reader"] = json!(["read"]);
+    let start = found(&document, &signed(&document, &[&SAM, &ERIN, &DANA]), &NoRecords).unwrap();
+    let one = go(&start, &change(&start, give(&ERIN, "support"), &SAM, &[&SAM], &SAM)).unwrap();
+
+    // It joins with the signature of someone who holds the role: they will
+    // answer for it. An owner's signature alone does not stand in for theirs.
+    let adding = add_team_ai("support", "reader");
+    assert!(go(&one, &change(&one, adding.clone(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("Nobody who holds the role"));
+    let waiting = one.progress(&adding, &[did(&SAM)]);
+    assert_eq!((waiting.have, waiting.needed, waiting.one_must_sign.clone(), waiting.complete()), (1, 1, vec![did(&ERIN)], false));
+    assert!(one.progress(&adding, &[did(&SAM), did(&ERIN)]).complete());
+    let with_ai = go(&one, &change(&one, adding.clone(), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    let bot = with_ai.member(&did(&BOT)).unwrap();
+    assert_eq!((bot.answers_to.clone(), bot.answers_to_role.as_deref(), bot.roles.clone()), (None, Some("support"), vec!["reader".to_string()]));
+    assert_eq!(with_ai.answerers(bot).iter().map(|m| m.did.clone()).collect::<Vec<_>>(), [did(&ERIN)]);
+    let shown = with_ai.membership(&did(&BOT), T0).unwrap();
+    assert_eq!((shown.paused, shown.may.clone(), shown.answers_to_role.as_deref()), (false, vec![May::Read], Some("support")));
+
+    // Never more than the role it answers to, never a role closed to AIs,
+    // never both a person and a role, and only a role the team has.
+    assert!(go(&one, &change(&one, add_team_ai("reader", "support"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("more than the role it answers to"));
+    assert!(go(&one, &change(&one, add_team_ai("support", "editor"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("An AI cannot hold this"));
+    assert!(go(&one, &change(&one, add_team_ai("captain", "reader"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("no role called captain"));
+    let both = Act::Add { member: did(&BOT), kind: Kind::Ai, roles: vec!["reader".into()], answers_to: Some(did(&ERIN)), answers_to_role: Some("support".into()), until: Some(T0 + 90 * DAY_MS) };
+    assert!(go(&one, &change(&one, both, &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("not both"));
+    let neither = Act::Add { member: did(&BOT), kind: Kind::Ai, roles: vec!["reader".into()], answers_to: None, answers_to_role: None, until: Some(T0 + 90 * DAY_MS) };
+    assert!(go(&one, &change(&one, neither, &SAM, &[&SAM], &SAM)).unwrap_err().contains("answers for it"));
+    // Given a second role, the two together stay within the role it answers to.
+    assert!(go(&with_ai, &change(&with_ai, give(&BOT, "support"), &SAM, &[&SAM], &SAM)).is_ok());
+    assert!(go(&with_ai, &change(&with_ai, give(&BOT, "member"), &SAM, &[&SAM], &SAM)).is_ok(), "member holds what support holds");
+    let mut wider = document.clone();
+    wider["blocks"][1]["custom"]["roles"]["support"] = json!(["read"]);
+    wider["blocks"][1]["custom"]["roles"]["reader"] = json!(["read", "contribute"]);
+    wider["replaces"] = json!(start.rules.hash);
+    let refused = go(&with_ai, &change(&with_ai, Act::ChangeAgreement { document: wider }, &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(refused.contains("could do more than the person or the role it answers to"), "{refused}");
+
+    // A holder of the role renews it; someone who does not hold it cannot.
+    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS }, &ERIN, &[&ERIN], &ERIN)).is_ok());
+    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("answers for it"));
+    // Anyone in the team pauses it, as with any AI.
+    let paused = go(&with_ai, &change(&with_ai, Act::PauseAi { ai: did(&BOT) }, &DANA, &[&DANA], &DANA)).unwrap();
+    assert!(paused.membership(&did(&BOT), T0).unwrap().paused);
+
+    // The person who answered for it leaves, or is removed, or gives the
+    // role up: the AI stays in the team. With nobody holding the role it
+    // does not act, and no change is written to say so.
+    let stepping_down = go(&with_ai, &change(&with_ai, take(&ERIN, "support"), &ERIN, &[&ERIN], &ERIN)).unwrap();
+    for gone in [go(&with_ai, &change(&with_ai, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap(), go(&with_ai, &change(&with_ai, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap(), stepping_down] {
+        let bot = gone.member(&did(&BOT)).expect("the team's AI stays");
+        assert!(bot.paused.is_none() && gone.answerers(bot).is_empty() && !gone.acting(bot));
+        let shown = gone.membership(&did(&BOT), T0).unwrap();
+        assert!(shown.paused && shown.may.is_empty() && shown.app_may.is_empty());
+        // A website shown its membership reads the same.
+        let at = T0 + DAY_MS;
+        let head = Head { team: gone.team.clone(), number: gone.number, head: gone.head.clone(), signed: sign(&SAM, &head_text(&gone.team, gone.number, &gone.head, &did(&SAM), at), at) };
+        assert!(check_shown(&gone, &did(&BOT), &head, at, &NoRecords).unwrap().may.is_empty());
+        // Someone is given the role: they answer for it now, and it acts again.
+        let taken_over = go(&gone, &change(&gone, give(&DANA, "support"), &SAM, &[&SAM], &SAM)).unwrap();
+        let bot = taken_over.member(&did(&BOT)).unwrap();
+        assert_eq!(taken_over.answerers(bot).iter().map(|m| m.did.clone()).collect::<Vec<_>>(), [did(&DANA)]);
+        assert_eq!(taken_over.membership(&did(&BOT), T0).unwrap().may, [May::Read]);
+        assert!(go(&taken_over, &change(&taken_over, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS }, &DANA, &[&DANA], &DANA)).is_ok());
+    }
+    // A person's own AI is the other kind: it leaves with them.
+    let own = go(&one, &change(&one, add_ai(&ERIN, "reader"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    assert!(go(&own, &change(&own, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap().member(&did(&BOT)).is_none());
 }
 
 #[test]
@@ -486,7 +752,7 @@ fn any_order_of_the_same_changes_reads_the_same() {
     let second = change(&one, add(&NED, "editor"), &SAM, &[&SAM, &NED], &NED);
     let two = go(&one, &second).unwrap();
     let third_a = change(&two, add(&MIA, "member"), &NED, &[&NED, &MIA], &MIA);
-    let third_b = change(&two, Act::GiveRole { member: did(&NED), role: "member".into() }, &DANA, &[&DANA], &DANA);
+    let third_b = change(&two, give(&NED, "member"), &DANA, &[&DANA], &DANA);
     let three = go(&two, if third_a.hash() < third_b.hash() { &third_a } else { &third_b }).unwrap();
     let fourth = change(&three, Act::Leave, &NED, &[&NED], &NED);
     let entries = [invite, removal, second, third_a, third_b, fourth];
@@ -582,7 +848,9 @@ fn a_group_needs_no_setup() {
     let start = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap();
     assert_eq!(start.rules.title, "Friday football");
     let erin = start.membership(&did(&ERIN), T0).unwrap();
-    assert_eq!((erin.role.as_str(), erin.app_may.clone()), ("member", vec!["app:notes:pin".to_string()]));
+    assert_eq!((erin.roles.clone(), erin.app_may.clone()), (vec!["member".to_string()], vec!["app:notes:pin".to_string()]));
+    assert_eq!((start.rules.added, start.rules.received, start.rules.when_ended, start.rules.keep_days), (Added::TeamKeepsAndCopy, Rights::Keep, Rights::Keep, None));
+    assert_eq!(start.rules.if_an_owner_cannot_act, IfAnOwnerCannotAct::Nothing);
     // Anyone invites; the person joins by signing.
     let grown = go(&start, &change(&start, add(&NED, "member"), &ERIN, &[&ERIN, &NED], &NED)).unwrap();
     assert_eq!(grown.members.len(), 4);
@@ -608,7 +876,7 @@ fn a_change_placed_late_loses_to_the_history_people_have_vouched_for() {
     // The history: Sam invites Ned, then Ned is made an editor.
     let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
     let one = go(&start, &invite).unwrap();
-    let promote = change(&one, Act::GiveRole { member: did(&NED), role: "editor".into() }, &SAM, &[&SAM], &SAM);
+    let promote = change(&one, give(&NED, "editor"), &SAM, &[&SAM], &SAM);
     let two = go(&one, &promote).unwrap();
     // Much later Dana places a removal of Sam beside the first change. A removal
     // takes trust away, so by the rule alone it would go first and undo all of it.
@@ -683,7 +951,7 @@ fn an_owner_who_cannot_act_is_replaced_by_each_of_the_three_choices() {
     let later = [(begin.hash(), began), (finish.hash(), began + 30 * DAY_MS)];
     let replaced = apply(&waiting, &finish, &NoRecords, &sealed_at(&later)).unwrap();
     assert_eq!(roles_of(&replaced), {
-        let mut want = vec![(did(&DANA), "owner".to_string()), (did(&ERIN), "owner".to_string())];
+        let mut want = vec![(did(&DANA), "owner".to_string()), (did(&ERIN), "member+owner".to_string())];
         want.sort();
         want
     });
@@ -718,7 +986,7 @@ fn a_membership_shown_to_a_website_is_good_for_a_day() {
 
     // Erin shows the history with a head Sam's device signed an hour ago.
     let shown = check_shown(&state, &did(&ERIN), &head(&state, &SAM, now - 3_600_000), now, &NoRecords).unwrap();
-    assert_eq!((shown.role.as_str(), shown.may.clone()), ("member", vec![May::Read, May::Contribute]));
+    assert_eq!((shown.roles.clone(), shown.may.clone()), (vec!["member".to_string()], vec![May::Read, May::Contribute]));
     // Not her own word for it, not an outsider's, not a stale or a future one.
     assert!(check_shown(&state, &did(&ERIN), &head(&state, &ERIN, now), now, &NoRecords).unwrap_err().contains("another person"));
     assert!(check_shown(&state, &did(&ERIN), &head(&state, &NED, now), now, &NoRecords).unwrap_err().contains("another person"));
@@ -837,9 +1105,12 @@ fn a_change_reads_back_as_it_was_written() {
     let acts = [
         add(&NED, "member"),
         add_ai(&ERIN, "member"),
+        add_team_ai("editor", "member"),
+        Act::Add { member: did(&NED), kind: Kind::Person, roles: vec!["member".into(), "editor".into()], answers_to: None, answers_to_role: None, until: None },
         Act::Remove { member: did(&ERIN) },
         Act::Leave,
-        Act::GiveRole { member: did(&ERIN), role: "editor".into() },
+        give(&ERIN, "editor"),
+        take(&ERIN, "editor"),
         Act::ChangeAgreement { document: agreement(&[&SAM], &[&ERIN], json!({})) },
         Act::EndTeam,
         Act::PauseAi { ai: did(&BOT) },
@@ -876,6 +1147,10 @@ fn a_change_reads_back_as_it_was_written() {
     refused(&|v| v["change"]["act"] = json!("promote"));
     refused(&|v| v["change"]["kind"] = json!("robot"));
     refused(&|v| v["change"]["member"] = json!("dana"));
+    refused(&|v| v["change"]["role"] = json!("member"));
+    refused(&|v| v["change"]["roles"] = json!("member"));
+    refused(&|v| v["change"]["roles"] = json!(["member", ""]));
+    refused(&|v| v["change"]["answers_to_role"] = json!(""));
     refused(&|v| v["team"] = json!("short"));
     refused(&|v| v["format"] = json!("flowsta.team-change.v2"));
     refused(&|v| v["note"] = json!("a\u{202e}b"));
@@ -914,9 +1189,18 @@ fn the_schemas_name_what_the_checker_reads() {
     let mut document = agreement(&[&SAM], &[&ERIN], who_may);
     document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
     document["blocks"][1]["custom"]["open_to_ais"] = json!(["app:proofpoll:vote"]);
-    document["blocks"][3]["custom"] = json!({ "leaver": "deleted", "keep_days": 2555 });
+    document["blocks"][3]["custom"] = json!({ "added": "goes_with_them", "received": "no_rights", "when_ended": "no_rights", "keep_days": 2555 });
     let (read, _) = rules(&document).expect("the agreement reads");
-    assert_eq!((read.keep_days, read.leaver_takes, read.open_to_ais.len()), (Some(2555), LeaverTakes::Deleted, 1));
+    assert_eq!((read.keep_days, read.added, read.received, read.when_ended, read.open_to_ais.len()), (Some(2555), Added::GoesWithThem, Rights::NoRights, Rights::NoRights, 1));
+    // The schema requires every answer the checker requires, and lists the same choices.
+    assert_eq!(list(&defs["who_may"]["required"]), ["needed", "if_an_owner_cannot_act"]);
+    assert_eq!(list(&defs["keeping"]["required"]), ["added", "received", "when_ended", "keep_days"]);
+    assert_eq!(list(&defs["keeping"]["properties"]["added"]["enum"]), Added::ALL.map(|added| added.as_str().to_string()));
+    for key in ["received", "when_ended"] {
+        assert_eq!(list(&defs["keeping"]["properties"][key]["enum"]), Rights::ALL.map(|rights| rights.as_str().to_string()));
+    }
+    assert!(defs["who_may"]["properties"]["if_an_owner_cannot_act"].get("default").is_none() && defs["keeping"]["properties"]["added"].get("default").is_none(), "nothing has a default");
+    assert_eq!(schema["required"], json!(["roles", "who_may", "keeping"]));
 
     let change_schema: Value = serde_json::from_str(crate::CHANGE_SCHEMA).expect("the schema is JSON");
     assert_eq!(change_schema["properties"]["format"]["const"], CHANGE_FORMAT);
@@ -930,7 +1214,8 @@ fn the_schemas_name_what_the_checker_reads() {
     let fill = |name: &str| match name {
         "member" | "ai" | "owner" | "takes" | "answers_to" => json!(did(&ERIN)),
         "kind" => json!("person"),
-        "role" => json!("member"),
+        "role" | "answers_to_role" => json!("member"),
+        "roles" => json!(["member"]),
         "until" => json!(T0),
         "document" => json!({}),
         "does" => json!("sign"),
@@ -950,6 +1235,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 14);
+    assert_eq!(kinds.len(), 15);
+    assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
