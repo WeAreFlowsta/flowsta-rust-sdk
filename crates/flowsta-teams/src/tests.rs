@@ -1287,3 +1287,121 @@ fn the_schemas_name_what_the_checker_reads() {
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
+
+/// Sam's invite by email, answered while Sam is away: the change that adds
+/// `member`, signed for Sam with the invite's key (`DEVICE` here) under the
+/// certificate `grant` gives it, signed and placed by the person joining.
+fn by_invite(state: &State, member: &[u8; 32], role: &str, grant: &dyn Fn(&Proposal) -> DeviceCertificate, signed_at: u64) -> Entry {
+    let at = T0 + 10_000;
+    let proposal = Proposal { team: state.team.clone(), act: add(member, role), by: did(&SAM), at, open_until: Some(at + 30 * DAY_MS), note: None, using: None, rests_on: None };
+    let hash = proposal.hash();
+    let for_sam = Signature { signer: did(&SAM), at: signed_at, device_key: Some(public_key(&DEVICE)), certificate: Some(grant(&proposal)), signature: SigningKey::from_bytes(&DEVICE).sign(sign_text(&state.team, &hash, &did(&SAM), signed_at).as_bytes()).to_bytes().to_vec() };
+    let theirs = sign(member, &sign_text(&state.team, &hash, &did(member), signed_at + 1), signed_at + 1);
+    let placed = sign(member, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(member), signed_at + 2), signed_at + 2);
+    Entry { proposal, signatures: vec![for_sam, theirs], previous: state.head.clone(), number: state.number + 1, placed }
+}
+
+fn invite_grant(proposal: &Proposal) -> DeviceCertificate {
+    DeviceCertificate::issue(&SAM, public_key(&DEVICE), &invite_scope(proposal).expect("an invite can be made for it"), &[Capability::Invite], proposal.at)
+}
+
+#[test]
+fn an_invites_key_adds_the_one_person_it_was_made_for() {
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
+    let at = T0 + 10_000 + DAY_MS;
+
+    // Ned answers while Sam is away: the invite's key signs for Sam.
+    let joined = go(&start, &by_invite(&start, &NED, "member", &invite_grant, at)).unwrap();
+    assert_eq!(joined.member(&did(&NED)).map(|m| m.roles.join("+")), Some("member".to_string()));
+
+    // The same invite brings in nobody else: its key adds one person.
+    let again = go(&joined, &by_invite(&joined, &MIA, "member", &invite_grant, at)).unwrap_err();
+    assert!(again.contains("already brought someone"), "{again}");
+    // Another invite of Sam's, written a moment later, still does.
+    let later = |state: &State| {
+        let mut entry = by_invite(state, &MIA, "member", &invite_grant, at);
+        entry.proposal.at += 1;
+        let hash = entry.proposal.hash();
+        entry.signatures[0] = Signature { certificate: Some(invite_grant(&entry.proposal)), signature: SigningKey::from_bytes(&DEVICE).sign(sign_text(&state.team, &hash, &did(&SAM), at).as_bytes()).to_bytes().to_vec(), ..entry.signatures[0].clone() };
+        entry.signatures[1] = sign(&MIA, &sign_text(&state.team, &hash, &did(&MIA), at + 1), at + 1);
+        entry.placed = sign(&MIA, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(&MIA), at + 2), at + 2);
+        entry
+    };
+    assert!(go(&joined, &later(&joined)).unwrap().member(&did(&MIA)).is_some());
+
+    // The scope does not say who joins, and says everything else.
+    let entry = by_invite(&start, &NED, "member", &invite_grant, at);
+    let scope = invite_scope(&entry.proposal).unwrap();
+    assert!(scope.starts_with("inv") && scope.len() == 64);
+    let other = |change: &dyn Fn(&mut Proposal)| {
+        let mut proposal = entry.proposal.clone();
+        change(&mut proposal);
+        invite_scope(&proposal)
+    };
+    assert_eq!(other(&|p| p.act = add(&MIA, "member")), Some(scope.clone()));
+    for different in [other(&|p| p.act = add(&NED, "owner")), other(&|p| p.at += 1), other(&|p| p.open_until = Some(p.at + DAY_MS)), other(&|p| p.by = did(&DANA)), other(&|p| p.team = "0".repeat(64)), other(&|p| p.note = Some("Hello".into()))] {
+        assert!(different.is_some_and(|it| it != scope));
+    }
+    // Only a change that adds a person and says until when it is open.
+    assert_eq!(other(&|p| p.open_until = None), None);
+    assert_eq!(other(&|p| p.act = add_ai(&SAM, "member")), None);
+    assert_eq!(other(&|p| p.act = Act::Remove { member: did(&ERIN) }), None);
+}
+
+#[test]
+fn an_invites_key_signs_nothing_else() {
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
+    let at = T0 + 10_000 + DAY_MS;
+    let refused = |entry: &Entry, why: &str| {
+        let said = go(&start, entry).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    };
+    let good = by_invite(&start, &NED, "member", &invite_grant, at);
+
+    // A key certified for one invite does not sign another: other roles,
+    // another moment, another team's change.
+    let for_member = invite_grant(&good.proposal);
+    refused(&by_invite(&start, &NED, "owner", &|_| for_member.clone(), at), "an invite to something else");
+    let mut longer = good.clone();
+    longer.proposal.open_until = Some(good.proposal.at + 60 * DAY_MS);
+    let hash = longer.proposal.hash();
+    longer.signatures[0].signature = SigningKey::from_bytes(&DEVICE).sign(sign_text(&start.team, &hash, &did(&SAM), at).as_bytes()).to_bytes().to_vec();
+    refused(&longer, "an invite to something else");
+
+    // Not a change of another kind, whatever the certificate says.
+    let mut removal = change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM);
+    let hash = removal.proposal.hash();
+    removal.signatures[0] = Signature { signer: did(&SAM), at, device_key: Some(public_key(&DEVICE)), certificate: Some(for_member.clone()), signature: SigningKey::from_bytes(&DEVICE).sign(sign_text(&start.team, &hash, &did(&SAM), at).as_bytes()).to_bytes().to_vec() };
+    refused(&removal, "only the change that adds the person invited");
+
+    // Only for whoever proposed the change, and never to add them.
+    let mut for_another = change(&start, add(&NED, "member"), &ERIN, &[&ERIN, &NED], &NED);
+    let hash = for_another.proposal.hash();
+    for_another.signatures.push(Signature { signer: did(&SAM), at, device_key: Some(public_key(&DEVICE)), certificate: Some(for_member.clone()), signature: SigningKey::from_bytes(&DEVICE).sign(sign_text(&start.team, &hash, &did(&SAM), at).as_bytes()).to_bytes().to_vec() });
+    refused(&for_another, "for whoever sent the invite");
+
+    // Dated while the change was open: not before it was written, not after.
+    refused(&by_invite(&start, &NED, "member", &invite_grant, good.proposal.at + 31 * DAY_MS), "outside the time");
+    refused(&by_invite(&start, &NED, "member", &invite_grant, good.proposal.at - DAY_MS), "outside the time");
+
+    // The certificate is the proposer's own, and for an invite alone: one
+    // that also signs is an ordinary device's and is read as one.
+    refused(&by_invite(&start, &NED, "member", &|p| DeviceCertificate::issue(&DANA, public_key(&DEVICE), &invite_scope(p).unwrap(), &[Capability::Invite], p.at), at), "does not hold");
+    refused(&by_invite(&start, &NED, "member", &|p| DeviceCertificate::issue(&SAM, public_key(&MIA), &invite_scope(p).unwrap(), &[Capability::Invite], p.at), at), "does not hold");
+    assert!(go(&start, &by_invite(&start, &NED, "member", &|p| DeviceCertificate::issue(&SAM, public_key(&DEVICE), &invite_scope(p).unwrap(), &[Capability::Invite, Capability::Sign], p.at - DAY_MS), at)).is_ok());
+
+    // An invite's key signs for nobody when the person joining does not.
+    let mut alone = good.clone();
+    alone.signatures.truncate(1);
+    refused(&alone, "not accepted");
+
+    // And a member who may not add anyone cannot invite this way either.
+    let mut erin = good.clone();
+    erin.proposal.by = did(&ERIN);
+    let hash = erin.proposal.hash();
+    let grant = DeviceCertificate::issue(&ERIN, public_key(&DEVICE), &invite_scope(&erin.proposal).unwrap(), &[Capability::Invite], erin.proposal.at);
+    erin.signatures[0] = Signature { signer: did(&ERIN), at, device_key: Some(public_key(&DEVICE)), certificate: Some(grant), signature: SigningKey::from_bytes(&DEVICE).sign(sign_text(&start.team, &hash, &did(&ERIN), at).as_bytes()).to_bytes().to_vec() };
+    erin.signatures[1] = sign(&NED, &sign_text(&start.team, &hash, &did(&NED), at + 1), at + 1);
+    erin.placed = sign(&NED, &place_text(&start.team, &hash, &start.head, start.number + 1, &did(&NED), at + 2), at + 2);
+    refused(&erin, "0 of 1");
+}

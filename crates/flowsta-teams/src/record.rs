@@ -1,7 +1,7 @@
 //! A team's history: its founding agreement and every change since, and
 //! who is a member once they are all applied.
 
-use crate::change::{head_text, place_text, sign_text, Act, Entry, Kind, Signature};
+use crate::change::{head_text, place_text, Act, Entry, Kind, Signature};
 use crate::rules::{rules, IfAnOwnerCannotAct, May, Rules, MAX_MEMBERS};
 use flowsta_agreements as format;
 use flowsta_certificates::{Records, CLOCK_ALLOWANCE_MS};
@@ -84,6 +84,8 @@ pub struct State {
     done: Vec<String>,
     /// Proposals taken back, each with who took it back.
     taken_back: Vec<(String, String)>,
+    /// The invites whose keys have signed a change, so each adds one person.
+    invites_used: Vec<String>,
 }
 
 /// What a member is in a team: the membership their Vault carries.
@@ -336,7 +338,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0 }).collect();
-    let state = State { team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let state = State { team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), done: Vec::new(), taken_back: Vec::new(), invites_used: Vec::new() };
     if !state.can_go_on() {
         return Err("Nobody who starts this team may add a member. Give that to at least one of their roles.".into());
     }
@@ -378,7 +380,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // after the proposal stopped being open.
     let mut agreed: Vec<String> = Vec::new();
     for signature in &entry.signatures {
-        signature.holds(&sign_text(&state.team, &hash, &signature.signer, signature.at), records)?;
+        signature.holds_on(proposal, records)?;
         if agreed.contains(&signature.signer) {
             return Err("Someone signed this change twice.".into());
         }
@@ -389,6 +391,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             return Err("A signature is dated before this change was proposed.".into());
         }
         agreed.push(signature.signer.clone());
+    }
+    let invites: Vec<String> = entry.signatures.iter().filter_map(|signature| signature.by_invite().map(str::to_string)).collect();
+    if invites.iter().any(|invite| state.invites_used.contains(invite)) {
+        return Err("This invite has already brought someone into the team.".into());
     }
     let by = proposal.by.as_str();
     if !agreed.iter().any(|did| did == by) {
@@ -725,6 +731,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     next.number = entry.number;
     next.head = entry.hash();
     next.done.push(hash);
+    next.invites_used.extend(invites);
     Ok(next)
 }
 
