@@ -24,12 +24,12 @@
       "oneOf": [
         {
           "type": "object",
-          "description": "Someone joins. A person signs it too: that is their acceptance. An AI never signs: it has answers_to (a person in the team, who signs) and until (its end date).",
+          "description": "Someone joins, with one or more roles. A person signs it too: that is their acceptance. An AI never signs and has until (its end date). An AI is one of two kinds, and names exactly one of: answers_to (a person's own AI, helping in the team: that person, who signs, and it leaves when they do) or answers_to_role (the team's AI: whoever holds that role answers for it, one of them signs, it stays when they leave and does not act while nobody holds the role).",
           "required": [
             "act",
             "member",
             "kind",
-            "role"
+            "roles"
           ],
           "additionalProperties": false,
           "properties": {
@@ -45,12 +45,24 @@
                 "ai"
               ]
             },
-            "role": {
-              "type": "string",
-              "minLength": 1
+            "roles": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The roles they hold. They may do whatever any of them allows."
             },
             "answers_to": {
               "$ref": "#/$defs/identity"
+            },
+            "answers_to_role": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A role the team has."
             },
             "until": {
               "$ref": "#/$defs/time"
@@ -89,7 +101,7 @@
         },
         {
           "type": "object",
-          "description": "A member's role changes, up to the giver's own.",
+          "description": "A member is given one more role, beside those they hold, up to the giver's own.",
           "required": [
             "act",
             "member",
@@ -99,6 +111,28 @@
           "properties": {
             "act": {
               "const": "give_role"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "role": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A role is taken away from a member who holds more than one, up to the taker's own. The person it is about has no say, unless they propose it themselves: anyone gives up a role of their own.",
+          "required": [
+            "act",
+            "member",
+            "role"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "take_role"
             },
             "member": {
               "$ref": "#/$defs/identity"
