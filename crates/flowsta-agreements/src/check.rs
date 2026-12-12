@@ -87,6 +87,56 @@ impl Party {
 pub enum Needed {
     All,
     Count(u32),
+    /// A share of them, whatever their number is at the time. A team's
+    /// agreement may state one; an agreement between people states a
+    /// number or all.
+    Share(Share),
+}
+
+/// A share of a group of people: a closed list, each with one meaning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Share {
+    /// More than half: 2 of 2, 2 of 3, 3 of 4, 3 of 5.
+    MoreThanHalf,
+    /// At least two thirds: 2 of 2, 2 of 3, 3 of 4, 4 of 5, 4 of 6.
+    TwoThirds,
+    /// At least three quarters: 2 of 2, 3 of 3, 3 of 4, 4 of 5, 6 of 8.
+    ThreeQuarters,
+}
+
+impl Share {
+    /// Each share with the word an agreement writes it as.
+    pub const ALL: [(Share, &'static str); 3] = [(Share::MoreThanHalf, "more_than_half"), (Share::TwoThirds, "two_thirds"), (Share::ThreeQuarters, "three_quarters")];
+
+    pub fn as_str(self) -> &'static str {
+        Share::ALL.iter().find(|(share, _)| *share == self).map(|(_, word)| *word).unwrap_or("")
+    }
+
+    pub fn parse(word: &str) -> Option<Share> {
+        Share::ALL.iter().find(|(_, written)| *written == word).map(|(share, _)| *share)
+    }
+
+    /// How many of `people` make this share. Nobody of nobody.
+    pub fn of(self, people: usize) -> usize {
+        match self {
+            _ if people == 0 => 0,
+            Share::MoreThanHalf => people / 2 + 1,
+            Share::TwoThirds => (2 * people).div_ceil(3),
+            Share::ThreeQuarters => (3 * people).div_ceil(4),
+        }
+    }
+}
+
+impl Needed {
+    /// How many of `people` this asks for. A number is given as written,
+    /// even when it is more than there are.
+    pub fn of(self, people: usize) -> usize {
+        match self {
+            Needed::All => people,
+            Needed::Count(count) => count as usize,
+            Needed::Share(share) => share.of(people),
+        }
+    }
 }
 
 /// Who may do something: the roles, and how many of their holders it takes.

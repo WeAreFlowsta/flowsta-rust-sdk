@@ -1,7 +1,7 @@
 //! What is signed, the record of a signature, and where an agreement stands
 //! once its signatures are counted.
 
-use crate::check::{canonical_json, did_key, text_problem, Agreement, Block, Needed, Party};
+use crate::check::{canonical_json, did_key, text_problem, Agreement, Block, Party};
 use base64::Engine as _;
 use flowsta_certificates::{verify, Capability, Claim, DeviceCertificate, Records, Verified, CLOCK_ALLOWANCE_MS};
 use serde_json::{json, Map, Value};
@@ -394,10 +394,7 @@ pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn
         let holders = agreement.holders(&who.roles);
         let mut times: Vec<u64> = holders.iter().filter_map(|party| acted(party, Act::End)).filter(|at| *at >= complete).collect();
         times.sort_unstable();
-        let needed = match who.needed {
-            Needed::All => holders.len(),
-            Needed::Count(n) => n as usize,
-        };
+        let needed = who.needed.of(holders.len());
         (needed > 0 && times.len() >= needed).then(|| times[needed - 1].saturating_add(u64::from(*notice_days) * DAY_MS))
     });
     let ends_at = match (end_date, ended_by) {

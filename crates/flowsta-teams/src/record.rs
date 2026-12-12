@@ -331,10 +331,8 @@ impl State {
         // A count is never made smaller here: where fewer people can say
         // yes than the agreement asks for, nobody's yes is enough, and
         // the team changes who can.
-        let needed = match rule.needed {
-            Needed::All => could,
-            Needed::Count(count) => count as usize,
-        };
+        // A share is of the people who can say yes, as they are now.
+        let needed = rule.needed.of(could);
         (counted, needed, all)
     }
 
@@ -499,8 +497,8 @@ impl State {
     pub fn confirmations(&self, stage: &Later) -> usize {
         match &stage.when {
             When::Confirmed { needed: Needed::Count(count), .. } => *count as usize,
-            When::Confirmed { by: WhoMayPause::Named { roles, people }, .. } if roles.is_empty() => people.len(),
-            When::Confirmed { .. } => self.may_confirm(stage).len(),
+            When::Confirmed { by: WhoMayPause::Named { roles, people }, needed } if roles.is_empty() => needed.of(people.len()),
+            When::Confirmed { needed, .. } => needed.of(self.may_confirm(stage).len()),
             _ => 0,
         }
     }
@@ -690,10 +688,7 @@ impl State {
 
     fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
         let holders: Vec<&Member> = self.holders(ask.may).into_iter().filter(|m| Some(m.did.as_str()) != ask.except).collect();
-        let needed = match ask.needed {
-            Needed::All => holders.len(),
-            Needed::Count(count) => (count as usize).min(holders.len()),
-        };
+        let needed = ask.needed.of(holders.len()).min(holders.len());
         let counts: Vec<&&Member> = holders.iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).collect();
         let have = counts.iter().filter(|m| agreed.contains(&m.did)).count();
         (have, needed, counts.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect())
@@ -1249,10 +1244,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             let holders = state.holders(May::Sign);
             let mut times: Vec<u64> = entry.signatures.iter().filter(|s| holders.iter().any(|m| m.did == s.signer)).map(|s| s.at).collect();
             times.sort();
-            let needed = match rules.needed(May::Sign) {
-                Some(Needed::Count(count)) => (count as usize).min(holders.len()),
-                _ => holders.len(),
-            };
+            let needed = rules.needed(May::Sign).unwrap_or(Needed::All).of(holders.len()).min(holders.len());
             let at = times.get(needed.saturating_sub(1)).or(times.last()).copied().unwrap_or(proposal.at);
             next.acted.push(Acted { agreement: agreement.clone(), does: *does, at, number: entry.number });
         }

@@ -2489,3 +2489,66 @@ fn a_stage_coming_into_force_ends_what_stood_under_the_rules_before_it() {
     assert!(registered.standing.is_empty(), "a yes stood under the rules it was given under");
     assert_eq!(registered.asks_from, said.hash(), "and what was asked under them is put again");
 }
+
+#[test]
+fn a_count_can_be_a_share_of_the_people_who_may_as_they_are_on_the_day() {
+    use format::Share;
+    let of = |share: Share| [0usize, 1, 2, 3, 4, 5, 6, 8, 9].map(|people| share.of(people));
+    assert_eq!(of(Share::MoreThanHalf), [0, 1, 2, 2, 3, 3, 4, 5, 5]);
+    assert_eq!(of(Share::TwoThirds), [0, 1, 2, 2, 3, 4, 4, 6, 6]);
+    assert_eq!(of(Share::ThreeQuarters), [0, 1, 2, 3, 3, 4, 5, 6, 7]);
+    for (share, word) in Share::ALL {
+        assert_eq!((share.as_str(), Share::parse(word)), (word, Some(share)));
+    }
+
+    // Three owners: changing the agreement takes more than half of them, removing someone two thirds.
+    let (document, _, start) = team(&[&SAM, &DANA, &NED], &[&ERIN], json!({ "needed": { "change_agreement": "more_than_half", "remove_member": "two_thirds" } }));
+    assert_eq!(format!("{:?}", start.rules.needed(May::ChangeAgreement)), "Some(Share(MoreThanHalf))");
+    let renamed = || {
+        let mut next = document.clone();
+        next["replaces"] = json!(start.rules.hash);
+        next["title"] = json!("Acme Ltd");
+        Act::ChangeAgreement { document: next }
+    };
+    assert!(go(&start, &change(&start, renamed(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    assert_eq!((start.progress(&renamed(), &[did(&SAM)]).have, start.progress(&renamed(), &[did(&SAM)]).needed), (1, 2));
+    assert_eq!(go(&start, &change(&start, renamed(), &SAM, &[&SAM, &NED], &SAM)).unwrap().rules.title, "Acme Ltd");
+    let remove = |who: &[u8; 32]| Act::Remove { member: did(who) };
+    assert!(go(&start, &change(&start, remove(&ERIN), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    assert!(go(&start, &change(&start, remove(&ERIN), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
+    // The one being removed is not among those counted: two thirds of the two others is both.
+    assert!(go(&start, &change(&start, remove(&NED), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    // The share is of the people there are on the day: with a fourth owner, more than half is three.
+    let four = go(&start, &change(&start, add(&MIA, "owner"), &SAM, &[&SAM, &MIA], &SAM)).unwrap();
+    let again = {
+        let mut next = document.clone();
+        next["replaces"] = json!(four.rules.hash);
+        next["title"] = json!("Acme Ltd");
+        Act::ChangeAgreement { document: next }
+    };
+    assert!(go(&four, &change(&four, again, &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("2 of 3 signed"));
+
+    // A word that is not one of the shares is refused, and the refusal names them.
+    let mut wrong = document.clone();
+    wrong["blocks"][2]["custom"]["needed"]["change_agreement"] = json!("most");
+    assert!(rules(&wrong).unwrap_err().iter().any(|problem| problem.to_string().contains("more_than_half")));
+
+    // Asking for a larger share only takes away; a smaller one, or a number in place of a share, does not.
+    let with = |count: Value| rules(&agreement(&[&SAM, &DANA, &NED], &[&ERIN], json!({ "needed": { "change_agreement": count } }))).unwrap().0;
+    assert!(with(json!("more_than_half")).tightened_by(&with(json!("two_thirds"))));
+    assert!(with(json!("three_quarters")).tightened_by(&with(json!("all"))));
+    assert!(!with(json!("two_thirds")).tightened_by(&with(json!("more_than_half"))));
+    assert!(!with(json!("all")).tightened_by(&with(json!("three_quarters"))));
+    assert!(!with(json!("more_than_half")).tightened_by(&with(json!(3))) && !with(json!(1)).tightened_by(&with(json!("three_quarters"))));
+
+    // A later stage confirmed by a share of every person: more than half of three is two, owners or not.
+    let by_share = |by: Value, needed: &str| json!([stage("cooperative", json!({ "confirmed_by": by, "needed": needed }), with_a_say())]);
+    let state = team_with_later(&[&SAM], &[&DANA, &ERIN], by_share(json!("every_person"), "more_than_half"));
+    assert_eq!(state.confirmations(&state.rules.later[0]), 2);
+    assert!(go(&state, &change(&state, happened(&state, "cooperative"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 confirmed"));
+    assert!(go(&state, &change(&state, happened(&state, "cooperative"), &DANA, &[&DANA, &ERIN], &DANA)).unwrap().is_owner(&did(&ERIN)));
+    // Of people named alone, the share is of all of them, in the team or not.
+    let named = team_with_later(&[&SAM], &[&DANA, &ERIN], by_share(json!({ "people": [did(&DANA), did(&ERIN), did(&MIA), did(&NED)] }), "three_quarters"));
+    assert_eq!(named.confirmations(&named.rules.later[0]), 3);
+    assert!(go(&named, &change(&named, happened(&named, "cooperative"), &DANA, &[&DANA, &ERIN], &DANA)).unwrap_err().contains("2 of 3 confirmed"));
+}
