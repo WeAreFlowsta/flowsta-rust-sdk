@@ -39,13 +39,17 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     }
     let mut stated = json!({
         "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "sign": 1, "tighten": "all" },
-        "if_an_owner_cannot_act": { "others_after_days": 30 }
+        "if_an_owner_cannot_act": { "others_after_days": 30 },
+        "pause": { "ais": "every_person" }
     });
     for (kind, count) in who_may.get("needed").and_then(Value::as_object).into_iter().flatten() {
         stated["needed"][kind] = count.clone();
     }
     if let Some(choice) = who_may.get("if_an_owner_cannot_act") {
         stated["if_an_owner_cannot_act"] = choice.clone();
+    }
+    if let Some(pause) = who_may.get("pause") {
+        stated["pause"] = pause.clone();
     }
     let who_may = stated;
     json!({
@@ -239,7 +243,7 @@ fn a_teams_agreement_is_never_silent() {
     let no_who_may = left_out(&|d| {
         d["blocks"].as_array_mut().unwrap().remove(2);
     });
-    assert_eq!(no_who_may.len(), 8, "{no_who_may:#?}");
+    assert_eq!(no_who_may.len(), 9, "{no_who_may:#?}");
     // An answer that is written and does not read has one sentence, not two.
     let unread = left_out(&|d| d["blocks"][3]["custom"]["when_ended"] = json!("burn"));
     assert_eq!(unread.len(), 1, "{unread:#?}");
@@ -841,7 +845,7 @@ fn any_order_of_the_same_changes_reads_the_same() {
 fn a_role_can_carry_an_apps_own_powers() {
     const VOTE: &str = "app:proofpoll:vote";
     const SEE: &str = "app:proofpoll:see_results";
-    let mut document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "tighten": 1 } }));
+    let mut document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "tighten": 1 }, "pause": { "ais": "every_person", "tools": "every_person" } }));
     document["blocks"][1]["custom"]["roles"]["owner"].as_array_mut().unwrap().extend([json!(VOTE), json!(SEE), json!("app:proofpoll:create_poll")]);
     document["blocks"][1]["custom"]["roles"]["member"].as_array_mut().unwrap().extend([json!(VOTE), json!(SEE)]);
     document["blocks"][1]["custom"]["roles"]["observer"] = json!(["read", SEE]);
@@ -892,6 +896,7 @@ fn a_group_needs_no_setup() {
     let people = dids(&[&SAM, &DANA, &ERIN]);
     let document = group_agreement("Friday football", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &["app:notes:pin".to_string()]);
     let start = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap();
+    assert_eq!((&start.rules.pause.ais, start.rules.pause.tools.as_ref()), (&WhoMayPause::EveryPerson, Some(&WhoMayPause::EveryPerson)));
     assert_eq!(start.rules.title, "Friday football");
     let erin = start.membership(&did(&ERIN), T0).unwrap();
     assert_eq!((erin.roles.clone(), erin.app_may.clone()), (vec!["member".to_string()], vec!["app:notes:pin".to_string()]));
@@ -1162,6 +1167,8 @@ fn a_change_reads_back_as_it_was_written() {
         Act::EndTeam,
         Act::PauseAi { ai: did(&BOT) },
         Act::ResumeAi { ai: did(&BOT) },
+        Act::PauseTool { tool: "app:your-own-ai:gcloud".into() },
+        Act::ResumeTool { tool: "app:your-own-ai".into() },
         Act::RenewAi { ai: did(&BOT), until: T0 + DAY_MS },
         Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)) },
         Act::ReplaceStart { owner: did(&SAM), takes: None },
@@ -1233,7 +1240,7 @@ fn the_schemas_name_what_the_checker_reads() {
     assert_eq!(defs["who_may"]["properties"]["if_an_owner_cannot_act"]["oneOf"].as_array().unwrap().len(), 2, "the other owners, or a named person");
 
     // The example the schema describes reads, with every member it lists.
-    let who_may = json!({ "needed": { "remove_member": 1, "change_agreement": "all", "tighten": 1 }, "if_an_owner_cannot_act": { "others_after_days": 30 } });
+    let who_may = json!({ "needed": { "remove_member": 1, "change_agreement": "all", "tighten": 1 }, "if_an_owner_cannot_act": { "others_after_days": 30 }, "pause": { "ais": { "roles": ["owner"] }, "tools": "every_person", "for": { "app:proofpoll": { "people": [did(&ERIN)] } } } });
     let mut document = agreement(&[&SAM], &[&ERIN], who_may);
     document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
     document["blocks"][1]["custom"]["open_to_ais"] = json!(["app:proofpoll:vote"]);
@@ -1241,7 +1248,12 @@ fn the_schemas_name_what_the_checker_reads() {
     let (read, _) = rules(&document).expect("the agreement reads");
     assert_eq!((read.keep_days, read.added, read.received, read.when_ended, read.open_to_ais.len()), (Some(2555), Added::GoesWithThem, Rights::NoRights, Rights::NoRights, 1));
     // The schema requires every answer the checker requires, and lists the same choices.
-    assert_eq!(list(&defs["who_may"]["required"]), ["needed", "if_an_owner_cannot_act"]);
+    assert_eq!(list(&defs["who_may"]["required"]), ["needed", "if_an_owner_cannot_act", "pause"]);
+    assert_eq!(list(&defs["who_may"]["properties"]["pause"]["required"]), ["ais"]);
+    assert_eq!(defs["who_may"]["properties"]["pause"]["properties"]["for"]["maxProperties"], MAX_PAUSE_ANSWERS);
+    assert_eq!((defs["who_may_pause"]["oneOf"][1]["properties"]["roles"]["maxItems"].clone(), defs["who_may_pause"]["oneOf"][1]["properties"]["people"]["maxItems"].clone()), (json!(MAX_ROLES), json!(MAX_MEMBERS)));
+    assert_eq!(read.pause.for_tool("app:proofpoll:vote"), Some(&WhoMayPause::Named { roles: Vec::new(), people: vec![did(&ERIN)] }));
+    assert_eq!((read.pause.for_tool("app:other:tool"), &read.pause.ais), (Some(&WhoMayPause::EveryPerson), &WhoMayPause::Named { roles: vec!["owner".into()], people: Vec::new() }));
     assert_eq!(list(&defs["keeping"]["required"]), ["added", "received", "when_ended", "keep_days"]);
     assert_eq!(list(&defs["keeping"]["properties"]["added"]["enum"]), Added::ALL.map(|added| added.as_str().to_string()));
     for key in ["received", "when_ended"] {
@@ -1267,6 +1279,7 @@ fn the_schemas_name_what_the_checker_reads() {
         "until" => json!(T0),
         "document" => json!({}),
         "does" => json!("sign"),
+        "tool" => json!("app:proofpoll"),
         _ => json!("ab".repeat(32)),
     };
     let kinds = change_schema["properties"]["change"]["oneOf"].as_array().unwrap();
@@ -1283,7 +1296,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 15);
+    assert_eq!(kinds.len(), 17);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
@@ -1424,4 +1437,208 @@ fn a_copy_of_a_change_with_its_signatures_taken_out_does_not_stand_in_its_place(
     let record = read(&document, &signed, &[stripped.clone(), unplaced, stripped], &[], &NoRecords, &|_| None).unwrap();
     assert_eq!((record.applied.len(), record.set_aside.len()), (0, 1));
     assert!(record.state.member(&did(&NED)).is_none());
+}
+
+/// A team with a tool in two parts and a poll app, and what `pause` says.
+fn team_with_tools(pause: Value) -> State {
+    let mut document = agreement(&[&SAM], &[&ERIN, &NED], json!({ "pause": pause }));
+    let roles = &mut document["blocks"][1]["custom"]["roles"];
+    roles["owner"].as_array_mut().unwrap().extend([json!("app:your-own-ai:gcloud:deploy_staging"), json!("app:your-own-ai:gcloud:deploy_prod"), json!("app:proofpoll:vote")]);
+    roles["member"].as_array_mut().unwrap().extend([json!("app:your-own-ai:gcloud:deploy_staging"), json!("app:proofpoll:vote")]);
+    roles["ops"] = json!(["read", "app:your-own-ai:gcloud:deploy_staging", "app:your-own-ai:gcloud:deploy_prod"]);
+    roles["editor"] = json!(["add_member", "give_role", "read", "contribute", "app:your-own-ai:gcloud:deploy_staging", "app:your-own-ai:gcloud:deploy_prod"]);
+    document["blocks"][1]["custom"]["open_to_ais"] = json!(["app:your-own-ai:gcloud:deploy_staging", "app:proofpoll:vote"]);
+    document["blocks"][0]["roles"]["ops"] = json!([did(&DANA)]);
+    document["blocks"][0]["roles"]["editor"] = json!([did(&MIA)]);
+    found(&document, &signed(&document, &[&SAM, &ERIN, &NED, &DANA, &MIA]), &NoRecords).expect("the team is founded")
+}
+
+#[test]
+fn the_agreement_says_who_may_pause_an_ai_or_a_tool() {
+    const STAGING: &str = "app:your-own-ai:gcloud:deploy_staging";
+    const PROD: &str = "app:your-own-ai:gcloud:deploy_prod";
+    const VOTE: &str = "app:proofpoll:vote";
+    // Ops may pause an AI; ops and Ned by name may pause a tool; the poll
+    // app has its own answer: anyone.
+    let start = team_with_tools(json!({ "ais": { "roles": ["ops"] }, "tools": { "roles": ["ops"], "people": [did(&NED)] }, "for": { "app:proofpoll": "every_person" } }));
+    let by = |state: &State, act: Act, who: &[u8; 32]| go(state, &change(state, act, who, &[who], who));
+    let names = |members: Vec<&Member>| -> Vec<String> {
+        let mut all: Vec<String> = members.iter().map(|m| m.did.clone()).collect();
+        all.sort();
+        all
+    };
+    let sorted = |seeds: &[&[u8; 32]]| {
+        let mut all = dids(seeds);
+        all.sort();
+        all
+    };
+
+    // Erin's own AI joins, answering to her.
+    let with_ai = go(&start, &change(&start, add_ai(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    let bot = with_ai.member(&did(&BOT)).unwrap();
+    // Who may pause it: ops by the agreement; Erin because she answers for
+    // it and Sam because he may change the agreement, whatever it says.
+    assert_eq!(names(with_ai.may_pause_ai(bot)), sorted(&[&DANA, &ERIN, &SAM]));
+    assert!(by(&with_ai, Act::PauseAi { ai: did(&BOT) }, &NED).unwrap_err().contains("says who may pause an AI"));
+    assert!(by(&with_ai, Act::PauseAi { ai: did(&BOT) }, &MIA).unwrap_err().contains("says who may pause an AI"));
+    for who in [&DANA, &ERIN, &SAM] {
+        assert!(by(&with_ai, Act::PauseAi { ai: did(&BOT) }, who).unwrap().member(&did(&BOT)).unwrap().paused.is_some());
+    }
+    // Lifted by whoever paused it, or someone who may change the
+    // agreement; not by another person who could have paused it, and not
+    // by Mia, who may give roles but does not hold all the AI holds (the
+    // poll app's vote).
+    let paused = by(&with_ai, Act::PauseAi { ai: did(&BOT) }, &DANA).unwrap();
+    for who in [&ERIN, &MIA] {
+        assert!(by(&paused, Act::ResumeAi { ai: did(&BOT) }, who).unwrap_err().contains("resumed by"));
+    }
+    for who in [&DANA, &SAM] {
+        assert!(by(&paused, Act::ResumeAi { ai: did(&BOT) }, who).unwrap().member(&did(&BOT)).unwrap().paused.is_none());
+    }
+    // The pauser is removed: the pause stands, and an owner lifts it.
+    let gone = by(&paused, Act::Remove { member: did(&DANA) }, &SAM).unwrap();
+    assert!(gone.member(&did(&BOT)).unwrap().paused.is_some());
+    assert!(by(&gone, Act::ResumeAi { ai: did(&BOT) }, &SAM).unwrap().member(&did(&BOT)).unwrap().paused.is_none());
+    // An AI pauses nothing, another AI included.
+    assert!(by(&with_ai, Act::PauseAi { ai: did(&BOT) }, &BOT).unwrap_err().contains("An AI proposed"), "an AI proposes no change");
+
+    // A tool: ops and Ned by the agreement, Sam always. Not Erin, not Mia.
+    assert_eq!(names(start.may_pause_tool("app:your-own-ai:gcloud")), sorted(&[&DANA, &NED, &SAM]));
+    assert_eq!(names(start.may_pause_tool("app:proofpoll")).len(), 5);
+    assert_eq!(names(start.may_pause_tool("app:proofpoll:vote")).len(), 5, "its app's answer covers it");
+    let gcloud_again = || Act::PauseTool { tool: "app:your-own-ai:gcloud".into() };
+    let gcloud = gcloud_again();
+    assert!(by(&start, gcloud.clone(), &ERIN).unwrap_err().contains("says who may pause this tool"));
+    let mut pause = change(&start, gcloud.clone(), &NED, &[&NED], &NED);
+    pause.proposal.note = Some("It deployed the wrong branch.".into());
+    let hash = pause.proposal.hash();
+    pause.signatures = vec![sign(&NED, &sign_text(&start.team, &hash, &did(&NED), pause.proposal.at + 1), pause.proposal.at + 1)];
+    pause.placed = sign(&NED, &place_text(&start.team, &hash, &start.head, 1, &did(&NED), pause.proposal.at + 2), pause.proposal.at + 2);
+    let stopped = go(&start, &pause).unwrap();
+    assert_eq!(stopped.tool_paused(PROD), Some(&Paused { by: did(&NED), why: Some("It deployed the wrong branch.".into()) }));
+    // Nobody holds any part of it while it is paused, person or AI; the
+    // rest of what they hold is untouched.
+    assert_eq!(stopped.membership(&did(&DANA), T0).unwrap().app_may, Vec::<String>::new());
+    assert_eq!(stopped.membership(&did(&SAM), T0).unwrap().app_may, [VOTE]);
+    assert_eq!(start.membership(&did(&SAM), T0).unwrap().app_may, [VOTE, PROD, STAGING]);
+    assert!(stopped.membership(&did(&SAM), T0).unwrap().may.contains(&May::ChangeAgreement));
+    assert_eq!((stopped.tool_paused(VOTE), stopped.tool_paused("app:your-own-ai:gcloudx:deploy")), (None, None));
+    // Not twice; and a pause of one part, or of the whole app, stands beside it.
+    assert!(by(&stopped, gcloud, &SAM).unwrap_err().contains("already paused"));
+    assert!(by(&start, Act::PauseTool { tool: "app:nobody:tool".into() }, &SAM).unwrap_err().contains("No role in the team"));
+    let app_too = by(&stopped, Act::PauseTool { tool: "app:your-own-ai".into() }, &SAM).unwrap();
+    assert_eq!(app_too.paused_tools.len(), 2);
+    // Resumed by Ned who paused it, by Mia who may give roles and holds
+    // every power of it, by Sam; not by Dana, who holds it all but gives
+    // no roles.
+    let resume = Act::ResumeTool { tool: "app:your-own-ai:gcloud".into() };
+    assert!(by(&stopped, resume.clone(), &DANA).unwrap_err().contains("resumed by"));
+    for who in [&NED, &MIA, &SAM] {
+        assert_eq!(by(&stopped, resume.clone(), who).unwrap().membership(&did(&DANA), T0).unwrap().app_may, [PROD, STAGING]);
+    }
+    assert!(by(&start, resume.clone(), &SAM).unwrap_err().contains("not paused"));
+    // Resuming one of two pauses leaves the other holding.
+    let one_left = by(&app_too, resume, &SAM).unwrap();
+    assert!(one_left.tool_paused(PROD).is_some() && one_left.paused_tools.len() == 1);
+    // Mia may give roles but holds no vote: the poll app is not hers to resume.
+    let polls = by(&start, Act::PauseTool { tool: "app:proofpoll".into() }, &ERIN).unwrap();
+    assert!(by(&polls, Act::ResumeTool { tool: "app:proofpoll".into() }, &MIA).unwrap_err().contains("resumed by"));
+    // An AI pauses nothing, and while a tool is paused holds no part of it.
+    assert!(by(&with_ai, Act::PauseTool { tool: "app:proofpoll".into() }, &BOT).unwrap_err().contains("An AI proposed"));
+    assert_eq!(with_ai.membership(&did(&BOT), T0).unwrap().app_may, [VOTE, STAGING]);
+    let ai_stopped = by(&with_ai, gcloud_again(), &NED).unwrap();
+    assert_eq!(ai_stopped.membership(&did(&BOT), T0).unwrap().app_may, [VOTE]);
+    // A website shown the membership reads what is left, not what the roles list.
+    let head = Head { team: ai_stopped.team.clone(), head: ai_stopped.head.clone(), number: ai_stopped.number, signed: sign(&SAM, &head_text(&ai_stopped.team, ai_stopped.number, &ai_stopped.head, &did(&SAM), T0), T0) };
+    assert_eq!(check_shown(&ai_stopped, &did(&DANA), &head, T0, &NoRecords).unwrap().app_may, Vec::<String>::new());
+    // What does not name a tool pauses nothing, however the change was built.
+    for bad in ["app", "app:your-own-ai:gcloud:deploy_prod", ""] {
+        assert!(by(&start, Act::PauseTool { tool: bad.into() }, &SAM).unwrap_err().contains("names no tool"), "{bad}");
+    }
+
+    // The nearest answer is the one read, for a tool or for a power of it.
+    let near = team_with_tools(json!({ "ais": "every_person", "tools": "every_person", "for": { "app:your-own-ai:gcloud": { "roles": ["owner"] } } }));
+    assert_eq!(near.rules.pause.for_tool(PROD), Some(&WhoMayPause::Named { roles: vec!["owner".into()], people: vec![] }));
+    assert_eq!(near.rules.pause.for_tool("app:your-own-ai:files"), Some(&WhoMayPause::EveryPerson));
+    assert_eq!(names(near.may_pause_tool("app:your-own-ai:gcloud")), sorted(&[&SAM]));
+    // Pausing everything an app does takes being allowed to pause each of
+    // its tools: the stricter answer for one is not gone round.
+    assert_eq!(names(near.may_pause_tool("app:your-own-ai")), sorted(&[&SAM]));
+    assert!(by(&near, Act::PauseTool { tool: "app:your-own-ai".into() }, &ERIN).unwrap_err().contains("says who may pause this tool"));
+    assert_eq!(names(near.may_pause_tool("app:proofpoll")).len(), 5);
+
+    // A person named who is not in the team is nobody until they join.
+    let later = team_with_tools(json!({ "ais": { "people": [did(&DEVICE)] }, "tools": { "people": [did(&DEVICE)] } }));
+    assert_eq!(names(later.may_pause_tool("app:proofpoll")), sorted(&[&SAM]));
+    let joined = go(&later, &change(&later, add(&DEVICE, "member"), &SAM, &[&SAM, &DEVICE], &SAM)).unwrap();
+    assert_eq!(names(joined.may_pause_tool("app:proofpoll")), sorted(&[&DEVICE, &SAM]));
+
+    // A new agreement that names a role the team lacks under pause is
+    // refused; one that drops a paused tool's powers drops its pause.
+    let next = |state: &State, edit: &dyn Fn(&mut Value)| {
+        let mut document = agreement(&[&SAM], &[&ERIN, &NED], json!({ "pause": { "ais": "every_person", "tools": "every_person" } }));
+        document["blocks"][1]["custom"]["roles"]["ops"] = json!(["read"]);
+        document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "give_role", "read", "contribute"]);
+        document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
+        document["blocks"][1]["custom"]["open_to_ais"] = json!(["app:proofpoll:vote"]);
+        document["blocks"][0]["roles"]["ops"] = json!([did(&DANA)]);
+        document["blocks"][0]["roles"]["editor"] = json!([did(&MIA)]);
+        document["replaces"] = json!(state.rules.hash);
+        edit(&mut document);
+        go(state, &change(state, Act::ChangeAgreement { document }, &SAM, &[&SAM], &SAM))
+    };
+    assert!(next(&stopped, &|document| document["blocks"][2]["custom"]["pause"]["tools"] = json!({ "roles": ["captain"] })).unwrap_err().contains("names the role captain"));
+    let both = by(&stopped, Act::PauseTool { tool: "app:proofpoll".into() }, &SAM).unwrap();
+    let dropped = next(&both, &|_| ()).unwrap();
+    assert_eq!(dropped.paused_tools.iter().map(|(tool, _)| tool.as_str()).collect::<Vec<_>>(), ["app:proofpoll"]);
+}
+
+#[test]
+fn who_may_pause_is_never_left_unsaid() {
+    let says = |pause: Value| -> String {
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+        document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
+        match pause {
+            Value::Null => document["blocks"][2]["custom"].as_object_mut().unwrap().remove("pause").map(|_| ()).unwrap(),
+            pause => document["blocks"][2]["custom"]["pause"] = pause,
+        }
+        rules(&document).map(|_| String::new()).unwrap_or_else(|problems| problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" | "))
+    };
+    assert_eq!(says(json!({ "ais": "every_person", "tools": { "roles": ["owner"] } })), "");
+    // Each answer left out is asked for, saying what to write.
+    let none = says(Value::Null);
+    assert!(none.contains("pause.ais: is missing") && none.contains("pause.tools: is missing") && none.contains("every_person"), "{none}");
+    assert!(says(json!({ "ais": "every_person" })).contains("pause.tools: is missing"));
+    // With no power of an app's own in any role, tools need no answer.
+    assert!(rules(&agreement(&[&SAM], &[&ERIN], json!({}))).is_ok());
+    // An answer that does not read is said once; nobody and a role the team lacks are refused.
+    for bad in [json!("anyone"), json!({}), json!({ "roles": [] }), json!({ "people": ["sam"] }), json!({ "roles": ["owner"], "also": 1 }), json!({ "roles": ["owner", "owner"] })] {
+        let said = says(json!({ "ais": bad, "tools": "every_person" }));
+        assert!(said.contains("pause.ais: must be") && !said.contains(" | "), "one sentence: {said}");
+    }
+    // The same for the whole of it, and for an answer under "for".
+    for bad in [json!("every_person"), json!([])] {
+        let said = says(bad);
+        assert!(said.contains("pause: must be an object") && !said.contains(" | "), "one sentence: {said}");
+    }
+    let said = says(json!({ "ais": "every_person", "tools": "every_person", "for": { "app:proofpoll": "anyone" } }));
+    assert!(said.contains("pause.for.app:proofpoll: must be") && !said.contains(" | "), "{said}");
+    let many: serde_json::Map<String, Value> = (0..=MAX_PAUSE_ANSWERS).map(|n| (format!("app:a{n}"), json!("every_person"))).collect();
+    assert!(says(json!({ "ais": "every_person", "tools": "every_person", "for": many })).contains("at most 64 tools"));
+    // A role named with no roles block to read it against is one mistake, said where it is.
+    let mut bare = agreement(&[&SAM], &[&ERIN], json!({ "pause": { "ais": { "roles": ["owner"] } } }));
+    bare["blocks"].as_array_mut().unwrap().remove(1);
+    assert!(!rules(&bare).unwrap_err().iter().any(|p| p.says.contains("names the role")));
+    assert!(says(json!({ "ais": { "roles": ["captain"] }, "tools": "every_person" })).contains("names the role captain"));
+    assert!(says(json!({ "ais": "every_person", "tools": "every_person", "for": { "proofpoll": "every_person" } })).contains("is not a tool"));
+    assert!(says(json!({ "ais": "every_person", "tools": "every_person", "everyone": true })).contains("is not something"));
+    // A change to who may pause is a change of the agreement like any other, not a tightening.
+    let (old, _) = rules(&agreement(&[&SAM], &[&ERIN], json!({}))).unwrap();
+    let (new, _) = rules(&agreement(&[&SAM], &[&ERIN], json!({ "pause": { "ais": { "roles": ["owner"] } } }))).unwrap();
+    assert!(!old.tightened_by(&new) && old.tightened_by(&old.clone()));
+    // The grammar: an app's own power, or a part of one of its tools; what a pause names.
+    for (text, power, tool) in [("app:proofpoll:vote", true, true), ("app:your-own-ai:gcloud:deploy_prod", true, false), ("app:proofpoll", false, true), ("app:a:b:c:d", false, false), ("app:proofpoll:", false, false), ("app::vote", false, false), ("app:proofpoll:Vote", false, false), ("tool:proofpoll:vote", false, false)] {
+        assert_eq!((is_app_power(text), is_tool(text)), (power, tool), "{text}");
+    }
+    assert!(under("app:a:b:c", "app:a:b") && under("app:a:b:c", "app:a") && under("app:a:b", "app:a:b") && !under("app:a:bc:d", "app:a:b") && !under("app:ab:c", "app:a"));
 }

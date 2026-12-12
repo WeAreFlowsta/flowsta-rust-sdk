@@ -55,8 +55,16 @@
 //!   can hold only [`May::open_to_an_ai`] powers; it cannot own, change or
 //!   end the team, add or remove members, give roles or sign for the team;
 //!   its signature never counts toward "k of n"; it never proposes a
-//!   change. Any person in the team can pause it. None of this is a
-//!   setting: no agreement can switch it off.
+//!   change. None of this is a setting: no agreement can switch it off.
+//! - **The agreement says who may pause.** An AI, or a tool the team
+//!   uses, is paused by the people the agreement names: roles, people by
+//!   name, or every person ([`Pause`]). Whoever answers for an AI can
+//!   always pause it, and whoever may change the agreement can always
+//!   pause an AI or a tool ([`State::may_pause_ai`],
+//!   [`State::may_pause_tool`]). A paused tool is held by nobody until it
+//!   is resumed ([`State::tool_paused`]). It is resumed by whoever paused
+//!   it, by someone who may give roles and holds all of it themselves, or
+//!   by whoever may change the agreement. An AI pauses nothing.
 //! - **Two changes at the same moment have one outcome.** Each placed
 //!   change names the one before it. When two name the same one, the one
 //!   more people's devices have vouched for goes first, then the one that
