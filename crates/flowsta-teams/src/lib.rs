@@ -21,7 +21,7 @@
 //!   reads each role's powers from a closed list ([`May`]) and how many
 //!   must sign each kind of change. [`apply`] refuses a change its signers
 //!   could not make. Nobody gives, or takes away, a role that may do more
-//!   than their own.
+//!   than their own under the rules in force.
 //! - **A member holds one or more roles** and may do whatever any of them
 //!   allows. A role is given beside the ones held ([`Act::GiveRole`]) and
 //!   taken away again ([`Act::TakeRole`]); anyone gives up a role of their
@@ -37,6 +37,20 @@
 //!   and no change is applied that would leave a team that goes on with no
 //!   owner ([`State::has_owner`]). The last owner hands the role on first,
 //!   or ends the team.
+//! - **An agreement may say what changes later, and when.** Stages
+//!   ([`Later`]) are rules everyone signed at the start that come into
+//!   force when something happens ([`When`]): a date, read from the
+//!   public seal of the change that says it has come
+//!   ([`Act::Happened`]); the team reaching a number of people, which
+//!   takes effect by itself with the change that brings it there (so
+//!   whoever may add a member decides when); or the people the agreement
+//!   names confirming something outside the team (people by name, or
+//!   roles that may change the agreement). Nobody signs again for
+//!   a stage. The stages run one way, in the order the agreement lists
+//!   them: once one is in force, one listed before it that never came no
+//!   longer comes ([`State::to_come`]). A stage is held to what a new
+//!   agreement is held to, and a new version of the agreement starts its
+//!   own stages.
 //! - **Leaving is in the rules from the start,** and the same however
 //!   someone goes: whether the team keeps what they added and whether they
 //!   may keep a copy ([`Added`]), and whether they may keep what they had

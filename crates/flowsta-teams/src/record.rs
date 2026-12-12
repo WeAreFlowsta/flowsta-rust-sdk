@@ -2,7 +2,7 @@
 //! who is a member once they are all applied.
 
 use crate::change::{ask_text, head_text, place_text, sign_text, yes_text, Act, Entry, Kind, Signature};
-use crate::rules::{is_app_power, is_tool, rules, under, AskRule, How, IfAnOwnerCannotAct, May, Rules, ThoseWhoAnswer, WhoMayPause, MAX_MEMBERS};
+use crate::rules::{is_app_power, is_tool, rules, under, AskRule, How, IfAnOwnerCannotAct, Later, May, Rules, ThoseWhoAnswer, When, WhoMayPause, MAX_LATER, MAX_MEMBERS};
 use sha2::{Digest, Sha256};
 use flowsta_agreements as format;
 use flowsta_certificates::{Records, CLOCK_ALLOWANCE_MS};
@@ -125,6 +125,11 @@ pub struct State {
     /// standing yes, only when what it names is this as the history
     /// stands ([`check_asked`], [`State::check_standing`]).
     pub asks_from: String,
+    /// The later stages of the agreement that have come into force, in
+    /// the order they did: each stage's name, and the hash of the change
+    /// it came with (the team's id for one in force from the start). The
+    /// last one's rules are [`State::rules`].
+    pub happened: Vec<(String, String)>,
     /// The proposals already applied, so none is applied twice.
     done: Vec<String>,
     /// Proposals taken back, each with who took it back.
@@ -468,6 +473,105 @@ impl State {
         }
     }
 
+    /// The later stages that can still come into force: those the
+    /// agreement lists after the furthest one that has. The stages run
+    /// one way, in the agreement's order: once one is in force, any
+    /// listed before it that never came is passed over for good, so an
+    /// earlier stage's rules never take the place of a later one's.
+    pub fn to_come(&self) -> Vec<&Later> {
+        let passed = self.rules.later.iter().rposition(|stage| self.happened.iter().any(|(id, _)| *id == stage.id)).map_or(0, |at| at + 1);
+        self.rules.later.iter().skip(passed).collect()
+    }
+
+    /// The people whose word brings this stage into force, for one that
+    /// waits on being confirmed; nobody for any other.
+    pub fn may_confirm(&self, stage: &Later) -> Vec<&Member> {
+        match &stage.when {
+            When::Confirmed { by, .. } => self.named_to_pause(Some(by)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many confirmations bring this stage into force. The number
+    /// is never made smaller when few can confirm; "all" of people named
+    /// alone is every one of them, in the team or not, so one who has
+    /// not joined, or has left, is not confirmed around.
+    pub fn confirmations(&self, stage: &Later) -> usize {
+        match &stage.when {
+            When::Confirmed { needed: Needed::Count(count), .. } => *count as usize,
+            When::Confirmed { by: WhoMayPause::Named { roles, people }, .. } if roles.is_empty() => people.len(),
+            When::Confirmed { .. } => self.may_confirm(stage).len(),
+            _ => 0,
+        }
+    }
+
+    /// The team with this stage in force, `at` the change it came with.
+    /// `None` when the team could not go on under it: nobody left who
+    /// could change its agreement, or add a member; a person holding a
+    /// role it does not have; or the person it names to take over from
+    /// an owner being an owner under it. An AI the stage's
+    /// rules do not allow in the roles it holds leaves the team with it:
+    /// no stage gives an AI what no AI can hold, or more than whoever
+    /// answers for it.
+    fn entered(&self, stage: &Later, at: &str) -> Option<State> {
+        let mut next = self.clone();
+        next.rules = stage.then.clone();
+        next.rules.later = self.rules.later.clone();
+        let new = &next.rules;
+        let fits = |member: &Member| {
+            member.kind == Kind::Person
+                || (member.roles.iter().all(|role| new.open_to_an_ai(role))
+                    && member.answers_to_role.as_deref().map_or(true, |role| new.has_role(role))
+                    && new.covered(
+                        &member.roles,
+                        &match (member.answers_to.as_deref().and_then(|did| self.person(did)), &member.answers_to_role) {
+                            (Some(person), _) => person.roles.clone(),
+                            (None, Some(role)) => vec![role.clone()],
+                            (None, None) => Vec::new(),
+                        },
+                    ))
+        };
+        // What a new agreement is held to, a stage is held to as well.
+        if self.members.iter().any(|member| member.kind == Kind::Person && !member.roles.iter().all(|role| new.has_role(role))) {
+            return None;
+        }
+        if let IfAnOwnerCannotAct::Named { who, .. } = &new.if_an_owner_cannot_act {
+            if self.members.iter().any(|member| member.did == *who && new.may_of(&member.roles).contains(&May::ChangeAgreement)) {
+                return None;
+            }
+        }
+        let stay: Vec<String> = self.members.iter().filter(|member| fits(member)).map(|member| member.did.clone()).collect();
+        next.members.retain(|member| stay.contains(&member.did));
+        if next.rules.if_an_owner_cannot_act != self.rules.if_an_owner_cannot_act {
+            next.replacing.clear();
+        }
+        let held = next.rules.app_powers.clone();
+        next.paused_tools.retain(|(tool, _)| held.iter().any(|(_, powers)| powers.iter().any(|power| under(power, tool))));
+        // A yes stood under the rules it was given under, and an ask
+        // made under them is put again.
+        next.standing.clear();
+        next.asks_from = at.to_string();
+        next.happened.push((stage.id.clone(), at.to_string()));
+        (next.can_go_on() && next.has_owner()).then_some(next)
+    }
+
+    /// Brings into force the furthest stage still to come that waits on
+    /// the team's size and has it: a team that already has the people
+    /// for two stages goes straight to the later one. One the team could
+    /// not go on under stays waiting, unless a later one comes first.
+    fn settled(self, at: &str) -> State {
+        let mut state = self;
+        if state.ended {
+            return state;
+        }
+        for _ in 0..MAX_LATER {
+            let people = state.members.iter().filter(|member| member.kind == Kind::Person).count();
+            let Some(next) = state.to_come().into_iter().rev().filter(|stage| matches!(stage.when, When::People(count) if people >= count as usize)).find_map(|stage| state.entered(stage, at)) else { break };
+            state = next;
+        }
+        state
+    }
+
     /// A team must always have a person able to add members.
     fn can_go_on(&self) -> bool {
         self.ended || !self.holders(May::AddMember).is_empty()
@@ -572,7 +676,10 @@ impl State {
             Act::GiveRole { role, .. } => Ask { covers: vec![role.as_str()], ..plain(May::GiveRole) },
             Act::TakeRole { member, role } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), ..plain(May::GiveRole) },
             Act::ChangeAgreement { document } => {
-                let tightens = crate::rules::rules(document).is_ok_and(|(new, _)| rules.tightened_by(&new));
+                // With a later stage in force, the rules a new agreement
+                // starts from are not the ones it would be compared with:
+                // it is counted as any other change to the agreement.
+                let tightens = self.happened.is_empty() && crate::rules::rules(document).is_ok_and(|(new, _)| rules.tightened_by(&new));
                 Ask { needed: stated(if tightens { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) }), ..plain(May::ChangeAgreement) }
             }
             Act::EndTeam => plain(May::EndTeam),
@@ -616,6 +723,15 @@ impl State {
             if let (Some(target), Some(rule)) = (target, rule) {
                 let (counted, needed, all) = self.yes_count(rule, target, power, agreed);
                 return Progress { have: counted.len(), needed: needed.max(1), could_sign: all.into_iter().filter(|did| !agreed.contains(did)).collect(), must_sign: Vec::new(), one_must_sign: Vec::new() };
+            }
+        }
+        if let Act::Happened { event, .. } = act {
+            if let Some(stage) = self.to_come().into_iter().find(|stage| stage.id == *event) {
+                if let When::Confirmed { .. } = &stage.when {
+                    let can = self.may_confirm(stage);
+                    let needed = self.confirmations(stage);
+                    return Progress { have: can.iter().filter(|member| agreed.contains(&member.did)).count(), needed: needed.max(1), could_sign: can.iter().filter(|member| !agreed.contains(&member.did)).map(|member| member.did.clone()).collect(), must_sign: Vec::new(), one_must_sign: Vec::new() };
+                }
             }
         }
         let (have, needed, could_sign) = match self.ask(act).filter(|_| !self.alone(act, agreed)) {
@@ -669,7 +785,9 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let at = state.team.clone();
+    let state = state.settled(&at);
     if !state.can_go_on() {
         return Err("Nobody who starts this team may add a member. Give that to at least one of their roles.".into());
     }
@@ -684,9 +802,13 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
 /// what, how many must sign and what no AI can hold are all checked here.
 ///
 /// `sealed` gives the public time of the seal of a placed change, by its
-/// hash. It is asked only when a wait is being measured (an owner who
-/// cannot act): a record's own time is its writer's, so a wait runs
-/// between two public seals.
+/// hash. It is asked when a wait is being measured (an owner who cannot
+/// act) and when a change says a stage's date has come: a record's own
+/// time is its writer's, so a wait runs between two public seals and a
+/// date is read from one. Every reader must get the same time for the
+/// same change, or they would disagree on the team: give the time of
+/// one seal, chosen the same way everywhere (the earliest), and `None`
+/// until it is found.
 pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<State, String> {
     let proposal = &entry.proposal;
     let hash = proposal.hash();
@@ -939,6 +1061,39 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("Under the new agreement nobody could add members.".into());
             }
         }
+        Act::Happened { event, agreement } => {
+            // It is said of one version of the agreement: a stage of the
+            // same name in another version is another stage.
+            if *agreement != rules.hash {
+                return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
+            }
+            let stage = state.to_come().into_iter().find(|stage| stage.id == *event).ok_or(if state.happened.iter().any(|(id, _)| id == event) {
+                "That is already in force."
+            } else if rules.later.iter().any(|stage| stage.id == *event) {
+                "A stage the agreement lists after that one is in force, so that one no longer comes."
+            } else {
+                "The team's agreement names no such later stage."
+            })?;
+            match &stage.when {
+                When::People(_) => return Err("That comes into force by itself, once the team has that many people.".into()),
+                When::From(moment) => {
+                    let Some(now) = sealed(&entry.hash()) else {
+                        return Err("A date is read from the public seal of the change that says it has come, and that seal has not been found.".into());
+                    };
+                    if now < *moment {
+                        return Err("That date has not come.".into());
+                    }
+                }
+                When::Confirmed { .. } => {
+                    let can = state.may_confirm(stage);
+                    let (have, needed) = (can.iter().filter(|member| agreed.contains(&member.did)).count(), state.confirmations(stage));
+                    if can.is_empty() || have < needed {
+                        return Err(format!("{have} of {needed} confirmed it. It takes {needed} of the people the agreement names for it."));
+                    }
+                }
+            }
+            next = state.entered(stage, &entry.hash()).ok_or("The team could not go on under those rules as it stands: nobody could change its agreement or add a member, or the person they name to take over from an owner would be an owner. Change who holds which role, then say it again.")?;
+        }
         Act::EndTeam => {
             state.enough(&proposal.act, &agreed)?;
             next.ended = true;
@@ -1126,7 +1281,12 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     next.number = entry.number;
     next.head = entry.hash();
     next.done.push(hash);
-    Ok(next)
+    // A new agreement starts its own stages: none of the old one's count.
+    if matches!(proposal.act, Act::ChangeAgreement { .. }) {
+        next.happened.clear();
+    }
+    let at = entry.hash();
+    Ok(next.settled(&at))
 }
 
 /// A change that is in the history.

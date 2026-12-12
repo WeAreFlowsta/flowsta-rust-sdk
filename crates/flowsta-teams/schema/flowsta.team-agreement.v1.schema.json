@@ -264,6 +264,102 @@
               "description": "At most 2000 bytes as canonical JSON."
             }
           }
+        },
+        "later": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "Later stages of the agreement: rules everyone signs at the start, which come into force when something happens. Nobody signs again for one. Each states the team's whole rules from then on, keeps every role the agreement starts with and every role of the stages listed before it, and leaves changing the agreement with at least one role that starts with it. The stages run one way, in the order listed: once one is in force, one listed before it that never came no longer comes. A new version of the agreement starts its own stages.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "when",
+              "says",
+              "blocks"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]{1,40}$",
+                "description": "The stage's name, which a change names."
+              },
+              "says": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "description": "What happens and what then holds, in words: one line."
+              },
+              "when": {
+                "description": "What brings it into force.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "from"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991,
+                        "description": "A moment, in milliseconds since 1970. A person in the team says it has come; the public seal of that change is the clock. Among the stages that wait on a date, each is after those listed before it."
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "people"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "people": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 500,
+                        "description": "Once the team has this many people. It comes into force by itself, with the change that brings the team to that number. Among the stages that wait on the team's size, each is more than those listed before it."
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "confirmed_by",
+                      "needed"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "confirmed_by": {
+                        "description": "Who confirms that something outside the team has happened: \"every_person\", or roles and people by name. Those who confirm are people in the team: a person named who is not a member has no say until they are one. A role named is one that may change the agreement, from the start and under every stage listed before this one. An AI never confirms."
+                      },
+                      "needed": {
+                        "description": "How many of them: a whole number from 1, or \"all\". Never made smaller when few can confirm. With people alone named, no more than there are of them, and \"all\" is every one of them, in the team or not. \"all\" of roles or of every person is those in the team at the time.",
+                        "oneOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 500
+                          },
+                          {
+                            "const": "all"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "blocks": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "The roles, who_may and keeping blocks that hold from then on, each once, written as the agreement's own are. They carry no later stages of their own."
+              }
+            }
+          }
         }
       },
       "required": [

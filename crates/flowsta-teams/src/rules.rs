@@ -96,6 +96,12 @@ impl Pause {
 
 /// The longest the words for a power of an app's own.
 pub const MAX_SAYS: usize = 200;
+/// The latest moment a stage's date may name: the largest whole number
+/// every reader of JSON keeps exactly.
+pub const MAX_MOMENT: u64 = (1 << 53) - 1;
+
+/// The most later stages one agreement may state.
+pub const MAX_LATER: usize = 8;
 /// The longest a team's own word for what it is may be.
 pub const MAX_IS: usize = 40;
 /// The most an app's own limits on one power of one role take, as
@@ -272,6 +278,42 @@ impl Rights {
 /// agreement states the count for each one that some role may make.
 pub const COUNTED: [May; 6] = [May::AddMember, May::RemoveMember, May::GiveRole, May::ChangeAgreement, May::EndTeam, May::Sign];
 
+/// What brings a later stage of a team's agreement into force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum When {
+    /// From this moment, in milliseconds since 1970. A person in the team
+    /// says it has come, and the public seal of that change is the clock:
+    /// nobody's own.
+    From(u64),
+    /// Once the team has this many people. It comes into force by itself,
+    /// with the change that brings the team to that number.
+    People(u32),
+    /// Once the people named confirm that something outside the team has
+    /// happened: as many of them as `needed` says. Those who confirm are
+    /// people in the team: a person named who is not a member has no say
+    /// until they are one. An AI never confirms. A role named is one that
+    /// may change the agreement. "All" of people named alone is every one
+    /// of them; "all" of roles, or of every person, is those in the team
+    /// at the time, so it follows who may give those roles, or add and
+    /// remove members.
+    Confirmed { by: WhoMayPause, needed: Needed },
+}
+
+/// A later stage of a team's agreement: rules everyone signed at the
+/// start, which come into force when something happens. Nobody signs
+/// again for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Later {
+    /// Its name in the agreement, which a change names.
+    pub id: String,
+    pub when: When,
+    /// What happens and what then holds, in the agreement's own words.
+    pub says: String,
+    /// The team's whole rules from then on. Its own `later` is empty: the
+    /// stages are the agreement's, whichever is in force.
+    pub then: Rules,
+}
+
 /// A team's rules, as one version of its agreement states them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
@@ -283,6 +325,10 @@ pub struct Rules {
     /// "a company", "a collective". Shown beside its name. It changes no
     /// rule: what a team may do is in its roles and counts alone.
     pub is_a: Option<String>,
+    /// The stages the agreement says come later, each with what brings it
+    /// into force ([`Later`]). They stay listed once in force:
+    /// `State::happened` says which have come.
+    pub later: Vec<Later>,
     /// Each role and what it may do, by name.
     pub roles: Vec<(String, Vec<May>)>,
     /// The powers of apps' own each role holds ([`is_app_power`]).
@@ -423,6 +469,11 @@ impl Rules {
         };
         self.title == new.title
             && self.is_a == new.is_a
+            // A stage's rules carry the hash of the version they were
+            // read from, which is the one thing that differs between two
+            // versions stating the same stages.
+            && self.later.len() == new.later.len()
+            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), ..new.then.clone() } == old.then)
             && self.roles.len() == new.roles.len()
             && self.roles.iter().all(|(role, may)| new.has_role(role) && new.may(role).iter().all(|m| may.contains(m)) && new.app_may(role).iter().all(|m| self.app_may(role).contains(m)))
             && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
@@ -611,6 +662,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut pause_tools: Option<WhoMayPause> = None;
     let mut pause_for: Vec<(String, WhoMayPause)> = Vec::new();
     let mut is_a: Option<String> = None;
+    let mut later_written: Option<(Value, String)> = None;
     let mut hows: Vec<(String, String, How)> = Vec::new();
     let mut says: Vec<(String, String)> = Vec::new();
     let mut limits: Vec<(String, String, String)> = Vec::new();
@@ -718,7 +770,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "if_an_owner_cannot_act", "pause", "how", "limits"], &mut problems);
+                        only(custom, &at, &["needed", "if_an_owner_cannot_act", "pause", "how", "limits", "later"], &mut problems);
+                        if let Some(stages) = custom.get("later") {
+                            later_written = Some((stages.clone(), format!("{at}.later")));
+                        }
                         match custom.get("limits") {
                             None => {}
                             Some(Value::Object(by_role)) if by_role.len() <= MAX_ROLES => {
@@ -1011,8 +1066,111 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let mut rules = rules;
+    if let Some((stages, at)) = later_written {
+        let mut problems = Vec::new();
+        match stages.as_array().filter(|list| !list.is_empty() && list.len() <= MAX_LATER) {
+            None => say(&mut problems, &at, format!("must be a list of 1 to {MAX_LATER} later stages, each {LATER_SHAPE}.")),
+            Some(list) => {
+                for (n, stage) in list.iter().enumerate() {
+                    match later_of(document, stage, &rules) {
+                        Ok(stage) if rules.later.iter().any(|have| have.id == stage.id) => say(&mut problems, format!("{at}[{n}].id"), "is the name of another stage too. Each has its own."),
+                        Ok(stage) => {
+                            // The stages run one way, in the order listed.
+                            let listed = &rules.later;
+                            let confirming: Vec<&String> = match &stage.when {
+                                When::Confirmed { by: WhoMayPause::Named { roles, .. }, .. } => roles.iter().collect(),
+                                _ => Vec::new(),
+                            };
+                            if let Some(role) = confirming.into_iter().find(|role| !std::iter::once(&rules).chain(listed.iter().map(|earlier| &earlier.then)).all(|held| held.may(role).contains(&May::ChangeAgreement))) {
+                                // Confirming brings new rules: a role that does it is one of the owners', so it is given as an owner's role is.
+                                say(&mut problems, format!("{at}[{n}].when.confirmed_by"), format!("names the role {role}, which may not change the agreement until then. A role that confirms a stage is one that may change the agreement, from the start and under every stage listed before it; or name the people themselves."));
+                            } else if let Some(role) = listed.iter().flat_map(|earlier| earlier.then.roles.iter()).map(|(role, _)| role).find(|role| !stage.then.has_role(role)) {
+                                say(&mut problems, format!("{at}[{n}]"), format!("has no role called {role}, which a stage listed before it has. A stage keeps every role of those before it."));
+                            } else if matches!(stage.when, When::From(moment) if listed.iter().any(|earlier| matches!(earlier.when, When::From(before) if before >= moment))) {
+                                say(&mut problems, format!("{at}[{n}].when.from"), "is not after the date of a stage listed before it. List the stages in the order they come.");
+                            } else if matches!(stage.when, When::People(count) if listed.iter().any(|earlier| matches!(earlier.when, When::People(before) if before >= count))) {
+                                say(&mut problems, format!("{at}[{n}].when.people"), "is not more than the number of a stage listed before it. List the stages in the order they come.");
+                            } else {
+                                rules.later.push(stage);
+                            }
+                        }
+                        Err(why) => say(&mut problems, format!("{at}[{n}]"), why),
+                    }
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+    }
     Ok((rules, founders))
+}
+
+const LATER_SHAPE: &str = "{\"id\": a name, \"when\": what brings it into force, \"says\": the same in words, \"blocks\": the roles, who_may and keeping blocks that hold from then on}";
+const WHEN_SHAPE: &str = "{\"from\": a moment in milliseconds since 1970}, {\"people\": how many people the team has by then}, or {\"confirmed_by\": who confirms it has happened, \"needed\": how many of them}";
+
+/// Reads one later stage of `document`, whose rules as they start are
+/// `base`: the document is read again with the stage's three blocks in
+/// place of its own, so a stage is checked by everything a team's
+/// agreement is checked by.
+fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, String> {
+    let stage = stage.as_object().filter(|stage| stage.keys().all(|key| ["id", "when", "says", "blocks"].contains(&key.as_str()))).ok_or(format!("must be {LATER_SHAPE}, and nothing else."))?;
+    let id = stage.get("id").and_then(Value::as_str).filter(|id| (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).ok_or("needs a name: \"id\", 1 to 40 of a to z, 0 to 9 and _.")?.to_string();
+    let says = stage.get("says").and_then(Value::as_str).filter(|text| !text.trim().is_empty() && format::text_problem(text, MAX_SAYS, false).is_none()).ok_or(format!("must say in words what happens and what then holds: \"says\", one line, at most {MAX_SAYS} characters."))?.to_string();
+    let when = stage.get("when").and_then(Value::as_object).ok_or(format!("must say what brings it into force: \"when\" is {WHEN_SHAPE}."))?;
+    let when = match (when.get("from"), when.get("people"), when.get("confirmed_by")) {
+        (Some(moment), None, None) if when.len() == 1 => When::From(moment.as_u64().filter(|ms| (1..=MAX_MOMENT).contains(ms)).ok_or("when.from must be a moment in milliseconds since 1970.")?),
+        (None, Some(count), None) if when.len() == 1 => When::People(count.as_u64().filter(|n| (2..=MAX_MEMBERS as u64).contains(n)).ok_or(format!("when.people must be a whole number from 2 to {MAX_MEMBERS}."))? as u32),
+        (None, None, Some(who)) if when.len() == 2 && when.contains_key("needed") => {
+            let by = who_may_pause(who).ok_or(format!("when.confirmed_by must say who confirms it: {PAUSE_CHOICES}."))?;
+            if let WhoMayPause::Named { roles, .. } = &by {
+                if let Some(role) = roles.iter().find(|role| !base.has_role(role)) {
+                    return Err(format!("when.confirmed_by names the role {role}, which the agreement does not have."));
+                }
+            }
+            let needed = when.get("needed").and_then(needed_of).ok_or("when.needed must be how many of them confirm: a whole number from 1, or \"all\".")?;
+            // With people alone named, more than there are of them could
+            // never be reached.
+            if let (WhoMayPause::Named { roles, people }, Needed::Count(count)) = (&by, needed) {
+                if roles.is_empty() && count as usize > people.len() {
+                    return Err(format!("when.needed is {count}, and only {} can confirm it. Name more people, a role, or a smaller number.", people.len()));
+                }
+            }
+            When::Confirmed { by, needed }
+        }
+        _ => return Err(format!("when must be one of: {WHEN_SHAPE}.")),
+    };
+    let blocks = stage.get("blocks").and_then(Value::as_array).ok_or("must carry the blocks that hold from then on: the roles, who_may and keeping blocks, each once.")?;
+    let kind = |block: &Value| block.get("block").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut kinds: Vec<String> = blocks.iter().map(kind).collect();
+    kinds.sort();
+    if kinds != ["keeping", "roles", "who_may"] {
+        return Err("must carry the roles, who_may and keeping blocks that hold from then on, each once, and no other block.".into());
+    }
+    if blocks.iter().any(|block| block.get("custom").and_then(|custom| custom.get("later")).is_some()) {
+        return Err("has later stages of its own. The agreement's stages are all listed in one place.".into());
+    }
+    let mut then = document.clone();
+    for block in then.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(stated) = blocks.iter().find(|stated| kind(stated) == kind(block)) {
+            *block = stated.clone();
+        }
+    }
+    let (mut then, _) = rules(&then).map_err(|problems| format!("does not read as a team's rules: {}", problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")))?;
+    then.hash = base.hash.clone();
+    // Everyone keeps the roles they hold: a stage may add a role, never
+    // drop one.
+    if let Some((role, _)) = base.roles.iter().find(|(role, _)| !then.has_role(role)) {
+        return Err(format!("has no role called {role}. A later stage keeps every role the agreement starts with, so nobody is left holding nothing."));
+    }
+    // An owner under the first rules is still one: a stage never leaves
+    // the team with nobody who can change its agreement.
+    if !base.roles.iter().any(|(role, may)| may.contains(&May::ChangeAgreement) && then.may(role).contains(&May::ChangeAgreement)) {
+        return Err("takes changing the agreement away from every role that starts with it. At least one of them keeps it, so the team always has an owner.".into());
+    }
+    Ok(Later { id, when, says, then })
 }
 
 /// The agreement of a group with no setup: one role, `member`, held by
