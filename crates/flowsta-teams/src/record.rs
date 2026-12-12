@@ -496,7 +496,8 @@ impl State {
     /// answers for it.
     fn entered(&self, stage: &Later, at: &str) -> Option<State> {
         let mut next = self.clone();
-        next.rules = Rules { later: self.rules.later.clone(), ..stage.then.clone() };
+        next.rules = stage.then.clone();
+        next.rules.later = self.rules.later.clone();
         let new = &next.rules;
         let fits = |member: &Member| {
             member.kind == Kind::Person
