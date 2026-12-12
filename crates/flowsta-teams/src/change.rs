@@ -80,6 +80,10 @@ pub enum Act {
     EndStandingYes { member: String, power: String },
     /// A person gives an AI's membership a later end date.
     RenewAi { ai: String, until: u64 },
+    /// Something the agreement says brings a later stage into force has
+    /// happened: its date has come, or the people it names confirm it.
+    /// `event` is the stage's name in the agreement.
+    Happened { event: String },
     /// An owner cannot act: the wait before they are replaced begins.
     /// `takes` is who gets their role.
     ReplaceStart { owner: String, takes: Option<String> },
@@ -118,6 +122,7 @@ impl Act {
             Act::StandingYes { .. } => "standing_yes",
             Act::EndStandingYes { .. } => "end_standing_yes",
             Act::RenewAi { .. } => "renew_ai",
+            Act::Happened { .. } => "happened",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
             Act::ReplaceFinish { .. } => "replace_finish",
@@ -279,6 +284,9 @@ impl Proposal {
                 act.insert("ai".into(), json!(ai));
                 act.insert("until".into(), json!(until));
             }
+            Act::Happened { event } => {
+                act.insert("event".into(), json!(event));
+            }
             Act::ReplaceStart { owner, takes } => {
                 act.insert("owner".into(), json!(owner));
                 if let Some(takes) = takes {
@@ -390,6 +398,10 @@ impl Proposal {
             "renew_ai" => {
                 let c = fields(&["ai", "until"])?;
                 Act::RenewAi { ai: did(c, "ai", what)?, until: whole(c, "until", what)? }
+            }
+            "happened" => {
+                let c = fields(&["event"])?;
+                Act::Happened { event: c.get("event").and_then(Value::as_str).filter(|id| (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).ok_or(format!("{what} names no later stage of the agreement"))?.to_string() }
             }
             "replace_start" => {
                 let c = fields(&["owner", "takes"])?;

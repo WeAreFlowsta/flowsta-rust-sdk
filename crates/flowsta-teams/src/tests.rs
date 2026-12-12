@@ -2150,3 +2150,159 @@ fn a_team_says_what_it_is_in_its_own_word_and_no_rule_reads_it() {
         assert!(problems.iter().any(|problem| problem.says.contains("what the team calls itself")), "{wrong}: {problems:?}");
     }
 }
+
+// ── Rules that come into force later ─────────────────────────────────
+
+/// A later stage: the team's whole rules from then on. `member_may` is
+/// what the role member may do in it.
+fn stage(id: &str, when: Value, member_may: Value) -> Value {
+    json!({ "id": id, "when": when, "says": "From then on every member has a say in changing this agreement.", "blocks": [
+        { "block": "roles", "text": "Owners run the team. Editors can invite. Members take part, and have a say.",
+          "custom": { "roles": { "owner": OWNER, "editor": ["add_member", "read", "contribute"], "member": member_may } } },
+        { "block": "who_may", "text": "As set out here.",
+          "custom": { "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "sign": 1, "tighten": "all" }, "if_an_owner_cannot_act": { "others_after_days": 30 }, "pause": { "ais": "every_person" } } },
+        { "block": "keeping", "text": "What someone added stays with the team and they may keep a copy. They keep what they had received.",
+          "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
+    ] })
+}
+
+fn with_a_say() -> Value {
+    json!(["read", "contribute", "change_agreement"])
+}
+
+fn team_with_later(owners: &[&[u8; 32]], members: &[&[u8; 32]], later: Value) -> State {
+    let mut document = agreement(owners, members, json!({}));
+    document["blocks"][2]["custom"]["later"] = later;
+    let records = signed(&document, &[owners, members].concat());
+    found(&document, &records, &NoRecords).expect("the team is founded")
+}
+
+fn later_problem(later: Value) -> String {
+    let mut document = agreement(&[&SAM], &[&DANA], json!({}));
+    document["blocks"][2]["custom"]["later"] = later;
+    rules(&document).expect_err("refused").iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" | ")
+}
+
+#[test]
+fn a_stage_that_waits_on_the_teams_size_comes_into_force_by_itself() {
+    let state = team_with_later(&[&SAM], &[&DANA], json!([stage("everyone_has_a_say", json!({ "people": 3 }), with_a_say())]));
+    assert_eq!((state.to_come().len(), state.happened.len()), (1, 0));
+    assert!(!state.is_owner(&did(&DANA)), "two people: the first rules hold");
+    // The third person joins, and the stage is in force with that change. Nobody signs for it.
+    let joins = change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM);
+    let grown = go(&state, &joins).unwrap();
+    assert_eq!(grown.happened, vec![("everyone_has_a_say".to_string(), joins.hash())]);
+    assert!(grown.to_come().is_empty() && grown.rules.later.len() == 1, "it stays listed, and is no longer to come");
+    assert!(grown.is_owner(&did(&DANA)) && grown.is_owner(&did(&ERIN)));
+    assert_eq!(grown.asks_from, joins.hash(), "what was asked under the first rules is put again");
+    // It cannot be said to have happened: it already has, and never by hand.
+    let said = change(&grown, Act::Happened { event: "everyone_has_a_say".into() }, &SAM, &[&SAM], &SAM);
+    assert!(go(&grown, &said).unwrap_err().contains("already in force"));
+    let early = change(&state, Act::Happened { event: "everyone_has_a_say".into() }, &SAM, &[&SAM], &SAM);
+    assert!(go(&state, &early).unwrap_err().contains("by itself"));
+    let unknown = change(&state, Act::Happened { event: "something_else".into() }, &SAM, &[&SAM], &SAM);
+    assert!(go(&state, &unknown).unwrap_err().contains("names no such later stage"));
+    // A team that starts with enough people starts under the stage.
+    let large = team_with_later(&[&SAM], &[&DANA, &ERIN], json!([stage("everyone_has_a_say", json!({ "people": 3 }), with_a_say())]));
+    assert_eq!(large.happened, vec![("everyone_has_a_say".to_string(), large.team.clone())]);
+    assert!(large.is_owner(&did(&ERIN)));
+}
+
+#[test]
+fn a_stage_that_waits_on_a_date_is_read_from_a_public_seal_never_from_someones_clock() {
+    let state = team_with_later(&[&SAM], &[&DANA], json!([stage("opens", json!({ "from": T0 + 30 * DAY_MS }), with_a_say())]));
+    // Any person in the team may say the date has come: it is not theirs to decide.
+    let says = change(&state, Act::Happened { event: "opens".into() }, &DANA, &[&DANA], &DANA);
+    assert!(go(&state, &says).unwrap_err().contains("public seal"));
+    let early = [(says.hash(), T0 + 29 * DAY_MS)];
+    assert!(apply(&state, &says, &NoRecords, &sealed_at(&early)).unwrap_err().contains("has not come"));
+    let on_time = [(says.hash(), T0 + 30 * DAY_MS)];
+    let open = apply(&state, &says, &NoRecords, &sealed_at(&on_time)).unwrap();
+    assert_eq!(open.happened, vec![("opens".to_string(), says.hash())]);
+    assert!(open.is_owner(&did(&DANA)));
+    // Someone outside the team says nothing about it.
+    let outsider = change(&state, Act::Happened { event: "opens".into() }, &MIA, &[&MIA], &MIA);
+    assert!(apply(&state, &outsider, &NoRecords, &sealed_at(&[(outsider.hash(), T0 + 40 * DAY_MS)])).is_err());
+}
+
+#[test]
+fn a_stage_that_waits_on_the_world_takes_the_word_of_the_people_the_agreement_names() {
+    let when = json!({ "confirmed_by": { "roles": ["owner"] }, "needed": 2 });
+    let state = team_with_later(&[&SAM, &NED], &[&DANA], json!([stage("registered", when.clone(), with_a_say())]));
+    let event = || Act::Happened { event: "registered".into() };
+    let alone = change(&state, event(), &SAM, &[&SAM], &SAM);
+    assert!(go(&state, &alone).unwrap_err().contains("1 of 2 confirmed"));
+    assert_eq!((state.progress(&event(), &[did(&SAM)]).have, state.progress(&event(), &[did(&SAM)]).needed, state.progress(&event(), &[did(&SAM)]).could_sign), (1, 2, vec![did(&NED)]));
+    // A member the agreement does not name adds nothing by signing.
+    let with_member = change(&state, event(), &SAM, &[&SAM, &DANA], &SAM);
+    assert!(go(&state, &with_member).unwrap_err().contains("1 of 2 confirmed"));
+    let both = change(&state, event(), &SAM, &[&SAM, &NED], &SAM);
+    let registered = go(&state, &both).unwrap();
+    assert!(registered.is_owner(&did(&DANA)) && registered.to_come().is_empty());
+    // The number is never made smaller: one owner cannot be two.
+    let one_owner = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", when, with_a_say())]));
+    let tries = change(&one_owner, event(), &SAM, &[&SAM], &SAM);
+    assert!(go(&one_owner, &tries).unwrap_err().contains("1 of 2 confirmed"));
+    // A person named, and everyone: both read.
+    let named = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", json!({ "confirmed_by": { "people": [did(&DANA)] }, "needed": "all" }), with_a_say())]));
+    let by_sam = change(&named, event(), &SAM, &[&SAM], &SAM);
+    assert!(go(&named, &by_sam).unwrap_err().contains("0 of 1 confirmed"));
+    let by_dana = change(&named, event(), &DANA, &[&DANA], &DANA);
+    assert!(go(&named, &by_dana).is_ok());
+}
+
+#[test]
+fn an_ai_the_later_rules_do_not_allow_leaves_the_team_with_them() {
+    let state = team_with_later(&[&SAM], &[&DANA], json!([stage("everyone_has_a_say", json!({ "people": 3 }), with_a_say())]));
+    let with_bot = go(&state, &change(&state, add_ai(&SAM, "member"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(with_bot.members.iter().any(|member| member.did == did(&BOT)) && with_bot.happened.is_empty(), "an AI is not one of the people counted");
+    let joins = change(&with_bot, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM);
+    let grown = go(&with_bot, &joins).unwrap();
+    assert_eq!(grown.happened.len(), 1);
+    assert!(!grown.members.iter().any(|member| member.did == did(&BOT)), "a member now changes the agreement, which no AI can: it is not carried into that");
+    assert!(!grown.is_owner(&did(&BOT)));
+}
+
+#[test]
+fn a_later_stage_is_checked_when_the_agreement_is_written() {
+    let good = || stage("a", json!({ "people": 3 }), with_a_say());
+    let edited = |edit: &dyn Fn(&mut Value)| {
+        let mut stage = good();
+        edit(&mut stage);
+        later_problem(json!([stage]))
+    };
+    assert!(edited(&|stage| { stage["blocks"][0]["custom"]["roles"].as_object_mut().unwrap().remove("editor"); }).contains("no role called editor"));
+    assert!(edited(&|stage| stage["blocks"][0]["custom"]["roles"]["owner"] = json!(["add_member", "remove_member", "give_role", "end_team", "sign", "read", "contribute"])).contains("always has an owner"));
+    assert!(edited(&|stage| stage["blocks"][1]["custom"]["later"] = json!([])).contains("later stages of its own"));
+    assert!(edited(&|stage| { stage["blocks"].as_array_mut().unwrap().pop(); }).contains("each once"));
+    assert!(edited(&|stage| stage["blocks"][1]["custom"]["needed"] = json!({})).contains("does not read as a team's rules"));
+    assert!(edited(&|stage| stage["when"] = json!({ "people": 1 })).contains("from 2 to"));
+    assert!(edited(&|stage| stage["when"] = json!({ "from": 0 })).contains("milliseconds"));
+    assert!(edited(&|stage| stage["when"] = json!({ "people": 3, "from": T0 })).contains("when must be one of"));
+    assert!(edited(&|stage| stage["when"] = json!({ "confirmed_by": { "roles": ["board"] }, "needed": 1 })).contains("the role board"));
+    assert!(edited(&|stage| stage["when"] = json!({ "confirmed_by": "every_person" })).contains("when must be one of"));
+    assert!(edited(&|stage| stage["id"] = json!("Two Words")).contains("needs a name"));
+    assert!(edited(&|stage| stage["says"] = json!("  ")).contains("in words"));
+    assert!(edited(&|stage| stage["extra"] = json!(1)).contains("nothing else"));
+    assert!(later_problem(json!([good(), good()])).contains("another stage too"));
+    assert!(later_problem(json!([])).contains("1 to 8"));
+    assert!(later_problem(json!((0..9).map(|n| stage(&format!("s{n}"), json!({ "people": 3 }), with_a_say())).collect::<Vec<_>>())).contains("1 to 8"));
+    // An agreement with a stage is not a tightening of the one without, nor the other way.
+    let plain = rules(&agreement(&[&SAM], &[&DANA], json!({}))).unwrap().0;
+    let mut document = agreement(&[&SAM], &[&DANA], json!({}));
+    document["blocks"][2]["custom"]["later"] = json!([good()]);
+    let staged = rules(&document).unwrap().0;
+    assert!(staged.later.len() == 1 && staged.later[0].then.later.is_empty() && staged.later[0].then.hash == staged.hash);
+    assert!(!plain.tightened_by(&staged) && !staged.tightened_by(&plain));
+}
+
+#[test]
+fn saying_that_something_happened_is_written_and_read_back_the_same() {
+    let state = team_with_later(&[&SAM], &[&DANA], json!([stage("opens", json!({ "from": T0 + DAY_MS }), with_a_say())]));
+    let entry = change(&state, Act::Happened { event: "opens".into() }, &SAM, &[&SAM], &SAM);
+    assert_eq!(entry.proposal.act.name(), "happened");
+    assert_eq!(Proposal::from_value(&entry.proposal.to_value()).unwrap(), entry.proposal);
+    let mut wrong = entry.proposal.to_value();
+    wrong["change"]["event"] = json!("Not A Name");
+    assert!(Proposal::from_value(&wrong).is_err());
+}
