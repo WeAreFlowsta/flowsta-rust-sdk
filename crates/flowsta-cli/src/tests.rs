@@ -214,7 +214,6 @@ fn a_request_id_is_letters_digits_and_dashes() {
 
 mod agreements {
     use crate::agreement::check_text;
-    use base64::Engine;
     use ed25519_dalek::{Signer, SigningKey};
     use flowsta_agreements as format;
     use serde_json::{json, Value};
@@ -225,10 +224,7 @@ mod agreements {
 
     fn did(seed: &[u8; 32]) -> String {
         let key = SigningKey::from_bytes(seed).verifying_key().to_bytes();
-        let mut raw = vec![0x84, 0x20, 0x24];
-        raw.extend_from_slice(&key);
-        raw.extend_from_slice(&[0; 4]);
-        format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        flowsta_agreements::did_of(&key)
     }
 
     fn design() -> Value {

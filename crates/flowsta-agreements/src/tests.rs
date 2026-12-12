@@ -12,10 +12,7 @@ const DEVICE: [u8; 32] = [7; 32];
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
 fn did(seed: &[u8; 32]) -> String {
-    let mut raw = vec![0x84, 0x20, 0x24];
-    raw.extend_from_slice(&public_key(seed));
-    raw.extend_from_slice(&[0; 4]);
-    format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+    did_of(&public_key(seed))
 }
 
 fn ms(text: &str) -> u64 {
@@ -763,4 +760,27 @@ fn an_invites_key_makes_the_one_agreement_it_was_certified_for() {
     // A device that may sign as the person makes agreements as before.
     let device = DeviceCertificate::issue(&ACME, public_key(&DEVICE), "install-1", &[Capability::Login, Capability::Sign], t - DAY);
     assert!(check_signed(&agreement, &made_by_key(&agreement, &DEVICE, device, Act::Made, t), &NoRecords).is_ok());
+}
+
+#[test]
+fn an_identity_is_written_one_way() {
+    let key = public_key(&[7; 32]);
+    let written = did_of(&key);
+    assert_eq!(did_key(&written), Some(key));
+    // The same key with other last bytes, or padded, or without its prefix, is not an identity.
+    let mut raw = vec![0x84, 0x20, 0x24];
+    raw.extend_from_slice(&key);
+    raw.extend_from_slice(&[0; 4]);
+    let zeros = format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&raw));
+    assert_ne!(zeros, written);
+    assert_eq!(did_key(&zeros), None);
+    for other in [format!("{written}="), written.replacen("did:flowsta:u", "did:flowsta:", 1), written.to_uppercase(), format!(" {written}")] {
+        assert_eq!(did_key(&other), None, "{other}");
+    }
+    // The ending a Holochain conductor gives the same key is a network address, not an identity.
+    let network = "did:flowsta:uhCAkWuA-Ehm9EVzcsPE2Wo_vpc9ImljHN8NMMEXpbtG5BdoXeNfv";
+    assert_eq!(did_key(network), None);
+    // An identity a Vault holds reads, and writes back the same.
+    let real = "did:flowsta:uhCAkWuA-Ehm9EVzcsPE2Wo_vpc9ImljHN8NMMEXpbtG5BdooOV9a";
+    assert_eq!(did_key(real).map(|key| did_of(&key)).as_deref(), Some(real));
 }
