@@ -2129,3 +2129,24 @@ fn a_power_of_an_apps_own_is_signed_with_its_words_and_its_limits() {
     let reworded = read(&|document| document["blocks"][1]["custom"]["says"][PROD] = json!("Start any deploy")).unwrap();
     assert!(!plain.tightened_by(&reworded) && !plain.tightened_by(&limited) && !limited.tightened_by(&plain) && plain.tightened_by(&plain.clone()));
 }
+
+#[test]
+fn a_team_says_what_it_is_in_its_own_word_and_no_rule_reads_it() {
+    let plain = agreement(&[&SAM], &[&DANA], json!({}));
+    let (before, _) = rules(&plain).expect("a team's agreement");
+    assert_eq!(before.is_a, None);
+    let mut named = plain.clone();
+    named["blocks"][1]["custom"]["is"] = json!("  a cooperative ");
+    let (after, _) = rules(&named).expect("a team's agreement");
+    assert_eq!(after.is_a.as_deref(), Some("a cooperative"));
+    // Nothing but the word differs: the same roles, counts and keeping.
+    assert_eq!((&after.roles, after.needed(May::RemoveMember), &after.pause, after.added), (&before.roles, before.needed(May::RemoveMember), &before.pause, before.added));
+    // A new word is a change to the agreement like any other, not a tightening.
+    assert!(!before.tightened_by(&after));
+    for wrong in [json!(""), json!("   "), json!(7), json!("x".repeat(MAX_IS + 1)), json!("two\nlines")] {
+        let mut document = plain.clone();
+        document["blocks"][1]["custom"]["is"] = wrong.clone();
+        let problems = rules(&document).expect_err("refused");
+        assert!(problems.iter().any(|problem| problem.says.contains("what the team calls itself")), "{wrong}: {problems:?}");
+    }
+}
