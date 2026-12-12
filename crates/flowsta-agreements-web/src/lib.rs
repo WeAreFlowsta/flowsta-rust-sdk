@@ -152,6 +152,7 @@ pub fn read_with(text: &str, seals: Option<&Value>, now: u64) -> Value {
             "says": proven.says(&|did: &str| format::short(did)),
             "summary": summary(&file.agreement),
             "state": state(standing.state),
+            "made": standing.made,
             "parties": parties(&file.agreement, &standing),
             "records": records(&proven.records),
             "refused": proven.refused,
@@ -175,6 +176,7 @@ pub fn read_with(text: &str, seals: Option<&Value>, now: u64) -> Value {
         "open_until": file.agreement.open_until.as_ref().map(|m| m.ms),
         "summary": summary(&file.agreement),
         "state": state(standing.state),
+        "made": standing.made,
         "ends_at": standing.ends_at,
         "parties": parties(&file.agreement, &standing),
         "records": records(&checked),
@@ -272,8 +274,17 @@ mod tests {
     }
 
     fn record(agreement: &format::Agreement, seed: &[u8; 32], at: u64) -> Value {
+        record_of(agreement, format::Act::Sign, seed, at)
+    }
+
+    /// Acme's record that it made the agreement.
+    fn made(agreement: &format::Agreement) -> Value {
+        record_of(agreement, format::Act::Made, &ACME, 1_799_199_999_000)
+    }
+
+    fn record_of(agreement: &format::Agreement, act: format::Act, seed: &[u8; 32], at: u64) -> Value {
         let signer = did(seed);
-        let mut signed = format::Signed { act: format::Act::Sign, party: signer.clone(), signer, at, username: Some(if *seed == DANA { "dana" } else { "acme" }.into()), stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: Some(if *seed == DANA { "dana" } else { "acme" }.into()), stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }
@@ -308,15 +319,19 @@ mod tests {
     fn a_proof_says_what_it_proves() {
         let document = design();
         let agreement = format::check(&document).unwrap();
-        let signed = [record(&agreement, &ACME, 1_799_200_000_000), record(&agreement, &DANA, 1_799_200_000_001)];
+        let signed = [made(&agreement), record(&agreement, &ACME, 1_799_200_000_000), record(&agreement, &DANA, 1_799_200_000_001)];
         let found = read(&format::write_proof(&document, &signed, &[]), NOW);
         assert_eq!(found["kind"], "proof");
+        assert_eq!(found["made"], true);
+        // Without the maker's own record it is not in force, and the page is told.
+        let unmade = read(&format::write_proof(&document, &signed[1..], &[]), NOW);
+        assert_eq!((unmade["state"].as_str(), unmade["made"].as_bool()), (Some("partly_signed"), Some(false)));
         assert_eq!(found["proves"], true);
         assert_eq!(found["state"], "in_force");
         assert!(found["says"].as_array().unwrap().len() >= 3);
         // A record changed after signing is left out, and the proof says it does not hold whole.
         let mut forged = signed.clone();
-        forged[1]["at"] = json!(1_799_200_000_009u64);
+        forged[2]["at"] = json!(1_799_200_000_009u64);
         let found = read(&format::write_proof(&document, &forged, &[]), NOW);
         assert_eq!(found["proves"], false);
         assert_eq!(found["refused"], 1);
@@ -371,9 +386,9 @@ mod tests {
     fn the_fixtures_the_page_check_reads_are_current() {
         let document = design();
         let agreement = format::check(&document).unwrap();
-        let (one, two) = (record(&agreement, &ACME, 1_799_200_000_000), record(&agreement, &DANA, 1_799_200_000_001));
+        let (made, one, two) = (made(&agreement), record(&agreement, &ACME, 1_799_200_000_000), record(&agreement, &DANA, 1_799_200_000_001));
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/fixtures");
-        for (name, text) in [("design.flowsta-agreement", format::write_file(&document, &[one.clone()])), ("design.flowsta-proof", format::write_proof(&document, &[one, two], &[]))] {
+        for (name, text) in [("design.flowsta-agreement", format::write_file(&document, &[made.clone(), one.clone()])), ("design.flowsta-proof", format::write_proof(&document, &[made, one, two], &[]))] {
             let path = dir.join(name);
             if std::env::var_os("FLOWSTA_WRITE_FIXTURES").is_some() {
                 std::fs::create_dir_all(&dir).unwrap();

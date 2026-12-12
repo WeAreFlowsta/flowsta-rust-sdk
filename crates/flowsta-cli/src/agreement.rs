@@ -88,7 +88,11 @@ pub fn check_text(text: &str, now: u64) -> Checked {
         if refused > 0 {
             lines.push(format!("{} could not be checked and {} left out.", plural(refused, "record"), if refused == 1 { "was" } else { "were" }));
         }
+        if !standing.made {
+            lines.push("The record of its maker is missing: nothing shows the one named as its maker made it, so it is not in force whoever signed.".into());
+        }
         out["state"] = json!(state_word(standing.state));
+        out["made"] = json!(standing.made);
         out["records"] = json!(records.len());
         out["records_refused"] = json!(refused);
     }

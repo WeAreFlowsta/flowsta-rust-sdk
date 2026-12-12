@@ -61,8 +61,41 @@ fn no_teams(_: &str, _: Act, _: &[&Checked]) -> Option<u64> {
     None
 }
 
+/// The records, checked, with the maker's own record first: Acme makes
+/// every agreement here. [`only`] checks the records exactly as given.
 fn checked(agreement: &Agreement, records: &[Value]) -> Vec<Checked> {
+    let made = (agreement.made_by == Some(did(&ACME)) && !records.iter().any(|r| r["act"] == "made")).then(|| record(agreement, Act::Made, &ACME, agreement.made_at.as_ref().map_or(0, |m| m.ms)));
+    only(agreement, &made.into_iter().chain(records.iter().cloned()).collect::<Vec<_>>())
+}
+
+fn only(agreement: &Agreement, records: &[Value]) -> Vec<Checked> {
     records.iter().map(|r| check_signed(agreement, r, &NoRecords).expect("a good record")).collect()
+}
+
+#[test]
+fn nothing_is_in_force_without_its_makers_own_record() {
+    // Acme is named as the maker and is no party: Dana and Sam sign.
+    let mut document = design();
+    document["blocks"][0]["roles"] = json!({ "client": [did(&SAM)], "contractor": [did(&DANA)] });
+    document["blocks"][2]["who"] = json!(["client", "contractor"]);
+    let agreement = check(&document).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let both = [record(&agreement, Act::Sign, &SAM, t), record(&agreement, Act::Sign, &DANA, t + 1)];
+    // Everyone signed, and nothing shows Acme ever made it.
+    let unmade = standing(&agreement, &only(&agreement, &both), t + DAY, &no_teams);
+    assert_eq!((unmade.made, unmade.state, unmade.complete_at), (false, State::PartlySigned, None));
+    assert!(unmade.parties.iter().all(|(_, state)| matches!(state, PartyState::Signed(_))));
+    assert!(counted(&agreement, &only(&agreement, &both), &no_teams).is_empty(), "nothing counts for an agreement that is not in force");
+    // A record of making by anyone else is refused, so it cannot stand in.
+    assert!(check_signed(&agreement, &record(&agreement, Act::Made, &DANA, t), &NoRecords).is_err());
+    // With Acme's own record it is in force, in whatever order the records come.
+    let mut all = both.to_vec();
+    all.push(record(&agreement, Act::Made, &ACME, t - 1000));
+    let made = standing(&agreement, &only(&agreement, &all), t + DAY, &no_teams);
+    assert_eq!((made.made, made.state, made.complete_at), (true, State::InForce, Some(t + 1)));
+    // A maker's record written after the last signature is when it became complete.
+    let late = [both[0].clone(), both[1].clone(), record(&agreement, Act::Made, &ACME, t + 5000)];
+    assert_eq!(standing(&agreement, &only(&agreement, &late), t + DAY, &no_teams).complete_at, Some(t + 5000));
 }
 
 #[test]

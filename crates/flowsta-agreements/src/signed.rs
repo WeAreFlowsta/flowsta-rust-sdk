@@ -309,6 +309,11 @@ pub struct Standing {
     pub state: State,
     /// Each party once, in the order of the document.
     pub parties: Vec<(Party, PartyState)>,
+    /// The maker's own `made` record is among the records, or the
+    /// agreement names no maker. Without it nothing shows that the one
+    /// named as maker stands behind the document, and the agreement is
+    /// never complete, whoever else signed.
+    pub made: bool,
     /// When the last party signed.
     pub complete_at: Option<u64>,
     /// When it ends or ended: its end date, or an ending and its notice.
@@ -323,6 +328,12 @@ pub struct Standing {
 /// the team's own rule was met, or `None`. A caller with no access to the
 /// team's record passes a function that returns `None`, and a team party
 /// then reads as waiting.
+///
+/// An agreement is complete only with its maker's own `made` record among
+/// the records (their own, or one made with the key of an invite they
+/// sent): signatures alone never bring into force a document that only
+/// says who made it. [`Standing::made`] tells a caller when that record is
+/// what is missing.
 ///
 /// A record's time is its writer's own. The seal's public date is what
 /// fixes when a signature was made; this function orders by what the
@@ -353,7 +364,14 @@ pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn
         })
         .collect();
     let signed_times: Vec<u64> = parties.iter().filter_map(|(_, state)| if let PartyState::Signed(at) = state { Some(*at) } else { None }).collect();
-    let complete_at = (!parties.is_empty() && signed_times.len() == parties.len()).then(|| signed_times.iter().copied().max().unwrap_or(0)).filter(|complete| withdrawn.is_none_or(|w| w > *complete));
+    // The maker's record, by its earliest time; an agreement that names no maker asks for none.
+    let made_at = match agreement.made_by.as_deref() {
+        Some(maker) => checked.iter().filter(|c| c.signed.act == Act::Made && c.signed.signer == maker).map(|c| c.signed.at).min(),
+        None => Some(0),
+    };
+    let made = made_at.is_some();
+    // Complete when the last of them was written: every signature, and the maker's record.
+    let complete_at = made_at.filter(|_| !parties.is_empty() && signed_times.len() == parties.len()).map(|made_at| signed_times.iter().copied().fold(made_at, u64::max)).filter(|complete| withdrawn.is_none_or(|w| w > *complete));
 
     let Some(complete) = complete_at else {
         let state = if withdrawn.is_some() {
@@ -367,7 +385,7 @@ pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn
         } else {
             State::PartlySigned
         };
-        return Standing { state, parties, complete_at: None, ends_at: None };
+        return Standing { state, parties, made, complete_at: None, ends_at: None };
     };
 
     let end_date = agreement.blocks.iter().find_map(|b| if let Block::Dates { until, .. } = b { until.as_ref().map(|m| m.ms) } else { None });
@@ -391,7 +409,7 @@ pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn
         _ if ended_by.is_some() => State::Ending,
         _ => State::InForce,
     };
-    Standing { state, parties, complete_at: Some(complete), ends_at }
+    Standing { state, parties, made, complete_at: Some(complete), ends_at }
 }
 
 /// Where the review of an agreement in force stands.

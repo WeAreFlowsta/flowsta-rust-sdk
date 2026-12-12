@@ -30,7 +30,7 @@ assert.equal(checker.read("not json").ok, false);
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 const file = checker.read(fixture("design.flowsta-agreement"), 1_799_600_000_000);
 assert.equal(file.state, "partly_signed");
-assert.equal(file.records.length, 1);
+assert.equal(file.records.length, 2);
 assert.equal(file.refused, 0);
 const proof = checker.read(fixture("design.flowsta-proof"), 1_799_600_000_000);
 assert.equal(proof.kind, "proof");
