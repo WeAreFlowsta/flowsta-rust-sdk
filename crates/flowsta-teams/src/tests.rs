@@ -1932,7 +1932,29 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     assert_eq!(own.also_asks(own.member(&did(&BOT)).unwrap(), PROD).len(), 1);
     // Erin's own rule lets no yes stand, so none stands for her AI either.
     let for_bot = Act::StandingYes { member: did(&BOT), power: PROD.into(), until: T0 + 10_000 + own.number * 1000 + HOUR_MS, since: own.asks_from.clone() };
+    assert!(own.check_standing(&change(&own, for_bot.clone(), &DANA, &[&DANA], &DANA).proposal).unwrap_err().contains("for them the agreement allows no standing yes"));
     assert!(by(&own, for_bot, &DANA, &[&DANA, &NED]).unwrap_err().contains("for them the agreement allows no standing yes"));
+    // Nor does its ask wait longer than hers would: her rule here waits an hour, its own a day.
+    let short = team_that_asks("may", &|document| {
+        document["blocks"][0]["roles"]["ops"] = json!(dids(&[&DANA, &NED, &ERIN]));
+        document["blocks"][0]["roles"].as_object_mut().unwrap().remove("lead");
+        document["blocks"][2]["custom"]["how"]["ops"][PROD]["waits_hours"] = json!(1);
+    }).unwrap();
+    let old = asked(&short, &BOT, PROD, now - 3 * HOUR_MS);
+    let fresh = asked(&short, &BOT, PROD, now - HOUR_MS / 2);
+    let both = |ask: &Asked| [yes(&short, ask, &DANA, false, ask.signed.at + 1), yes(&short, ask, &NED, false, ask.signed.at + 1)];
+    assert!(check_ask(&short, &old, &both(&old), now, &NoRecords).unwrap_err().contains("run out"));
+    assert!(check_asked(&short, &old, now, &NoRecords).unwrap_err().contains("run out"));
+    assert!(check_ask(&short, &fresh, &both(&fresh), now, &NoRecords).is_ok());
+    // An owner's yes alone counts for it only where both rules allow an emergency: here both do.
+    assert!(check_ask(&short, &fresh, &[yes(&short, &fresh, &SAM, true, fresh.signed.at + 1)], now, &NoRecords).unwrap().emergency);
+    let one_side = team_that_asks("may", &|document| {
+        document["blocks"][0]["roles"]["ops"] = json!(dids(&[&DANA, &NED, &ERIN]));
+        document["blocks"][0]["roles"].as_object_mut().unwrap().remove("lead");
+        document["blocks"][2]["custom"]["how"]["ops"][PROD]["emergency"] = json!("no");
+    }).unwrap();
+    let urgent = asked(&one_side, &BOT, PROD, at);
+    assert!(check_ask(&one_side, &urgent, &[yes(&one_side, &urgent, &SAM, true, at + 1)], now, &NoRecords).is_err());
     assert_eq!(check_ask(&freer, &its, &[yes(&freer, &its, &DANA, false, at + 1)], now, &NoRecords).unwrap().by, vec![did(&DANA)]);
     // Someone in two roles acts without asking where either lets them: Dana, in ops, is made an owner too.
     let both = by(&team, give(&DANA, "owner"), &SAM, &[&SAM]).unwrap();

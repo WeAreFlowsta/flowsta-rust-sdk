@@ -344,6 +344,8 @@ impl State {
     /// Checks that enough of the people who can say yes are among `yes`,
     /// by any one of `rules`. Gives back the people counted.
     /// `standing` is the beginning and end of a yes that is to stand.
+    /// Where an AI's ask passes two rules, its own and its answerer's,
+    /// one person's yes counts under each rule that takes it.
     fn yes_enough(&self, rules: &[&AskRule], asker: &Member, power: &str, yes: &[String], standing: Option<(u64, u64)>) -> Result<Vec<String>, String> {
         let mut counted = self.yes_by_one(rules, asker, power, yes)?;
         // An AI whose answerer must ask too passes their rule as well.
@@ -351,7 +353,7 @@ impl State {
         if !also.is_empty() {
             let also: Vec<&AskRule> = also.into_iter().filter(|rule| standing.is_none_or(|(from, until)| stands_for(rule, from, until))).collect();
             if also.is_empty() {
-                return Err("Whoever answers for this AI must ask for that power too, and for them the agreement allows no standing yes, or not for so long.".into());
+                return Err(NONE_FOR_THEM.into());
             }
             for did in self.yes_by_one(&also, asker, power, yes)? {
                 if !counted.contains(&did) {
@@ -407,8 +409,12 @@ impl State {
     /// back the people whose yes could count. A person's Vault signs one
     /// only when it passes here and its own person is among them.
     pub fn check_standing(&self, proposal: &crate::change::Proposal) -> Result<Vec<String>, String> {
-        let (target, _) = self.standing_fits(proposal)?;
-        let Act::StandingYes { power, .. } = &proposal.act else { return Err("That is not a standing yes.".into()) };
+        let (target, fits) = self.standing_fits(proposal)?;
+        let Act::StandingYes { power, until, .. } = &proposal.act else { return Err("That is not a standing yes.".into()) };
+        let also = self.also_asks(target, power);
+        if fits.is_empty() || (!also.is_empty() && !also.iter().any(|rule| stands_for(rule, proposal.at, *until))) {
+            return Err(NONE_FOR_THEM.into());
+        }
         let mut can: Vec<String> = self.can_say_yes(target, power).iter().map(|m| m.did.clone()).collect();
         can.sort();
         if can.is_empty() { Err("Nobody in the team can say yes to this.".into()) } else { Ok(can) }
@@ -1269,6 +1275,14 @@ pub fn check_shown(state: &State, member: &str, head: &Head, now: u64, records: 
     state.membership(member, now).ok_or("They are not a member of this team.".into())
 }
 
+/// How many hours an ask waits under a rule: no longer than under any
+/// rule of whoever answers for the AI that asks, where they must ask too.
+fn waits(rule: &AskRule, also: &[&AskRule]) -> u64 {
+    also.iter().map(|rule| rule.waits_hours).chain([rule.waits_hours]).min().unwrap_or(rule.waits_hours) as u64
+}
+
+const NONE_FOR_THEM: &str = "Whoever answers for this AI must ask for that power too, and for them the agreement allows no standing yes, or not for so long.";
+
 /// True where the rule lets a yes stand from `from` until `until`.
 fn stands_for(rule: &AskRule, from: u64, until: u64) -> bool {
     rule.standing_yes_hours.is_some_and(|hours| until <= from.saturating_add(hours as u64 * HOUR_MS))
@@ -1381,7 +1395,8 @@ pub fn check_ask(state: &State, ask: &Asked, yeses: &[Yes], now: u64, records: &
 /// asks; [`check_ask`] is what decides whether it counts.
 pub fn check_asked(state: &State, ask: &Asked, now: u64, records: &impl Records) -> Result<Vec<String>, String> {
     let (member, asks) = asked_holds(state, ask, now, records)?;
-    let open: Vec<&AskRule> = asks.into_iter().filter(|rule| now <= ask.signed.at.saturating_add(rule.waits_hours as u64 * HOUR_MS)).collect();
+    let also = state.also_asks(member, &ask.power);
+    let open: Vec<&AskRule> = asks.into_iter().filter(|rule| now <= ask.signed.at.saturating_add(waits(rule, &also) * HOUR_MS)).collect();
     if open.is_empty() {
         return Err(RUN_OUT.into());
     }
@@ -1424,8 +1439,9 @@ fn check_yeses(state: &State, ask: &Asked, member: &Member, asks: Vec<&AskRule>,
     let asker = ask.signed.signer.as_str();
     let approved = |by: Vec<String>, emergency: bool| Approved { asker: asker.to_string(), power: ask.power.clone(), request: ask.request.clone(), by, emergency };
     let mut why = String::from(RUN_OUT);
+    let also = state.also_asks(member, &ask.power);
     for rule in asks {
-        let ends = ask.signed.at.saturating_add(rule.waits_hours as u64 * HOUR_MS);
+        let ends = ask.signed.at.saturating_add(waits(rule, &also) * HOUR_MS);
         if now > ends.saturating_add(CLOCK_ALLOWANCE_MS) {
             continue;
         }
@@ -1439,7 +1455,6 @@ fn check_yeses(state: &State, ask: &Asked, member: &Member, asks: Vec<&AskRule>,
         // anyone's.
         let answers = |did: &String| member.kind == Kind::Ai && state.answerers(member).iter().any(|m| m.did == *did && (rule.those_who_answer != ThoseWhoAnswer::May || state.held(m, &ask.power) != Held::Do));
         // And where whoever answers for it must ask too, only where their rule allows it as well.
-        let also = state.also_asks(member, &ask.power);
         let allowed = rule.emergency && (also.is_empty() || also.iter().any(|rule| rule.emergency));
         if let Some(owner) = in_time(true).into_iter().find(|did| allowed && did != asker && state.is_owner(did) && !answers(did)) {
             return Ok(approved(vec![owner], true));
