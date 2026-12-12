@@ -292,6 +292,10 @@ fn a_team_exists_once_everyone_who_starts_it_has_signed() {
     let document = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
     let waiting = found(&document, &signed(&document, &[&SAM, &DANA]), &NoRecords).unwrap_err();
     assert!(waiting.contains("not everyone"), "{waiting}");
+    // Everyone signed, and the one named as its maker never recorded making it.
+    let unmade: Vec<Value> = signed(&document, &[&SAM, &DANA, &ERIN]).into_iter().filter(|record| record["act"] != "made").collect();
+    assert_eq!(unmade.len(), 3);
+    assert!(found(&document, &unmade, &NoRecords).unwrap_err().contains("the record of the one who made its agreement is missing"));
     let state = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap();
     assert_eq!(state.team, format::check(&document).unwrap().hash, "a team's id is the hash of its founding agreement");
     assert_eq!((state.number, state.head.as_str(), state.ended), (0, state.team.as_str(), false));
@@ -771,6 +775,8 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
     };
     // Taking a power away from editors is a tightening: one owner.
     let tighter = version(&|d| d["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]));
+    // The new agreement names its maker, and it is the owner who proposes it: nobody is named as the maker of a version by someone else.
+    assert!(go(&start, &change(&start, tighter.clone(), &DANA, &[&DANA], &DANA)).unwrap_err().contains("must name as its maker the member who proposes it"));
     let tightened = go(&start, &change(&start, tighter, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(!tightened.rules.may("editor").contains(&May::AddMember));
     assert_eq!(tightened.team, start.team, "the team's id never changes");

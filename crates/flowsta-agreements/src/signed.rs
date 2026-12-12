@@ -364,8 +364,14 @@ pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn
         })
         .collect();
     let signed_times: Vec<u64> = parties.iter().filter_map(|(_, state)| if let PartyState::Signed(at) = state { Some(*at) } else { None }).collect();
-    let made = agreement.made_by.as_deref().is_none_or(|maker| checked.iter().any(|c| c.signed.act == Act::Made && c.signed.signer == maker));
-    let complete_at = (made && !parties.is_empty() && signed_times.len() == parties.len()).then(|| signed_times.iter().copied().max().unwrap_or(0)).filter(|complete| withdrawn.is_none_or(|w| w > *complete));
+    // The maker's record, by its earliest time; an agreement that names no maker asks for none.
+    let made_at = match agreement.made_by.as_deref() {
+        Some(maker) => checked.iter().filter(|c| c.signed.act == Act::Made && c.signed.signer == maker).map(|c| c.signed.at).min(),
+        None => Some(0),
+    };
+    let made = made_at.is_some();
+    // Complete when the last of them was written: every signature, and the maker's record.
+    let complete_at = made_at.filter(|_| !parties.is_empty() && signed_times.len() == parties.len()).map(|made_at| signed_times.iter().copied().fold(made_at, u64::max)).filter(|complete| withdrawn.is_none_or(|w| w > *complete));
 
     let Some(complete) = complete_at else {
         let state = if withdrawn.is_some() {

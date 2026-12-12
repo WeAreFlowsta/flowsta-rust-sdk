@@ -661,7 +661,11 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     }
     let checked: Vec<format::Checked> = signed.iter().filter_map(|record| format::check_signed(&agreement, record, records).ok()).collect();
     let last = checked.iter().map(|c| c.signed.at).max().unwrap_or(0);
-    if format::standing(&agreement, &checked, last, &|_, _, _| None).complete_at.is_none() {
+    let standing = format::standing(&agreement, &checked, last, &|_, _, _| None);
+    if !standing.made {
+        return Err("The team does not exist yet: the record of the one who made its agreement is missing.".into());
+    }
+    if standing.complete_at.is_none() {
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0 }).collect();
@@ -886,9 +890,14 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         }
         Act::ChangeAgreement { document } => {
             let (new, _) = crate::rules::rules(document).map_err(|problems| format!("The new agreement does not read: {}", problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")))?;
-            let replaces = format::check(document).ok().and_then(|agreement| agreement.replaces);
-            if replaces.as_deref() != Some(rules.hash.as_str()) {
+            let written = format::check(document).ok();
+            if written.as_ref().and_then(|agreement| agreement.replaces.as_deref()) != Some(rules.hash.as_str()) {
                 return Err("The new agreement does not say it replaces the team's current one.".into());
+            }
+            // Whoever proposes the change signs the document inside it:
+            // that signature is what shows who made the new agreement.
+            if written.as_ref().and_then(|agreement| agreement.made_by.as_deref()) != Some(proposal.by.as_str()) {
+                return Err("The new agreement must name as its maker the member who proposes it.".into());
             }
             for member in &state.members {
                 if let Some(role) = member.roles.iter().find(|role| !new.has_role(role)) {

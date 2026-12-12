@@ -93,6 +93,9 @@ fn nothing_is_in_force_without_its_makers_own_record() {
     all.push(record(&agreement, Act::Made, &ACME, t - 1000));
     let made = standing(&agreement, &only(&agreement, &all), t + DAY, &no_teams);
     assert_eq!((made.made, made.state, made.complete_at), (true, State::InForce, Some(t + 1)));
+    // A maker's record written after the last signature is when it became complete.
+    let late = [both[0].clone(), both[1].clone(), record(&agreement, Act::Made, &ACME, t + 5000)];
+    assert_eq!(standing(&agreement, &only(&agreement, &late), t + DAY, &no_teams).complete_at, Some(t + 5000));
 }
 
 #[test]
