@@ -91,6 +91,19 @@
             "$ref": "#/$defs/app_power"
           },
           "description": "The powers of apps' own an AI member may hold. None unless listed."
+        },
+        "says": {
+          "type": "object",
+          "description": "What each power of an app's own lets someone do, in words: one line, shown wherever the agreement is read. Every such power a role holds has an entry, and no other power does; the checker asks for each by name. They are the words people signed: an app's listing that changes later does not change them.",
+          "maxProperties": 5120,
+          "propertyNames": {
+            "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
         }
       }
     },
@@ -225,6 +238,23 @@
             },
             "additionalProperties": {
               "$ref": "#/$defs/how"
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "description": "An app's own limits on a power as a role holds it: how often, how much, when, where, who is told. A role, each power of an app's own it holds, and an object only that app gives a meaning. They are signed with the agreement and shown with it as written. The app that defines the power reads and enforces them; a reader of this format carries them and checks none.",
+          "maxProperties": 20,
+          "additionalProperties": {
+            "type": "object",
+            "maxProperties": 256,
+            "propertyNames": {
+              "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "minProperties": 1,
+              "description": "At most 2000 bytes as canonical JSON."
             }
           }
         }

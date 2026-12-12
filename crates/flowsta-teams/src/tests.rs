@@ -89,6 +89,16 @@ fn signed(document: &Value, seeds: &[&[u8; 32]]) -> Vec<Value> {
         .collect()
 }
 
+/// Writes the words for every power of an app's own that a role of the
+/// document holds, as an agreement must.
+fn with_says(document: &mut Value) {
+    let powers: Vec<String> = document["blocks"][1]["custom"]["roles"].as_object().into_iter().flat_map(|roles| roles.values()).flat_map(|may| may.as_array().into_iter().flatten()).filter_map(Value::as_str).filter(|may| may.starts_with("app:")).map(str::to_string).collect();
+    let says: serde_json::Map<String, Value> = powers.into_iter().map(|power| (power.clone(), json!(format!("Use {power}")))).collect();
+    if !says.is_empty() {
+        document["blocks"][1]["custom"]["says"] = says.into();
+    }
+}
+
 fn team(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> (Value, Vec<Value>, State) {
     let document = agreement(owners, members, who_may);
     let records = signed(&document, &[owners, members].concat());
@@ -852,6 +862,7 @@ fn a_role_can_carry_an_apps_own_powers() {
     document["blocks"][1]["custom"]["roles"]["member"].as_array_mut().unwrap().extend([json!(VOTE), json!(SEE)]);
     document["blocks"][1]["custom"]["roles"]["observer"] = json!(["read", SEE]);
     document["blocks"][1]["custom"]["open_to_ais"] = json!([SEE]);
+    with_says(&mut document);
     let records = signed(&document, &[&SAM, &DANA, &ERIN]);
     let start = found(&document, &records, &NoRecords).unwrap();
     // The app asks what a member may do in it.
@@ -902,7 +913,8 @@ fn a_role_can_carry_an_apps_own_powers() {
 #[test]
 fn a_group_needs_no_setup() {
     let people = dids(&[&SAM, &DANA, &ERIN]);
-    let document = group_agreement("Friday football", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &["app:notes:pin".to_string()]);
+    let document = group_agreement("Friday football", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[("app:notes:pin".to_string(), "Pin a note for the group".to_string())]);
+    assert_eq!(rules(&document).unwrap().0.says("app:notes:pin"), Some("Pin a note for the group"));
     let start = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap();
     assert_eq!((&start.rules.pause.ais, start.rules.pause.tools.as_ref()), (&WhoMayPause::EveryPerson, Some(&WhoMayPause::EveryPerson)));
     assert_eq!(start.rules.title, "Friday football");
@@ -1253,6 +1265,7 @@ fn the_schemas_name_what_the_checker_reads() {
     let mut document = agreement(&[&SAM], &[&ERIN], who_may);
     document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
     document["blocks"][1]["custom"]["open_to_ais"] = json!(["app:proofpoll:vote"]);
+    with_says(&mut document);
     document["blocks"][3]["custom"] = json!({ "added": "goes_with_them", "received": "no_rights", "when_ended": "no_rights", "keep_days": 2555 });
     let (read, _) = rules(&document).expect("the agreement reads");
     assert_eq!((read.keep_days, read.added, read.received, read.when_ended, read.open_to_ais.len()), (Some(2555), Added::GoesWithThem, Rights::NoRights, Rights::NoRights, 1));
@@ -1476,6 +1489,7 @@ fn team_with_tools(pause: Value) -> State {
     document["blocks"][1]["custom"]["open_to_ais"] = json!(["app:your-own-ai:gcloud:deploy_staging", "app:proofpoll:vote"]);
     document["blocks"][0]["roles"]["ops"] = json!([did(&DANA)]);
     document["blocks"][0]["roles"]["editor"] = json!([did(&MIA)]);
+    with_says(&mut document);
     found(&document, &signed(&document, &[&SAM, &ERIN, &NED, &DANA, &MIA]), &NoRecords).expect("the team is founded")
 }
 
@@ -1611,6 +1625,7 @@ fn the_agreement_says_who_may_pause_an_ai_or_a_tool() {
         document["blocks"][0]["roles"]["editor"] = json!([did(&MIA)]);
         document["replaces"] = json!(state.rules.hash);
         edit(&mut document);
+        with_says(&mut document);
         go(state, &change(state, Act::ChangeAgreement { document }, &SAM, &[&SAM], &SAM))
     };
     assert!(next(&stopped, &|document| document["blocks"][2]["custom"]["pause"]["tools"] = json!({ "roles": ["captain"] })).unwrap_err().contains("names the role captain"));
@@ -1624,6 +1639,7 @@ fn who_may_pause_is_never_left_unsaid() {
     let says = |pause: Value| -> String {
         let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
         document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
+        with_says(&mut document);
         match pause {
             Value::Null => document["blocks"][2]["custom"].as_object_mut().unwrap().remove("pause").map(|_| ()).unwrap(),
             pause => document["blocks"][2]["custom"]["pause"] = pause,
@@ -1697,6 +1713,7 @@ fn agreement_that_asks(those_who_answer: &str, edit: &dyn Fn(&mut Value)) -> Val
     document["blocks"][0]["roles"]["ops"] = json!(dids(&[&DANA, &NED]));
     document["blocks"][0]["roles"]["lead"] = json!([did(&ERIN)]);
     document["blocks"][0]["roles"]["editor"] = json!([did(&MIA)]);
+    with_says(&mut document);
     edit(&mut document);
     document
 }
@@ -2019,4 +2036,37 @@ fn how_an_ai_holds_a_power_is_never_left_unsaid() {
     let (old, new) = (team_that_asks("may", &|_| ()).unwrap().rules, team_that_asks("may_not", &|_| ()).unwrap().rules);
     assert!(!old.tightened_by(&new) && old.tightened_by(&old.clone()));
     assert_eq!((tool_of(PROD), tool_of("app:proofpoll:vote"), tool_of("app:proofpoll")), ("app:your-own-ai:gcloud", "app:proofpoll:vote", "app:proofpoll"));
+}
+
+#[test]
+fn a_power_of_an_apps_own_is_signed_with_its_words_and_its_limits() {
+    let read = |edit: &dyn Fn(&mut Value)| rules(&agreement_that_asks("may", edit)).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" | "));
+    // The words people signed are the agreement's own, whatever the app's listing says later.
+    let plain = read(&|document| document["blocks"][1]["custom"]["says"][PROD] = json!("Start a deploy of the website to production")).unwrap();
+    assert_eq!((plain.says(PROD), plain.says("app:other:thing")), (Some("Start a deploy of the website to production"), None));
+    // Nobody signs for a power they cannot read: each one a role holds has its words, asked for by name.
+    let missing = read(&|document| { document["blocks"][1]["custom"]["says"].as_object_mut().unwrap().remove(PROD); }).unwrap_err();
+    assert!(missing.contains(&format!("says.{PROD}: is missing")) && !missing.contains(" | "), "{missing}");
+    let none = read(&|document| { document["blocks"][1]["custom"].as_object_mut().unwrap().remove("says"); }).unwrap_err();
+    assert!(none.contains(&format!("says.{PROD}: is missing")) && none.contains(&format!("says.{STAGING}: is missing")), "{none}");
+    for bad in [json!(""), json!("   "), json!(7), json!("x".repeat(MAX_SAYS + 1)), json!("two\nlines"), json!("hidden\u{202E}text")] {
+        let said = read(&|document| document["blocks"][1]["custom"]["says"][PROD] = bad.clone()).unwrap_err();
+        assert!(said.contains(&format!("says.{PROD}")) && !said.contains("is missing") && !said.contains(" | "), "{bad}: {said}");
+    }
+    assert!(read(&|document| document["blocks"][1]["custom"]["says"]["app:other:thing"] = json!("Something")).unwrap_err().contains("words for a power no role holds"));
+    let not_object = read(&|document| document["blocks"][1]["custom"]["says"] = json!([])).unwrap_err();
+    assert!(not_object.contains("says: must be an object") && !not_object.contains(" | "), "{not_object}");
+
+    // An app's own limits on a power as a role holds it: signed and shown, and kept as written for the app to check.
+    let limited = read(&|document| document["blocks"][2]["custom"]["limits"] = json!({ "helper": { STAGING: { "times_a_day": 5, "tell": ["ops"], "between": "09:00-17:00" } } })).unwrap();
+    assert_eq!(limited.limits("helper", STAGING), Some(r#"{"between":"09:00-17:00","tell":["ops"],"times_a_day":5}"#));
+    assert_eq!((limited.limits("ops", STAGING), plain.limits("helper", STAGING)), (None, None));
+    for bad in [json!({}), json!("five a day"), json!({ "note": "x".repeat(MAX_LIMITS_BYTES) })] {
+        assert!(read(&|document| document["blocks"][2]["custom"]["limits"] = json!({ "helper": { STAGING: bad.clone() } })).unwrap_err().contains(&format!("limits.helper.{STAGING}: must be an object of the app's own")), "{bad}");
+    }
+    assert!(read(&|document| document["blocks"][2]["custom"]["limits"] = json!({ "editor": { STAGING: { "times_a_day": 5 } } })).unwrap_err().contains("does not give that role"));
+    assert!(read(&|document| document["blocks"][2]["custom"]["limits"] = json!([])).unwrap_err().contains("limits: must be an object"));
+    // A change to the words or to a limit is a change of the agreement like any other, not a tightening.
+    let reworded = read(&|document| document["blocks"][1]["custom"]["says"][PROD] = json!("Start any deploy")).unwrap();
+    assert!(!plain.tightened_by(&reworded) && !plain.tightened_by(&limited) && !limited.tightened_by(&plain) && plain.tightened_by(&plain.clone()));
 }

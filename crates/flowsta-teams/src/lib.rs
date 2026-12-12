@@ -65,6 +65,13 @@
 //!   is resumed ([`State::tool_paused`]). It is resumed by whoever paused
 //!   it, by someone who may give roles and holds all of it themselves, or
 //!   by whoever may change the agreement. An AI pauses nothing.
+//! - **A power of an app's own is signed with its words.** `app:<app>:<word>`
+//!   tells a signer nothing, so the agreement says in a line what each
+//!   one lets someone do ([`Rules::says`]), and is refused where a role
+//!   holds one without. An app's own limits on a power (how often, how
+//!   much, when, who is told) are written beside it
+//!   ([`Rules::limits`]): signed and shown with the agreement, read and
+//!   enforced by the app, and checked by nothing here.
 //! - **A power is held to act on, or by asking.** The agreement can say
 //!   that a role holds a power of an app's own only with a yes from
 //!   people each time ([`How`], [`AskRule`]): who asks (an AI only, or a
