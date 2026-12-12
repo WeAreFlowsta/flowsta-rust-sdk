@@ -6,10 +6,10 @@
         "block": "parties",
         "roles": {
           "client": [
-            "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1wAAAAA"
+            "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1z7otUW"
           ],
           "contractor": [
-            "did:flowsta:uhCAkgTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5QAAAAA"
+            "did:flowsta:uhCAkgTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Qxr7Pf"
           ]
         }
       },
@@ -30,7 +30,7 @@
     "format": "flowsta.agreement.v1",
     "if_words_and_rules_disagree": "words",
     "made_at": "2027-01-05T09:00:00Z",
-    "made_by": "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1wAAAAA",
+    "made_by": "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1z7otUW",
     "open_until": "2027-02-04T09:00:00Z",
     "title": "Freelance web design"
   },
@@ -40,15 +40,15 @@
     {
       "act": "sign",
       "at": 1799200000000,
-      "signature": "MgySpLxNm3cFIrulge7P49NW5XaA9QmO9cWUU8CZHQScQQobnwWMo90YsLoUj2wfKBEoIcTRV1I3lqxZzF99Bw==",
-      "signer": "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1wAAAAA",
+      "signature": "SXrT5XXkldDd3DWLMwLoLWlZdkEF/BLi2XyvaoFRz94Gm2pCbRnzQdxw7iccNDeGPzfnd6D4i0fmb87UBYOvDQ==",
+      "signer": "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1z7otUW",
       "username": "acme"
     },
     {
       "act": "sign",
       "at": 1799200000001,
-      "signature": "/IkhtGvlCrCeT07aRMppv4A2GdCPQGOGMkeN2DFfiXjmxl/xIchD7HAQOCYXnwWXfnePfeARj3b5S+arxJ+gAw==",
-      "signer": "did:flowsta:uhCAkgTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5QAAAAA",
+      "signature": "AmBtAUTARudu+8LVShglGkhIWik3vj0jOlzLwHL2X2GUMnERfJb3ILAZElJARebZ5dIwco930oefZvIMm2WPBw==",
+      "signer": "did:flowsta:uhCAkgTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Qxr7Pf",
       "username": "dana"
     }
   ]

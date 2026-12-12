@@ -165,6 +165,16 @@ fn the_same_person_twice_counts_once() {
     let mut again = signed(Kind::Release, release(), &[&a, &b]);
     attach(Kind::Release, &mut again, &a.did, &a.sign(RELEASE_STATEMENT)).unwrap();
     assert_eq!(signatures(&again).unwrap().len(), 2);
+    // One key written two ways is one signer, even when a list trusts both texts.
+    let mut raw = vec![0x84, 0x20, 0x24];
+    raw.extend_from_slice(a.key.verifying_key().as_bytes());
+    raw.extend_from_slice(&[9, 9, 9, 9]);
+    let a_again = format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw));
+    let mut two_texts = signed(Kind::Release, release(), &[&a]);
+    two_texts["signature"]["also"] = json!([{ "signer": a_again, "sig": a.sign(RELEASE_STATEMENT) }]);
+    assert_eq!(verify(Kind::Release, &two_texts, &[&a.did, &a_again], 2), Err(Refused::NotEnough { signed: 1, needed: 2 }));
+    attach(Kind::Release, &mut two_texts, &a_again, &a.sign(RELEASE_STATEMENT)).unwrap();
+    assert_eq!(signatures(&two_texts).unwrap().len(), 1);
 }
 
 #[test]

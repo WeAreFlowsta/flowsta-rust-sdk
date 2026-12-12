@@ -455,7 +455,8 @@
   "$defs": {
     "identity": {
       "type": "string",
-      "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$"
+      "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$",
+      "description": "A Flowsta identity: did:flowsta:u and the unpadded base64url of 39 bytes (84 20 24, the Ed25519 key, then 4 bytes: the BLAKE2b-256 of the key with its bytes XORed together four apart). The last 4 bytes are checked: the same key with any other ending is refused."
     },
     "hash": {
       "type": "string",

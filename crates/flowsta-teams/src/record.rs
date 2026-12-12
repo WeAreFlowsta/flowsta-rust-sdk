@@ -756,6 +756,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     let mut next = state.clone();
     match &proposal.act {
         Act::Add { member, kind, roles, answers_to, answers_to_role, until } => {
+            if format::did_key(member).is_none() {
+                return Err("The one to add is not a Flowsta identity.".into());
+            }
             if state.member(member).is_some() {
                 return Err("They are already in the team.".into());
             }

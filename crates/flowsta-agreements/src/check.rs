@@ -244,14 +244,40 @@ pub fn invite_scope_as_it_stands(document: &Value) -> String {
     format!("inv{}", &hex::encode(Sha256::digest(format!("flowsta-invite-made:v1:{}", canonical_json(document)).as_bytes()))[..61])
 }
 
-/// The Ed25519 key inside a `did:flowsta:uhCAk...` identity.
+/// The Ed25519 key inside a `did:flowsta:uhCAk...` identity. An identity
+/// is written one way only: the 3-byte prefix, the key, and the 4 bytes
+/// worked out from the key ([`did_of`]), in unpadded base64url. Anything
+/// else is not an identity, so two texts are never the same key.
 pub fn did_key(did: &str) -> Option<[u8; 32]> {
     let encoded = did.strip_prefix("did:flowsta:")?.strip_prefix('u')?;
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded).ok()?;
     if raw.len() != 39 || raw[..3] != [0x84, 0x20, 0x24] {
         return None;
     }
-    raw[3..35].try_into().ok()
+    let key: [u8; 32] = raw[3..35].try_into().ok()?;
+    (did_of(&key) == did).then_some(key)
+}
+
+/// The identity of an Ed25519 key, as it is written: `did:flowsta:u` and
+/// the base64url of 39 bytes (the prefix `84 20 24`, the key, and 4 bytes
+/// folded from the BLAKE2b-256 of the key). This is the spelling a Vault
+/// writes for the identities it holds. A Holochain conductor ends the same
+/// key with 4 different bytes (folded from BLAKE2b-128); that is a network
+/// address, not an identity, and [`did_key`] does not read it.
+pub fn did_of(key: &[u8; 32]) -> String {
+    use blake2::digest::{Update, VariableOutput};
+    let mut hasher = blake2::Blake2bVar::new(32).expect("32 is a blake2b size");
+    hasher.update(key);
+    let mut hash = [0u8; 32];
+    hasher.finalize_variable(&mut hash).expect("32 bytes out");
+    let mut end = [0u8; 4];
+    for (i, byte) in hash.iter().enumerate() {
+        end[i % 4] ^= byte;
+    }
+    let mut raw = vec![0x84, 0x20, 0x24];
+    raw.extend_from_slice(key);
+    raw.extend_from_slice(&end);
+    format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
 }
 
 fn is_hash(text: &str) -> bool {

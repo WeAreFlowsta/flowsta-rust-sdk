@@ -1,5 +1,4 @@
 use super::*;
-use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
 use flowsta_agreements as format;
 use flowsta_certificates::{public_key, Capability, DeviceCertificate, NoRecords};
@@ -16,10 +15,7 @@ const DEVICE: [u8; 32] = [7; 32];
 const T0: u64 = 1_799_139_600_000;
 
 fn did(seed: &[u8; 32]) -> String {
-    let mut raw = vec![0x84, 0x20, 0x24];
-    raw.extend_from_slice(&public_key(seed));
-    raw.extend_from_slice(&[0; 4]);
-    format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+    format::did_of(&public_key(seed))
 }
 
 fn dids(seeds: &[&[u8; 32]]) -> Vec<String> {
