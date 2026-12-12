@@ -93,6 +93,12 @@
           },
           "description": "The powers of apps' own an AI member may hold. None unless listed."
         },
+        "is": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "What the team calls itself, in its own word: \"a cooperative\", \"a company\", \"a collective\". One line, shown beside its name. It changes no rule."
+        },
         "says": {
           "type": "object",
           "description": "What each power of an app's own lets someone do, in words: one line, shown wherever the agreement is read. Every such power a role holds has an entry, and no other power does; the checker asks for each by name. They are the words people signed: an app's listing that changes later does not change them.",

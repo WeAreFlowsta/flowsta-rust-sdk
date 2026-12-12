@@ -96,6 +96,8 @@ impl Pause {
 
 /// The longest the words for a power of an app's own.
 pub const MAX_SAYS: usize = 200;
+/// The longest a team's own word for what it is may be.
+pub const MAX_IS: usize = 40;
 /// The most an app's own limits on one power of one role take, as
 /// canonical JSON, in bytes.
 pub const MAX_LIMITS_BYTES: usize = 2000;
@@ -277,6 +279,10 @@ pub struct Rules {
     pub hash: String,
     /// The team's name, as its owners called it.
     pub title: String,
+    /// What the team calls itself, in its own word: "a cooperative",
+    /// "a company", "a collective". Shown beside its name. It changes no
+    /// rule: what a team may do is in its roles and counts alone.
+    pub is_a: Option<String>,
     /// Each role and what it may do, by name.
     pub roles: Vec<(String, Vec<May>)>,
     /// The powers of apps' own each role holds ([`is_app_power`]).
@@ -416,6 +422,7 @@ impl Rules {
             _ => true,
         };
         self.title == new.title
+            && self.is_a == new.is_a
             && self.roles.len() == new.roles.len()
             && self.roles.iter().all(|(role, may)| new.has_role(role) && new.may(role).iter().all(|m| may.contains(m)) && new.app_may(role).iter().all(|m| self.app_may(role).contains(m)))
             && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
@@ -603,6 +610,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut pause_ais: Option<WhoMayPause> = None;
     let mut pause_tools: Option<WhoMayPause> = None;
     let mut pause_for: Vec<(String, WhoMayPause)> = Vec::new();
+    let mut is_a: Option<String> = None;
     let mut hows: Vec<(String, String, How)> = Vec::new();
     let mut says: Vec<(String, String)> = Vec::new();
     let mut limits: Vec<(String, String, String)> = Vec::new();
@@ -636,7 +644,14 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 let at = format!("{at}.custom");
                 match kind {
                     "roles" => {
-                        only(custom, &at, &["roles", "open_to_ais", "says"], &mut problems);
+                        only(custom, &at, &["roles", "open_to_ais", "says", "is"], &mut problems);
+                        match custom.get("is") {
+                            None => {}
+                            Some(word) => match word.as_str().map(str::trim).filter(|text| !text.is_empty()).filter(|text| format::text_problem(text, MAX_IS, false).is_none()) {
+                                Some(text) => is_a = Some(text.to_string()),
+                                None => say(&mut problems, format!("{at}.is"), format!("must be what the team calls itself, in its own word (\"a cooperative\"): one line, at most {MAX_IS} characters. It changes no rule.")),
+                            },
+                        }
                         match custom.get("says") {
                             None => {}
                             Some(Value::Object(words)) => {
@@ -996,7 +1011,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     Ok((rules, founders))
 }
 
