@@ -342,6 +342,18 @@ record.set_aside;                    // changes that did not apply, each with wh
   tools. A pause is lifted by whoever made it, by someone who may give roles
   and holds all of what was paused themselves, or by someone who may change
   the agreement.
+- A role holds a power of an app's own to act on, or by asking: the agreement
+  can say each use takes a yes from people (`who_may.custom.how`), with who
+  asks (an AI only, or a person too), which roles can say yes and how many,
+  whether the people who answer for an AI can, how long an ask waits, whether
+  a yes can stand for a while, and whether an owner may say yes alone in an
+  emergency. A role an AI can be given always says. `membership` lists what
+  may be used now (`app_may`) apart from what takes a yes (`app_ask`), and
+  the app about to run a request calls `check_ask` with the ask and its
+  yeses. A yes names the ask and the ask names the SHA-256 of the exact
+  request, so what is approved is what runs. Only a person says yes, never to
+  their own ask. A standing yes is a change in the team's history and any
+  pause ends it. Whoever can say yes to an ask on a tool can always pause it.
 - `group_agreement` writes the agreement of a group with no setup: one role
   held by everyone, who may each invite, read and contribute, with every
   answer written out like any other team's.

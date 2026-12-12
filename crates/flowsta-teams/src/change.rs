@@ -14,6 +14,10 @@ pub const SIGN_LABEL: &str = "flowsta-team-change:v1:";
 pub const PLACE_LABEL: &str = "flowsta-team-place:v1:";
 /// The label on what a member's device signs to say where the history stands.
 pub const HEAD_LABEL: &str = "flowsta-team-head:v1:";
+/// The label on what a member signs to ask to use a power held by asking.
+pub const ASK_LABEL: &str = "flowsta-team-ask:v1:";
+/// The label on what a person signs to say yes to an ask.
+pub const YES_LABEL: &str = "flowsta-team-yes:v1:";
 pub const MAX_NOTE: usize = 500;
 pub const MAX_PROGRAM_NAME: usize = 100;
 pub const MAX_RESTS_ON: usize = 200;
@@ -59,6 +63,14 @@ pub enum Act {
     /// (`app:<the app's id>`) or one tool of it.
     PauseTool { tool: String },
     ResumeTool { tool: String },
+    /// A yes that stands until `until` in place of a yes each time, for
+    /// one member's use of one power held by asking. Signed by as many of
+    /// the people who can say yes as an ask takes, where the agreement
+    /// allows one, and for no longer than it says. Any pause of the tool
+    /// or of the AI ends it.
+    StandingYes { member: String, power: String, until: u64 },
+    /// A standing yes ends early.
+    EndStandingYes { member: String, power: String },
     /// A person gives an AI's membership a later end date.
     RenewAi { ai: String, until: u64 },
     /// An owner cannot act: the wait before they are replaced begins.
@@ -96,6 +108,8 @@ impl Act {
             Act::ResumeAi { .. } => "resume_ai",
             Act::PauseTool { .. } => "pause_tool",
             Act::ResumeTool { .. } => "resume_tool",
+            Act::StandingYes { .. } => "standing_yes",
+            Act::EndStandingYes { .. } => "end_standing_yes",
             Act::RenewAi { .. } => "renew_ai",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
@@ -109,7 +123,7 @@ impl Act {
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. })
     }
 }
 
@@ -209,6 +223,15 @@ impl Proposal {
             }
             Act::PauseTool { tool } | Act::ResumeTool { tool } => {
                 act.insert("tool".into(), json!(tool));
+            }
+            Act::StandingYes { member, power, until } => {
+                act.insert("member".into(), json!(member));
+                act.insert("power".into(), json!(power));
+                act.insert("until".into(), json!(until));
+            }
+            Act::EndStandingYes { member, power } => {
+                act.insert("member".into(), json!(member));
+                act.insert("power".into(), json!(power));
             }
             Act::RenewAi { ai, until } => {
                 act.insert("ai".into(), json!(ai));
@@ -315,6 +338,12 @@ impl Proposal {
             "pause_tool" | "resume_tool" => {
                 let tool = fields(&["tool"])?.get("tool").and_then(Value::as_str).filter(|tool| crate::rules::is_tool(tool)).ok_or(format!("{what} names no tool (\"app:<the app's id>\" or \"app:<the app's id>:<the tool's id>\")"))?.to_string();
                 if name == "pause_tool" { Act::PauseTool { tool } } else { Act::ResumeTool { tool } }
+            }
+            "standing_yes" | "end_standing_yes" => {
+                let c = fields(if name == "standing_yes" { &["member", "power", "until"] } else { &["member", "power"] })?;
+                let power = c.get("power").and_then(Value::as_str).filter(|power| crate::rules::is_app_power(power)).ok_or(format!("{what} names no power of an app's own"))?.to_string();
+                let member = did(c, "member", what)?;
+                if name == "standing_yes" { Act::StandingYes { member, power, until: whole(c, "until", what)? } } else { Act::EndStandingYes { member, power } }
             }
             "renew_ai" => {
                 let c = fields(&["ai", "until"])?;
@@ -468,6 +497,18 @@ pub fn place_text(team: &str, proposal: &str, previous: &str, number: u64, by: &
 /// What a member's device signs to say the history stands at `head`.
 pub fn head_text(team: &str, number: u64, head: &str, by: &str, at: u64) -> String {
     format!("{HEAD_LABEL}{team}:{number}:{head}:{by}:{at}")
+}
+
+/// What a member signs to ask to use `power` for exactly `request`: the
+/// SHA-256, in hex, of what would run, as the app or the Vault words it.
+pub fn ask_text(team: &str, power: &str, request: &str, by: &str, at: u64) -> String {
+    format!("{ASK_LABEL}{team}:{power}:{request}:{by}:{at}")
+}
+
+/// What a person signs to say yes to an ask, named by its hash
+/// ([`crate::Asked::hash`]). `emergency` is an owner saying yes alone.
+pub fn yes_text(team: &str, ask: &str, emergency: bool, by: &str, at: u64) -> String {
+    format!("{YES_LABEL}{team}:{ask}:{}:{by}:{at}", if emergency { "emergency" } else { "yes" })
 }
 
 /// The hash a change has once it is placed: what the next change names.

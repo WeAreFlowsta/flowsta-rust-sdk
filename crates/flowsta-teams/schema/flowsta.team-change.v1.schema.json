@@ -248,6 +248,56 @@
         },
         {
           "type": "object",
+          "description": "A yes that stands until a time, in place of a yes each time, for one member's use of one power held by asking. Signed by as many of the people who can say yes as an ask takes, only where the agreement allows one and for no longer than it says. Any pause of the tool or of the AI ends it, and so does a change of the agreement.",
+          "required": [
+            "act",
+            "member",
+            "power",
+            "until"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "standing_yes"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "power": {
+              "type": "string",
+              "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$",
+              "description": "A power of an app's own that the member holds by asking."
+            },
+            "until": {
+              "$ref": "#/$defs/time"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A standing yes ends early: by someone who gave it, who could say yes to the ask, or who may pause the tool.",
+          "required": [
+            "act",
+            "member",
+            "power"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "end_standing_yes"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "power": {
+              "type": "string",
+              "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$",
+              "description": "A power of an app's own that the member holds by asking."
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "The person an AI answers to, or an owner, gives it a later end date.",
           "required": [
             "act",

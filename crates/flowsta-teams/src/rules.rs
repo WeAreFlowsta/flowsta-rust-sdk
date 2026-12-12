@@ -94,6 +94,50 @@ impl Pause {
     }
 }
 
+/// The longest an ask waits for its yes, and the longest a yes can stand.
+pub const MAX_ASK_HOURS: u64 = 720;
+
+/// Whether the people who answer for an AI can say yes to its ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThoseWhoAnswer {
+    /// Like anyone else who can say yes.
+    May,
+    /// At most one of the yeses needed is theirs.
+    AtMostOne,
+    /// Their yes does not count.
+    MayNot,
+}
+
+/// A power held by asking: each use takes a yes from people.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskRule {
+    /// True when a person holding it asks too. False when only an AI
+    /// asks, and a person acts without asking.
+    pub everyone: bool,
+    /// The roles whose people can say yes. Only a person says yes.
+    pub yes_from: Vec<String>,
+    /// How many of them must. A number larger than the people there are
+    /// means all of them.
+    pub needed: Needed,
+    pub those_who_answer: ThoseWhoAnswer,
+    /// How long an ask waits for its yes before it runs out.
+    pub waits_hours: u32,
+    /// The longest a yes can stand in place of a yes each time. `None`
+    /// where the agreement allows no standing yes.
+    pub standing_yes_hours: Option<u32>,
+    /// True where an owner may say yes alone when the others cannot be
+    /// reached.
+    pub emergency: bool,
+}
+
+/// How a role holds a power of an app's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum How {
+    /// Whoever holds it acts, and the app records it.
+    Do,
+    Ask(AskRule),
+}
+
 /// What a role may do. The list is closed: a team names its own roles and
 /// gives each some of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -251,6 +295,9 @@ pub struct Rules {
     pub keep_days: Option<u32>,
     /// Who may pause an AI, and who a tool.
     pub pause: Pause,
+    /// How a role holds a power of an app's own, where the agreement says:
+    /// the role, the power, and how. Sorted. See [`Rules::how`].
+    pub how: Vec<(String, String, How)>,
 }
 
 impl Rules {
@@ -264,6 +311,13 @@ impl Rules {
     /// can use now, read [`crate::State::membership`].
     pub fn app_may(&self, role: &str) -> &[String] {
         self.app_powers.iter().find(|(name, _)| name == role).map(|(_, may)| may.as_slice()).unwrap_or(&[])
+    }
+
+    /// How a role holds a power of an app's own. Where the agreement does
+    /// not say, whoever holds it acts; [`rules`] refuses an agreement that
+    /// does not say for a role an AI can be given.
+    pub fn how(&self, role: &str, power: &str) -> &How {
+        self.how.iter().find(|(r, p, _)| r == role && p == power).map(|(_, _, how)| how).unwrap_or(&How::Do)
     }
 
     pub fn has_role(&self, role: &str) -> bool {
@@ -344,6 +398,8 @@ impl Rules {
             && self.when_ended == new.when_ended
             && self.keep_days == new.keep_days
             && self.pause == new.pause
+            // How a power is held is unchanged wherever the role still holds it.
+            && new.how == self.how.iter().filter(|(role, power, _)| new.app_may(role).contains(power)).cloned().collect::<Vec<_>>()
     }
 }
 
@@ -361,6 +417,53 @@ const OWNER_CHOICES: &str = "{\"others_after_days\": days} (the other owners rep
 const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy), \"team_keeps\" (it is the team's alone) or \"goes_with_them\" (it leaves with them and the team does not keep it)";
 const RIGHTS_CHOICES: &str = "\"keep\" or \"no_rights\"";
 const PAUSE_CHOICES: &str = "\"every_person\" (any person in the team), or {\"roles\": [roles of the team], \"people\": [\"did:flowsta:...\"]} with at least one role or person, each listed once";
+
+const HOW_CHOICES: &str = "\"do\" (whoever holds it acts, and it is recorded), or {\"ask\": \"ais\" or \"everyone\", \"yes_from\": [roles], \"needed\": how many, \"those_who_answer\": \"may\", \"at_most_one\" or \"may_not\", \"waits_hours\": 1 to 720, \"standing_yes\": \"no\" or {\"up_to_hours\": 1 to 720}, \"emergency\": \"no\" or \"an_owner_alone\"}";
+
+/// How a power is held, or the sentence for what does not read.
+fn how_of(value: &Value) -> Result<How, String> {
+    let ask = match value {
+        Value::String(text) if text == "do" => return Ok(How::Do),
+        Value::Object(ask) => ask,
+        _ => return Err(format!("must be {HOW_CHOICES}.")),
+    };
+    const KEYS: [&str; 7] = ["ask", "yes_from", "needed", "those_who_answer", "waits_hours", "standing_yes", "emergency"];
+    if let Some(key) = ask.keys().find(|key| !KEYS.contains(&key.as_str())) {
+        return Err(format!("has {key}, which is not something an ask states. It must be {HOW_CHOICES}."));
+    }
+    let hours = |value: Option<&Value>| value.and_then(Value::as_u64).filter(|hours| (1..=MAX_ASK_HOURS).contains(hours)).map(|hours| hours as u32);
+    let everyone = match ask.get("ask").and_then(Value::as_str) {
+        Some("ais") => false,
+        Some("everyone") => true,
+        _ => return Err("does not say who asks: \"ask\" must be \"ais\" (an AI asks, a person acts without asking) or \"everyone\" (a person asks too).".into()),
+    };
+    let mut yes_from: Vec<String> = ask.get("yes_from").and_then(Value::as_array).and_then(|list| list.iter().map(|item| item.as_str().filter(|role| !role.is_empty()).map(str::to_string)).collect()).unwrap_or_default();
+    let listed = yes_from.len();
+    yes_from.sort();
+    yes_from.dedup();
+    if yes_from.is_empty() || yes_from.len() != listed || listed > MAX_ROLES {
+        return Err("does not say who can say yes: \"yes_from\" must list the roles whose people can, at least one, each once.".into());
+    }
+    let needed = ask.get("needed").and_then(needed_of).ok_or("does not say how many must say yes: \"needed\" must be a whole number from 1, or \"all\".")?;
+    let those_who_answer = match ask.get("those_who_answer").and_then(Value::as_str) {
+        Some("may") => ThoseWhoAnswer::May,
+        Some("at_most_one") => ThoseWhoAnswer::AtMostOne,
+        Some("may_not") => ThoseWhoAnswer::MayNot,
+        _ => return Err("does not say whether the people who answer for an AI can say yes to its ask: \"those_who_answer\" must be \"may\", \"at_most_one\" (of the yeses needed) or \"may_not\".".into()),
+    };
+    let waits_hours = hours(ask.get("waits_hours")).ok_or("does not say how long an ask waits for its yes before it runs out: \"waits_hours\" must be a whole number of hours, 1 to 720.")?;
+    let standing_yes_hours = match ask.get("standing_yes") {
+        Some(Value::String(no)) if no == "no" => None,
+        Some(Value::Object(up_to)) if up_to.len() == 1 && hours(up_to.get("up_to_hours")).is_some() => hours(up_to.get("up_to_hours")),
+        _ => return Err("does not say whether a yes can stand for a while in place of a yes each time: \"standing_yes\" must be \"no\", or {\"up_to_hours\": the longest it can stand, 1 to 720}.".into()),
+    };
+    let emergency = match ask.get("emergency").and_then(Value::as_str) {
+        Some("no") => false,
+        Some("an_owner_alone") => true,
+        _ => return Err("does not say what happens when the people who can say yes cannot be reached: \"emergency\" must be \"no\", or \"an_owner_alone\" (an owner may say yes alone, and the record is marked).".into()),
+    };
+    Ok(How::Ask(AskRule { everyone, yes_from, needed, those_who_answer, waits_hours, standing_yes_hours, emergency }))
+}
 
 /// One answer for who may pause, and the roles it names.
 fn who_may_pause(value: &Value) -> Option<WhoMayPause> {
@@ -468,6 +571,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut pause_ais: Option<WhoMayPause> = None;
     let mut pause_tools: Option<WhoMayPause> = None;
     let mut pause_for: Vec<(String, WhoMayPause)> = Vec::new();
+    let mut hows: Vec<(String, String, How)> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     // Where each block's answers are written, for the sentences about
     // answers left out; and the answers that were written but do not read,
@@ -543,7 +647,29 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "if_an_owner_cannot_act", "pause"], &mut problems);
+                        only(custom, &at, &["needed", "if_an_owner_cannot_act", "pause", "how"], &mut problems);
+                        match custom.get("how") {
+                            None => {}
+                            Some(Value::Object(by_role)) if by_role.len() <= MAX_ROLES => {
+                                for (role, powers) in by_role {
+                                    match powers.as_object().filter(|powers| powers.len() <= MAX_APP_POWERS) {
+                                        None => say(&mut problems, format!("{at}.how.{role}"), format!("must be an object: at most {MAX_APP_POWERS} of the powers of apps' own the role holds, each with how it is held.")),
+                                        Some(powers) => {
+                                            for (power, value) in powers {
+                                                match how_of(value) {
+                                                    Ok(how) => hows.push((role.clone(), power.clone(), how)),
+                                                    Err(says) => {
+                                                        unread.push(format!("how.{role}.{power}"));
+                                                        say(&mut problems, format!("{at}.how.{role}.{power}"), says)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Some(_) => say(&mut problems, format!("{at}.how"), format!("must be an object: a role, each power of an app's own it holds, and how it is held: {HOW_CHOICES}.")),
+                        }
                         match custom.get("pause") {
                             None => {}
                             Some(Value::Object(answers)) => {
@@ -693,6 +819,30 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
             }
         }
     }
+    // How a power is held: only of a power the role holds, with a yes
+    // from roles the team has. And never unsaid for an AI: a role an AI
+    // can be given says how each of its powers of apps' own is held.
+    for (role, power, how) in &hows {
+        let key = format!("how.{role}.{power}");
+        if !roles.is_empty() && !app_powers.iter().any(|(name, held)| name == role && held.contains(power)) {
+            say(&mut problems, place("who_may", &key), format!("says how {role} holds {power}, which the roles block does not give that role."));
+        }
+        if let (How::Ask(ask), false) = (how, roles.is_empty()) {
+            for from in ask.yes_from.iter().filter(|from| !roles.iter().any(|(name, _)| name == *from)) {
+                say(&mut problems, place("who_may", &key), format!("takes a yes from the role {from}, which the roles block does not have."));
+            }
+        }
+    }
+    for ((role, can), (_, apps)) in roles.iter().zip(&app_powers) {
+        if can.iter().all(|may| may.open_to_an_ai()) && apps.iter().all(|power| open_to_ais.contains(power)) {
+            for power in apps {
+                let key = format!("how.{role}.{power}");
+                if !hows.iter().any(|(r, p, _)| r == role && p == power) && asked(&key) {
+                    say(&mut problems, place("who_may", &key), format!("is missing. An AI can be given the role {role}, so say how {power} is held: {HOW_CHOICES}."));
+                }
+            }
+        }
+    }
     if added.is_none() && asked("added") {
         say(&mut problems, place("keeping", "added"), format!("is missing. Say what becomes of what a person added to the team when they leave or are removed: {ADDED_CHOICES}."));
     }
@@ -740,7 +890,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         return Err(problems);
     };
     pause_for.sort_by(|a, b| a.0.cmp(&b.0));
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for } };
+    hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, how: hows };
     Ok((rules, founders))
 }
 
