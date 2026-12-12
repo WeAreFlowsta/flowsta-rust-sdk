@@ -176,7 +176,7 @@
         },
         {
           "type": "object",
-          "description": "Any person in the team stops an AI acting in it. The note says why.",
+          "description": "A person the team's agreement lets pause stops an AI acting in the team. Whoever answers for the AI, and whoever may change the agreement, always can. The note says why.",
           "required": [
             "act",
             "ai"
@@ -193,7 +193,7 @@
         },
         {
           "type": "object",
-          "description": "An owner, or the person who paused it, lets the AI act again.",
+          "description": "The person who paused it, or someone who may give roles or change the agreement, lets the AI act again.",
           "required": [
             "act",
             "ai"
@@ -205,6 +205,44 @@
             },
             "ai": {
               "$ref": "#/$defs/identity"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A person the team's agreement lets pause stops a tool being used in the team: nobody uses it, or any part of it, until it is resumed. Whoever may change the agreement always can. The note says why.",
+          "required": [
+            "act",
+            "tool"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "pause_tool"
+            },
+            "tool": {
+              "type": "string",
+              "pattern": "^app:[a-z0-9._-]{1,64}(:[a-z0-9_]{1,40})?$",
+              "description": "Everything an app does in the team (app:<the app's id>), or one tool or power of it (app:<the app's id>:<word>)."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The person who paused it, or someone who may give roles or change the agreement, lets the tool be used again.",
+          "required": [
+            "act",
+            "tool"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "resume_tool"
+            },
+            "tool": {
+              "type": "string",
+              "pattern": "^app:[a-z0-9._-]{1,64}(:[a-z0-9_]{1,40})?$",
+              "description": "Everything an app does in the team (app:<the app's id>), or one tool or power of it (app:<the app's id>:<word>)."
             }
           }
         },

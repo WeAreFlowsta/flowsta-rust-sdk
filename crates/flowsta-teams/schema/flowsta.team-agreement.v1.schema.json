@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://flowsta.com/schemas/flowsta.team-agreement.v1.schema.json",
   "title": "A team's agreement: what a team adds to a Flowsta agreement, version 1",
-  "description": "A team's agreement is a flowsta.agreement.v1 document. Its parties block names the people who start the team, each under the role or roles they hold: a person may be listed under several, and may do whatever any of them allows. What makes it a team's is the custom member of three of its blocks, described here: roles, who_may and keeping. All three are required and nothing in them has a default: a team's agreement states every rule the team runs by, so whoever signs it has read them all. A team's agreement does not use the ending, changing or ais blocks. The checker also holds to what a schema cannot say: no AI holds a power outside read, contribute, pool and train, whatever an agreement says; and a count is required under needed for add_member, remove_member, give_role, change_agreement, end_team and sign wherever some role holds that power, and for tighten wherever some role may change the agreement.",
+  "description": "A team's agreement is a flowsta.agreement.v1 document. Its parties block names the people who start the team, each under the role or roles they hold: a person may be listed under several, and may do whatever any of them allows. What makes it a team's is the custom member of three of its blocks, described here: roles, who_may and keeping. All three are required and nothing in them has a default: a team's agreement states every rule the team runs by, so whoever signs it has read them all. A team's agreement does not use the ending, changing or ais blocks. The checker also holds to what a schema cannot say: no AI holds a power outside read, contribute, pool and train, whatever an agreement says; and a count is required under needed for add_member, remove_member, give_role, change_agreement, end_team and sign wherever some role holds that power, and for tighten wherever some role may change the agreement; who may pause a tool is required wherever some role holds a power of an app's own; and every role named under pause is one the roles block has.",
   "type": "object",
   "properties": {
     "roles": {
@@ -40,8 +40,8 @@
     },
     "app_power": {
       "type": "string",
-      "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}$",
-      "description": "A power an app defines for itself: app:<the app's id>:<word>, as app:proofpoll:vote. Only that app gives it a meaning."
+      "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$",
+      "description": "A power an app defines for itself: app:<the app's id>:<word>, as app:proofpoll:vote; or one part of a tool the app runs: app:<the app's id>:<the tool's id>:<part>, as app:your-own-ai:gcloud:deploy_staging. Only that app gives it a meaning."
     },
     "needed": {
       "oneOf": [
@@ -86,7 +86,7 @@
         },
         "open_to_ais": {
           "type": "array",
-          "maxItems": 64,
+          "maxItems": 256,
           "items": {
             "$ref": "#/$defs/app_power"
           },
@@ -95,7 +95,7 @@
       }
     },
     "who_may": {
-      "description": "The custom member of the who_may block. Both members are required. needed states how many must sign each kind of change that is decided by count; the checker asks for one wherever some role holds the power.",
+      "description": "The custom member of the who_may block. All three members are required. needed states how many must sign each kind of change that is decided by count; the checker asks for one wherever some role holds the power. pause states who may stop an AI acting in the team and who may stop a tool being used.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -186,11 +186,38 @@
               }
             }
           ]
+        },
+        "pause": {
+          "type": "object",
+          "description": "Who may pause. ais is always stated. tools is stated wherever some role holds a power of an app's own; the checker asks for it. for gives one tool, or everything one app does in the team, an answer of its own. Whoever answers for an AI can always pause it, and whoever may change the agreement can always pause an AI or a tool: no agreement takes that away. A pause is lifted by whoever made it, or by someone who may give roles or change the agreement.",
+          "additionalProperties": false,
+          "required": [
+            "ais"
+          ],
+          "properties": {
+            "ais": {
+              "$ref": "#/$defs/who_may_pause"
+            },
+            "tools": {
+              "$ref": "#/$defs/who_may_pause"
+            },
+            "for": {
+              "type": "object",
+              "maxProperties": 64,
+              "propertyNames": {
+                "pattern": "^app:[a-z0-9._-]{1,64}(:[a-z0-9_]{1,40})?$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/who_may_pause"
+              }
+            }
+          }
         }
       },
       "required": [
         "needed",
-        "if_an_owner_cannot_act"
+        "if_an_owner_cannot_act",
+        "pause"
       ]
     },
     "keeping": {
@@ -240,6 +267,38 @@
           "description": "How long the team's data is kept: a number of days, or no_limit written out."
         }
       }
+    },
+    "who_may_pause": {
+      "description": "Who may pause. Pausing is a person's to do, never an AI's.",
+      "oneOf": [
+        {
+          "const": "every_person",
+          "description": "Any person in the team."
+        },
+        {
+          "type": "object",
+          "description": "Whoever holds one of these roles, and these people by name. At least one role or person.",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "roles": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "people": {
+              "type": "array",
+              "maxItems": 500,
+              "items": {
+                "$ref": "#/$defs/identity"
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "required": [

@@ -331,7 +331,15 @@ record.set_aside;                    // changes that did not apply, each with wh
   `app:<the app's id>:<word>` (`app:proofpoll:vote`). The crate carries and
   checks them like any other power; only that app gives them a meaning, and
   `membership` hands them to it. An AI holds one only where the agreement
-  lists it under `open_to_ais`.
+  lists it under `open_to_ais`. A tool an app runs can have parts, each a
+  power of its own: `app:<the app's id>:<the tool's id>:<part>`
+  (`app:your-own-ai:gcloud:deploy_staging`).
+- The agreement says who may pause an AI and who may pause a tool: roles,
+  people by name, or every person. Whoever answers for an AI can always pause
+  it, and whoever may change the agreement can always pause either. While a
+  tool is paused nobody holds any part of it, and `membership` leaves it out.
+  A pause is lifted by whoever made it, or by someone who may give roles or
+  change the agreement.
 - `group_agreement` writes the agreement of a group with no setup: one role
   held by everyone, who may each invite, read and contribute, with every
   answer written out like any other team's.

@@ -8,18 +8,78 @@ pub const MAX_ROLES: usize = 20;
 pub const MAX_MEMBERS: usize = 500;
 /// The longest wait before an owner who cannot act is replaced.
 pub const MAX_WAIT_DAYS: u64 = 365;
-/// The most powers of apps' own one role holds.
-pub const MAX_APP_POWERS: usize = 64;
+/// The most powers of apps' own one role holds. A team with several tools,
+/// each with several parts, lists one power for each part.
+pub const MAX_APP_POWERS: usize = 256;
+/// The most tools a team's agreement gives its own answer for who may pause.
+pub const MAX_PAUSE_ANSWERS: usize = 64;
+
+fn plain(text: &str, max: usize, extra: &[u8]) -> bool {
+    !text.is_empty() && text.len() <= max && text.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(&c))
+}
 
 /// True for a power an app defines for itself: `app:<the app's id>:<word>`,
-/// as `app:proofpoll:vote`. The team's agreement gives it to roles, this
-/// crate carries and checks it like any other power, and only that app
-/// gives it a meaning.
+/// as `app:proofpoll:vote`, or one part of a tool the app runs:
+/// `app:<the app's id>:<the tool's id>:<part>`, as
+/// `app:your-own-ai:gcloud:deploy_staging`. The team's agreement gives it
+/// to roles, this crate carries and checks it like any other power, and
+/// only that app gives it a meaning.
 pub fn is_app_power(text: &str) -> bool {
-    let mut parts = text.splitn(3, ':');
-    let (Some("app"), Some(app), Some(word)) = (parts.next(), parts.next(), parts.next()) else { return false };
-    let plain = |text: &str, max: usize, extra: &[u8]| !text.is_empty() && text.len() <= max && text.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(&c));
-    plain(app, 64, b".-_") && plain(word, 40, b"_")
+    let parts: Vec<&str> = text.split(':').collect();
+    match parts.as_slice() {
+        ["app", app, word] => plain(app, 64, b".-_") && plain(word, 40, b"_"),
+        ["app", app, tool, part] => plain(app, 64, b".-_") && plain(tool, 40, b"_") && plain(part, 40, b"_"),
+        _ => false,
+    }
+}
+
+/// True for what a pause can name: everything an app does in the team
+/// (`app:<the app's id>`), or one tool or power of it
+/// (`app:<the app's id>:<word>`).
+pub fn is_tool(text: &str) -> bool {
+    let parts: Vec<&str> = text.split(':').collect();
+    match parts.as_slice() {
+        ["app", app] => plain(app, 64, b".-_"),
+        ["app", app, word] => plain(app, 64, b".-_") && plain(word, 40, b"_"),
+        _ => false,
+    }
+}
+
+/// True when a pause of `tool` stops `power`: the power is that tool, or
+/// one of its parts, or one of that app's.
+pub fn under(power: &str, tool: &str) -> bool {
+    power == tool || power.strip_prefix(tool).is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// Who may pause, as a team's agreement states it. Pausing is a person's
+/// to do: an AI never pauses anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhoMayPause {
+    /// Every person in the team.
+    EveryPerson,
+    /// Whoever holds one of these roles, and these people by name.
+    Named { roles: Vec<String>, people: Vec<String> },
+}
+
+/// A team's answers for who may pause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pause {
+    /// Who may stop an AI acting in the team.
+    pub ais: WhoMayPause,
+    /// Who may stop a tool being used. Stated wherever some role holds a
+    /// power of an app's own.
+    pub tools: Option<WhoMayPause>,
+    /// The tools with an answer of their own ([`is_tool`]), in place of `tools`.
+    pub for_tools: Vec<(String, WhoMayPause)>,
+}
+
+impl Pause {
+    /// The answer for a tool: its own, or its app's, or the one for all tools.
+    pub fn for_tool(&self, tool: &str) -> Option<&WhoMayPause> {
+        let own = |name: &str| self.for_tools.iter().find(|(have, _)| have == name).map(|(_, who)| who);
+        let app = tool.splitn(3, ':').take(2).collect::<Vec<_>>().join(":");
+        own(tool).or_else(|| own(&app)).or(self.tools.as_ref())
+    }
 }
 
 /// What a role may do. The list is closed: a team names its own roles and
@@ -177,6 +237,8 @@ pub struct Rules {
     /// How long the team's data is kept. `None` when the agreement states
     /// that there is no limit.
     pub keep_days: Option<u32>,
+    /// Who may pause an AI, and who a tool.
+    pub pause: Pause,
 }
 
 impl Rules {
@@ -265,6 +327,7 @@ impl Rules {
             && self.received == new.received
             && self.when_ended == new.when_ended
             && self.keep_days == new.keep_days
+            && self.pause == new.pause
     }
 }
 
@@ -281,6 +344,26 @@ fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec
 const OWNER_CHOICES: &str = "{\"others_after_days\": days} (the other owners replace them after that wait) or {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it)";
 const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy), \"team_keeps\" (it is the team's alone) or \"goes_with_them\" (it leaves with them and the team does not keep it)";
 const RIGHTS_CHOICES: &str = "\"keep\" or \"no_rights\"";
+const PAUSE_CHOICES: &str = "\"every_person\" (any person in the team), or {\"roles\": [roles of the team], \"people\": [\"did:flowsta:...\"]} with at least one role or person";
+
+/// One answer for who may pause, and the roles it names.
+fn who_may_pause(value: &Value) -> Option<WhoMayPause> {
+    match value {
+        Value::String(every) if every == "every_person" => Some(WhoMayPause::EveryPerson),
+        Value::Object(named) if named.keys().all(|key| key == "roles" || key == "people") => {
+            let list = |key: &str, good: &dyn Fn(&str) -> bool| -> Option<Vec<String>> {
+                let Some(value) = named.get(key) else { return Some(Vec::new()) };
+                let mut all: Vec<String> = value.as_array()?.iter().map(|item| item.as_str().filter(|text| good(text)).map(str::to_string)).collect::<Option<_>>()?;
+                all.sort();
+                all.dedup();
+                Some(all)
+            };
+            let (roles, people) = (list("roles", &|role| !role.is_empty())?, list("people", &|did| format::did_key(did).is_some())?);
+            (!(roles.is_empty() && people.is_empty()) && roles.len() <= MAX_ROLES && people.len() <= MAX_MEMBERS).then_some(WhoMayPause::Named { roles, people })
+        }
+        _ => None,
+    }
+}
 
 /// A counted kind of change, as it reads in a sentence after "may".
 fn counted_in_words(may: May) -> &'static str {
@@ -365,6 +448,9 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut when_ended: Option<Rights> = None;
     // `Some(None)` is "no_limit", written out.
     let mut keep_days: Option<Option<u32>> = None;
+    let mut pause_ais: Option<WhoMayPause> = None;
+    let mut pause_tools: Option<WhoMayPause> = None;
+    let mut pause_for: Vec<(String, WhoMayPause)> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     // Where each block's answers are written, for the sentences about
     // answers left out; and the answers that were written but do not read,
@@ -440,7 +526,40 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "if_an_owner_cannot_act"], &mut problems);
+                        only(custom, &at, &["needed", "if_an_owner_cannot_act", "pause"], &mut problems);
+                        match custom.get("pause") {
+                            None => {}
+                            Some(Value::Object(answers)) => {
+                                only(answers, &format!("{at}.pause"), &["ais", "tools", "for"], &mut problems);
+                                for (key, into) in [("ais", &mut pause_ais), ("tools", &mut pause_tools)] {
+                                    if let Some(value) = answers.get(key) {
+                                        *into = who_may_pause(value);
+                                        if into.is_none() {
+                                            unread.push(format!("pause.{key}"));
+                                            say(&mut problems, format!("{at}.pause.{key}"), format!("must be {PAUSE_CHOICES}."));
+                                        }
+                                    }
+                                }
+                                match answers.get("for") {
+                                    None => {}
+                                    Some(Value::Object(tools)) if tools.len() <= MAX_PAUSE_ANSWERS => {
+                                        for (tool, value) in tools {
+                                            match (is_tool(tool), who_may_pause(value)) {
+                                                (true, Some(who)) => pause_for.push((tool.clone(), who)),
+                                                (false, _) => say(&mut problems, format!("{at}.pause.for.{tool}"), "is not a tool: \"app:<the app's id>\" for everything an app does in the team, or \"app:<the app's id>:<the tool's id>\" for one tool."),
+                                                (true, None) => say(&mut problems, format!("{at}.pause.for.{tool}"), format!("must be {PAUSE_CHOICES}.")),
+                                            }
+                                        }
+                                    }
+                                    Some(_) => say(&mut problems, format!("{at}.pause.for"), format!("must be an object of at most {MAX_PAUSE_ANSWERS} tools, each with who may pause it.")),
+                                }
+                            }
+                            Some(_) => {
+                                unread.push("pause.ais".into());
+                                unread.push("pause.tools".into());
+                                say(&mut problems, format!("{at}.pause"), "must be an object: {\"ais\": who may pause an AI, \"tools\": who may pause a tool}.")
+                            }
+                        }
                         match custom.get("needed") {
                             None => {}
                             Some(Value::Object(counts)) => {
@@ -544,6 +663,19 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     if if_an_owner_cannot_act.is_none() && asked("if_an_owner_cannot_act") {
         say(&mut problems, place("who_may", "if_an_owner_cannot_act"), format!("is missing. Say what happens when an owner cannot act: {OWNER_CHOICES}."));
     }
+    if pause_ais.is_none() && asked("pause.ais") {
+        say(&mut problems, place("who_may", "pause.ais"), format!("is missing. Say who may stop an AI acting in the team: {PAUSE_CHOICES}. Whoever answers for an AI, and whoever may change this agreement, can always pause it."));
+    }
+    if app_powers.iter().any(|(_, held)| !held.is_empty()) && pause_tools.is_none() && asked("pause.tools") {
+        say(&mut problems, place("who_may", "pause.tools"), format!("is missing. A role here holds a power of an app's own, so say who may stop a tool being used: {PAUSE_CHOICES}. Whoever may change this agreement can always pause one."));
+    }
+    for (at, who) in pause_ais.iter().map(|who| ("pause.ais".to_string(), who)).chain(pause_tools.iter().map(|who| ("pause.tools".to_string(), who))).chain(pause_for.iter().map(|(tool, who)| (format!("pause.for.{tool}"), who))) {
+        if let WhoMayPause::Named { roles: named, .. } = who {
+            for role in named.iter().filter(|role| !roles.iter().any(|(name, _)| name == *role)) {
+                say(&mut problems, place("who_may", &at), format!("names the role {role}, which the roles block does not have."));
+            }
+        }
+    }
     if added.is_none() && asked("added") {
         say(&mut problems, place("keeping", "added"), format!("is missing. Say what becomes of what a person added to the team when they leave or are removed: {ADDED_CHOICES}."));
     }
@@ -587,17 +719,18 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
             say(&mut problems, "if_an_owner_cannot_act.named", "is one of the owners. Name someone else to take over.");
         }
     }
-    let (Some(if_an_owner_cannot_act), Some(added), Some(received), Some(when_ended), Some(keep_days), true) = (if_an_owner_cannot_act, added, received, when_ended, keep_days, problems.is_empty()) else {
+    let (Some(if_an_owner_cannot_act), Some(added), Some(received), Some(when_ended), Some(keep_days), Some(pause_ais), true) = (if_an_owner_cannot_act, added, received, when_ended, keep_days, pause_ais, problems.is_empty()) else {
         return Err(problems);
     };
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for } };
     Ok((rules, founders))
 }
 
 /// The agreement of a group with no setup: one role, `member`, held by
 /// everyone, who may each invite, read and contribute. Two members remove
 /// a third; everyone signs to change the agreement or end the group; a
-/// member who cannot be reached is replaced by the others after 30 days.
+/// member who cannot be reached is replaced by the others after 30 days;
+/// any member can pause an AI, or a tool the group uses.
 /// Someone who leaves keeps a copy of what they added and what they had
 /// received, and the group keeps what they added. Every answer a team's
 /// agreement gives is written out in it, like any other. For an app that
@@ -609,6 +742,11 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
 pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until: &str, app_powers: &[String]) -> Value {
     let mut may: Vec<Value> = ["add_member", "remove_member", "change_agreement", "end_team", "read", "contribute"].iter().map(|m| Value::from(*m)).collect();
     may.extend(app_powers.iter().map(|m| Value::from(m.as_str())));
+    let (pause, pause_says) = if app_powers.is_empty() {
+        (serde_json::json!({ "ais": "every_person" }), "Any member can pause an AI that is in the group.")
+    } else {
+        (serde_json::json!({ "ais": "every_person", "tools": "every_person" }), "Any member can pause an AI that is in the group, or a tool the group uses.")
+    };
     serde_json::json!({
         "format": format::FORMAT,
         "title": title,
@@ -618,8 +756,8 @@ pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until
         "blocks": [
             { "block": "parties", "roles": { "member": people } },
             { "block": "roles", "text": "Everyone in the group is a member. Any member can invite someone, and everyone can read and add to what the group shares.", "custom": { "roles": { "member": may } } },
-            { "block": "who_may", "text": "Any one member can invite someone. Two members together can remove a third. Changing this agreement in any way, or ending the group, takes every member. When a member cannot be reached, the other members can replace them after 30 days.",
-              "custom": { "needed": { "add_member": 1, "remove_member": 2, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": { "others_after_days": 30 } } },
+            { "block": "who_may", "text": format!("Any one member can invite someone. Two members together can remove a third. Changing this agreement in any way, or ending the group, takes every member. When a member cannot be reached, the other members can replace them after 30 days. {pause_says}"),
+              "custom": { "needed": { "add_member": 1, "remove_member": 2, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": { "others_after_days": 30 }, "pause": pause } },
             { "block": "keeping", "text": "What someone added stays with the group when they leave or are removed, and they may keep and use a copy of it. They keep whatever they had already received. If the group ends, everyone keeps what they have. Nothing is deleted after a set time.",
               "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
         ]

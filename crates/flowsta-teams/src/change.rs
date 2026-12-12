@@ -49,9 +49,16 @@ pub enum Act {
     /// A new version of the team's agreement, whole.
     ChangeAgreement { document: Value },
     EndTeam,
-    /// Any person in the team stops an AI acting in it.
+    /// A person the team's agreement lets pause stops an AI acting in the
+    /// team. Those who answer for the AI, and whoever may change the
+    /// agreement, always can.
     PauseAi { ai: String },
     ResumeAi { ai: String },
+    /// The same for a tool: nobody uses it, or any part of it, until it is
+    /// resumed. `tool` is everything an app does in the team
+    /// (`app:<the app's id>`) or one tool of it.
+    PauseTool { tool: String },
+    ResumeTool { tool: String },
     /// A person gives an AI's membership a later end date.
     RenewAi { ai: String, until: u64 },
     /// An owner cannot act: the wait before they are replaced begins.
@@ -87,6 +94,8 @@ impl Act {
             Act::EndTeam => "end_team",
             Act::PauseAi { .. } => "pause_ai",
             Act::ResumeAi { .. } => "resume_ai",
+            Act::PauseTool { .. } => "pause_tool",
+            Act::ResumeTool { .. } => "resume_tool",
             Act::RenewAi { .. } => "renew_ai",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
@@ -100,7 +109,7 @@ impl Act {
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::PauseAi { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. })
     }
 }
 
@@ -197,6 +206,9 @@ impl Proposal {
             }
             Act::PauseAi { ai } | Act::ResumeAi { ai } => {
                 act.insert("ai".into(), json!(ai));
+            }
+            Act::PauseTool { tool } | Act::ResumeTool { tool } => {
+                act.insert("tool".into(), json!(tool));
             }
             Act::RenewAi { ai, until } => {
                 act.insert("ai".into(), json!(ai));
@@ -300,6 +312,10 @@ impl Proposal {
             "end_team" => fields(&[]).map(|_| Act::EndTeam)?,
             "pause_ai" => Act::PauseAi { ai: did(fields(&["ai"])?, "ai", what)? },
             "resume_ai" => Act::ResumeAi { ai: did(fields(&["ai"])?, "ai", what)? },
+            "pause_tool" | "resume_tool" => {
+                let tool = fields(&["tool"])?.get("tool").and_then(Value::as_str).filter(|tool| crate::rules::is_tool(tool)).ok_or(format!("{what} names no tool (\"app:<the app's id>\" or \"app:<the app's id>:<the tool's id>\")"))?.to_string();
+                if name == "pause_tool" { Act::PauseTool { tool } } else { Act::ResumeTool { tool } }
+            }
             "renew_ai" => {
                 let c = fields(&["ai", "until"])?;
                 Act::RenewAi { ai: did(c, "ai", what)?, until: whole(c, "until", what)? }
