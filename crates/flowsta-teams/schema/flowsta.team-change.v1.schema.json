@@ -324,6 +324,24 @@
         },
         {
           "type": "object",
+          "description": "Something the team's agreement says brings a later stage into force has happened. event is the stage's id in the agreement. For a date, one person in the team says it has come and the public seal of this change is the clock. For something outside the team, the people the agreement names confirm it by signing this, as many as it says. A stage that waits on the team's size comes into force by itself and is never said this way.",
+          "required": [
+            "act",
+            "event"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "happened"
+            },
+            "event": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]{1,40}$"
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "An owner cannot act: the wait before they are replaced begins.",
           "required": [
             "act",
@@ -416,24 +434,6 @@
                 "end",
                 "review"
               ]
-            }
-          }
-        },
-        {
-          "type": "object",
-          "description": "Something the team's agreement says brings a later stage into force has happened. event is the stage's id in the agreement. For a date, one person in the team says it has come and the public seal of this change is the clock. For something outside the team, the people the agreement names confirm it by signing this, as many as it says. A stage that waits on the team's size comes into force by itself and is never said this way.",
-          "required": [
-            "act",
-            "event"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "act": {
-              "const": "happened"
-            },
-            "event": {
-              "type": "string",
-              "pattern": "^[a-z0-9_]{1,40}$"
             }
           }
         }
