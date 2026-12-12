@@ -116,8 +116,8 @@ pub struct AskRule {
     pub everyone: bool,
     /// The roles whose people can say yes. Only a person says yes.
     pub yes_from: Vec<String>,
-    /// How many of them must. A number larger than the people there are
-    /// means all of them.
+    /// How many of them must. The number is never made smaller: where
+    /// fewer people can say yes, nobody's yes is enough.
     pub needed: Needed,
     pub those_who_answer: ThoseWhoAnswer,
     /// How long an ask waits for its yes before it runs out.

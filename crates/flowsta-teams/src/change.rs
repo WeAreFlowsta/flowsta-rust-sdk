@@ -69,9 +69,9 @@ pub enum Act {
     /// allows one, and for no longer than it says. Any pause of the tool
     /// or of the AI ends it.
     /// `since` is [`crate::State::asks_from`] as whoever proposes it
-    /// reads it: a yes given before a pause, a resume or a new agreement
-    /// is not one given after it.
-    StandingYes { member: String, power: String, until: u64, since: u64 },
+    /// reads it: a yes given before a pause, a removal or a new
+    /// agreement is not one given after it.
+    StandingYes { member: String, power: String, until: u64, since: String },
     /// A standing yes ends early.
     EndStandingYes { member: String, power: String },
     /// A person gives an AI's membership a later end date.
@@ -347,7 +347,7 @@ impl Proposal {
                 let c = fields(if name == "standing_yes" { &["member", "power", "until", "since"] } else { &["member", "power"] })?;
                 let power = c.get("power").and_then(Value::as_str).filter(|power| crate::rules::is_app_power(power)).ok_or(format!("{what} names no power of an app's own"))?.to_string();
                 let member = did(c, "member", what)?;
-                if name == "standing_yes" { Act::StandingYes { member, power, until: whole(c, "until", what)?, since: whole(c, "since", what)? } } else { Act::EndStandingYes { member, power } }
+                if name == "standing_yes" { Act::StandingYes { member, power, until: whole(c, "until", what)?, since: hash_of(c, "since", what)? } } else { Act::EndStandingYes { member, power } }
             }
             "renew_ai" => {
                 let c = fields(&["ai", "until"])?;
@@ -506,7 +506,7 @@ pub fn head_text(team: &str, number: u64, head: &str, by: &str, at: u64) -> Stri
 /// What a member signs to ask to use `power` for exactly `request`: the
 /// SHA-256, in hex, of what would run, as the app or the Vault words it.
 /// `since` is [`crate::State::asks_from`] when they ask.
-pub fn ask_text(team: &str, since: u64, power: &str, request: &str, by: &str, at: u64) -> String {
+pub fn ask_text(team: &str, since: &str, power: &str, request: &str, by: &str, at: u64) -> String {
     format!("{ASK_LABEL}{team}:{since}:{power}:{request}:{by}:{at}")
 }
 

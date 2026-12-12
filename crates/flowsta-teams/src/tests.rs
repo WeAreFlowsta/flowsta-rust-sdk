@@ -1306,7 +1306,6 @@ fn the_schemas_name_what_the_checker_reads() {
         "does" => json!("sign"),
         "tool" => json!("app:proofpoll"),
         "power" => json!("app:proofpoll:vote"),
-        "since" => json!(0),
         _ => json!("ab".repeat(32)),
     };
     let kinds = change_schema["properties"]["change"]["oneOf"].as_array().unwrap();
@@ -1673,8 +1672,8 @@ fn who_may_pause_is_never_left_unsaid() {
 const STAGING: &str = "app:your-own-ai:gcloud:deploy_staging";
 const PROD: &str = "app:your-own-ai:gcloud:deploy_prod";
 
-/// Sam owns; Dana, Ned and Erin are ops; Mia is an editor. Ops and owners
-/// start deploys; an AI in the helper role starts a staging deploy by
+/// Sam owns; Dana and Ned are ops; Erin leads them; Mia is an editor.
+/// Owners and the lead start deploys; an AI in the helper role starts a staging deploy by
 /// itself and a production deploy only with a yes from two of ops, and a
 /// person in ops needs one other. `edit` changes the document first.
 fn team_that_asks(those_who_answer: &str, edit: &dyn Fn(&mut Value)) -> Result<State, String> {
@@ -1684,17 +1683,19 @@ fn team_that_asks(those_who_answer: &str, edit: &dyn Fn(&mut Value)) -> Result<S
 }
 
 fn agreement_that_asks(those_who_answer: &str, edit: &dyn Fn(&mut Value)) -> Value {
-    let ask = |who: &str, needed: u32, standing: Value| json!({ "ask": who, "yes_from": ["ops"], "needed": needed, "those_who_answer": those_who_answer, "waits_hours": 24, "standing_yes": standing, "emergency": "an_owner_alone" });
+    let ask = |who: &str, needed: u32, standing: Value| json!({ "ask": who, "yes_from": ["ops", "lead"], "needed": needed, "those_who_answer": those_who_answer, "waits_hours": 24, "standing_yes": standing, "emergency": "an_owner_alone" });
     let how = json!({ "helper": { STAGING: "do", PROD: ask("ais", 2, json!({ "up_to_hours": 8 })) }, "ops": { PROD: ask("everyone", 1, json!("no")) } });
     let mut document = agreement(&[&SAM], &[], json!({ "pause": { "ais": "every_person", "tools": { "roles": ["owner"] } }, "how": how }));
     let roles = &mut document["blocks"][1]["custom"]["roles"];
     roles["owner"].as_array_mut().unwrap().extend([json!(STAGING), json!(PROD)]);
     roles["ops"] = json!(["add_member", "read", STAGING, PROD]);
+    roles["lead"] = json!(["add_member", "read", STAGING, PROD]);
     roles["helper"] = json!(["read", STAGING, PROD]);
     roles["editor"] = json!(["add_member", "read", "contribute"]);
     roles.as_object_mut().unwrap().remove("member");
     document["blocks"][1]["custom"]["open_to_ais"] = json!([STAGING, PROD]);
-    document["blocks"][0]["roles"]["ops"] = json!(dids(&[&DANA, &NED, &ERIN]));
+    document["blocks"][0]["roles"]["ops"] = json!(dids(&[&DANA, &NED]));
+    document["blocks"][0]["roles"]["lead"] = json!([did(&ERIN)]);
     document["blocks"][0]["roles"]["editor"] = json!([did(&MIA)]);
     edit(&mut document);
     document
@@ -1702,7 +1703,7 @@ fn agreement_that_asks(those_who_answer: &str, edit: &dyn Fn(&mut Value)) -> Val
 
 fn asked(state: &State, by: &[u8; 32], power: &str, at: u64) -> Asked {
     let request = "ab".repeat(32);
-    Asked { team: state.team.clone(), since: state.asks_from, power: power.into(), signed: sign(by, &ask_text(&state.team, state.asks_from, power, &request, &did(by), at), at), request }
+    Asked { team: state.team.clone(), since: state.asks_from.clone(), power: power.into(), signed: sign(by, &ask_text(&state.team, &state.asks_from, power, &request, &did(by), at), at), request }
 }
 
 fn yes(state: &State, ask: &Asked, by: &[u8; 32], emergency: bool, at: u64) -> Yes {
@@ -1821,13 +1822,13 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     // A yes that stands: two of ops allow the AI's production deploys for
     // the next eight hours, which is as long as the agreement lets one stand.
     let begins = T0 + 10_000 + team.number * 1000;
-    let standing = |hours: u64| Act::StandingYes { member: did(&BOT), power: PROD.into(), until: begins + hours * HOUR_MS, since: team.asks_from };
+    let standing = |hours: u64| Act::StandingYes { member: did(&BOT), power: PROD.into(), until: begins + hours * HOUR_MS, since: team.asks_from.clone() };
     assert_eq!((team.progress(&standing(8), &[did(&DANA)]).have, team.progress(&standing(8), &[did(&DANA)]).needed), (1, 2));
     assert!(by(&team, standing(8), &DANA, &[&DANA]).unwrap_err().contains("1 of 2 said yes"));
     assert!(by(&team, standing(9), &DANA, &[&DANA, &NED]).unwrap_err().contains("not for so long"));
     assert!(by(&team, standing(0), &DANA, &[&DANA, &NED]).unwrap_err().contains("later than it begins"));
-    assert!(by(&team, Act::StandingYes { member: did(&DANA), power: PROD.into(), until: begins + HOUR_MS, since: 0 }, &NED, &[&NED]).unwrap_err().contains("allows no standing yes"));
-    assert!(by(&team, Act::StandingYes { member: did(&SAM), power: PROD.into(), until: begins + HOUR_MS, since: 0 }, &NED, &[&NED]).unwrap_err().contains("nothing to say yes to"));
+    assert!(by(&team, Act::StandingYes { member: did(&DANA), power: PROD.into(), until: begins + HOUR_MS, since: team.asks_from.clone() }, &NED, &[&NED]).unwrap_err().contains("allows no standing yes"));
+    assert!(by(&team, Act::StandingYes { member: did(&SAM), power: PROD.into(), until: begins + HOUR_MS, since: team.asks_from.clone() }, &NED, &[&NED]).unwrap_err().contains("nothing to say yes to"));
     let allowed = by(&team, standing(8), &DANA, &[&DANA, &NED]).unwrap();
     assert_eq!((allowed.standing.len(), allowed.standing[0].by.len()), (1, 2));
     assert_eq!(may(&allowed, &BOT, begins + HOUR_MS), (vec![PROD.to_string(), STAGING.to_string()], none.clone()));
@@ -1843,8 +1844,16 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     // One written before the pause is not placed after the resume, and an ask from before it is put again.
     assert!(by(&resumed, standing(8), &DANA, &[&DANA, &NED]).unwrap_err().contains("put again"));
     assert!(check_ask(&resumed, &ask, &[said(&DANA), said(&NED)], now, &NoRecords).unwrap_err().contains("put again"));
-    assert_eq!((team.asks_from, paused.asks_from, resumed.asks_from), (0, allowed.number + 1, allowed.number + 2));
-    let again = Act::StandingYes { member: did(&BOT), power: PROD.into(), until: T0 + 10_000 + resumed.number * 1000 + HOUR_MS, since: resumed.asks_from };
+    assert_eq!((&team.asks_from, &allowed.asks_from, &paused.asks_from, &resumed.asks_from), (&team.team, &team.team, &paused.head, &resumed.head));
+    // So does one from before someone was removed or a role was taken away.
+    let without = by(&team, Act::Remove { member: did(&MIA) }, &SAM, &[&SAM]).unwrap();
+    assert!(check_ask(&without, &ask, &[said(&DANA), said(&NED)], now, &NoRecords).unwrap_err().contains("put again"));
+    // A person's Vault checks an ask before it signs a yes: who could say yes, or why not.
+    assert_eq!(check_asked(&team, &ask, now, &NoRecords).unwrap(), sorted(&[&DANA, &NED, &ERIN]));
+    assert!(check_asked(&resumed, &ask, now, &NoRecords).unwrap_err().contains("put again"));
+    assert!(check_asked(&team, &ask, at + 3 * DAY_MS, &NoRecords).unwrap_err().contains("run out"));
+    assert!(check_asked(&team, &other, now, &NoRecords).unwrap_err().contains("does not hold"));
+    let again = Act::StandingYes { member: did(&BOT), power: PROD.into(), until: T0 + 10_000 + resumed.number * 1000 + HOUR_MS, since: resumed.asks_from.clone() };
     assert_eq!(by(&resumed, again, &DANA, &[&DANA, &NED]).unwrap().standing.len(), 1);
     // An AI proposes none, for itself or anyone.
     assert!(by(&team, standing(8), &BOT, &[&BOT, &DANA, &NED]).unwrap_err().contains("An AI proposed"));
@@ -1852,7 +1861,7 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     assert!(by(&allowed, Act::Remove { member: did(&NED) }, &SAM, &[&SAM]).unwrap().standing.is_empty());
     // One dated ahead counts for nothing until its own beginning, so it is never longer than the agreement allows.
     let ahead = T0 + 400 * DAY_MS;
-    let proposal = Proposal { team: team.team.clone(), act: Act::StandingYes { member: did(&BOT), power: PROD.into(), until: ahead + 8 * HOUR_MS, since: 0 }, by: did(&DANA), at: ahead, open_until: None, note: None, using: None, rests_on: None };
+    let proposal = Proposal { team: team.team.clone(), act: Act::StandingYes { member: did(&BOT), power: PROD.into(), until: ahead + 8 * HOUR_MS, since: team.asks_from.clone() }, by: did(&DANA), at: ahead, open_until: None, note: None, using: None, rests_on: None };
     let hash = proposal.hash();
     let signatures = [&DANA, &NED].iter().map(|seed| sign(*seed, &sign_text(&team.team, &hash, &did(*seed), ahead + 1), ahead + 1)).collect();
     let placed = sign(&DANA, &place_text(&team.team, &hash, &team.head, team.number + 1, &did(&DANA), ahead + 2), ahead + 2);
@@ -1890,11 +1899,26 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     }
     // An AI never holds a power more freely than who answers for it. The
     // agreement lets the helper role start production deploys itself,
-    // but Erin, who answers for this AI, must ask: so it asks as she does.
-    let freer = team_that_asks("at_most_one", &|document| document["blocks"][2]["custom"]["how"]["helper"][PROD] = json!("do")).unwrap();
+    // but here Erin, who answers for this AI, is in ops and must ask: so
+    // it asks as she does, and her own yes to it is none.
+    let freer = team_that_asks("may", &|document| {
+        document["blocks"][2]["custom"]["how"]["helper"][PROD] = json!("do");
+        document["blocks"][0]["roles"]["ops"] = json!(dids(&[&DANA, &NED, &ERIN]));
+        document["blocks"][0]["roles"].as_object_mut().unwrap().remove("lead");
+    }).unwrap();
     assert_eq!(may(&freer, &BOT, now), (vec![STAGING.to_string()], vec![PROD.to_string()]));
     let its = asked(&freer, &BOT, PROD, at);
     assert!(check_ask(&freer, &its, &[], now, &NoRecords).unwrap_err().contains("0 of 1"));
+    assert!(check_ask(&freer, &its, &[yes(&freer, &its, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("0 of 1"));
+    assert_eq!(check_asked(&freer, &its, now, &NoRecords).unwrap(), sorted(&[&DANA, &NED]));
+    // The same where the AI's own role asks: someone who must ask for a power says no yes to their AI's use of it.
+    let own = team_that_asks("may", &|document| {
+        document["blocks"][2]["custom"]["how"]["helper"][PROD]["needed"] = json!(1);
+        document["blocks"][0]["roles"]["ops"] = json!(dids(&[&DANA, &NED, &ERIN]));
+        document["blocks"][0]["roles"].as_object_mut().unwrap().remove("lead");
+    }).unwrap();
+    let own_ask = asked(&own, &BOT, PROD, at);
+    assert!(check_ask(&own, &own_ask, &[yes(&own, &own_ask, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("0 of 1"));
     assert_eq!(check_ask(&freer, &its, &[yes(&freer, &its, &DANA, false, at + 1)], now, &NoRecords).unwrap().by, vec![did(&DANA)]);
     // Someone in two roles acts without asking where either lets them: Dana, in ops, is made an owner too.
     let both = by(&team, give(&DANA, "owner"), &SAM, &[&SAM]).unwrap();

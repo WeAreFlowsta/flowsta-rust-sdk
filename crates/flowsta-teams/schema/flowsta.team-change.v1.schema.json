@@ -273,9 +273,8 @@
               "$ref": "#/$defs/time"
             },
             "since": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "The number of the last change that paused or resumed an AI or a tool, or changed the agreement, as whoever proposes this reads the history; 0 before any. A standing yes written before such a change is put again after it."
+              "$ref": "#/$defs/hash",
+              "description": "The hash of the last change that paused or resumed an AI or a tool, changed the agreement, took a member or a role away, or ended a standing yes, as whoever proposes this reads the history; the team's id before any. A standing yes written before such a change is put again after it."
             }
           }
         },

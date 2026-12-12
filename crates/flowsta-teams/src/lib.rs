@@ -81,8 +81,11 @@
 //!   that stands is a change in the history ([`Act::StandingYes`]) and
 //!   any pause ends it; it counts from the time written on it, and ends
 //!   when the people who gave it are no longer enough to give it. An ask
-//!   or a standing yes from before a pause, a resume or a new agreement
-//!   is put again ([`State::asks_from`]). The number of yeses an
+//!   or a standing yes from before a pause, a resume, a removal, a role
+//!   taken away or a new agreement is put again ([`State::asks_from`]).
+//!   A person's Vault checks an ask with [`check_asked`] before it signs
+//!   a yes. Someone who answers for an AI and must ask for a power
+//!   themselves never says yes to their AI's use of it. The number of yeses an
 //!   agreement asks for is never made smaller. An AI never holds a power
 //!   more freely than who answers for it. An approved ask runs once: the
 //!   app keeps the hash of each ask it has run. Whoever can say yes to

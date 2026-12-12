@@ -354,9 +354,12 @@ record.set_aside;                    // changes that did not apply, each with wh
   request, so what is approved is what runs. Only a person says yes, never to
   their own ask. The number of yeses asked for is never made smaller, and an
   AI never holds a power more freely than who answers for it. A standing yes
-  is a change in the team's history: any pause ends it, and so does losing
-  one of the people who gave it. An ask or a standing yes from before a
-  pause, a resume or a new agreement is put again. `check_ask` passes the
+  is a change in the team's history: any pause ends it, and it ends when the
+  people who gave it are no longer enough to give it. Someone who answers for
+  an AI and must ask for a power themselves never says yes to their AI's use
+  of it. An ask or a standing yes from before a pause, a resume, a removal, a
+  role taken away or a new agreement is put again (`asks_from`). A person's
+  Vault checks an ask with `check_asked` before it signs a yes. `check_ask` passes the
   same approved ask every time until it runs out, so the app keeps the hash
   of each ask it has run and runs none twice. Whoever can say yes to an ask
   on a tool can always pause it.
