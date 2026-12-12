@@ -1396,6 +1396,62 @@ fn an_invites_key_shows_who_invited_the_one_person_it_names() {
     assert_eq!(other(&|p| p.act = Act::Remove { member: did(&ERIN) }), None);
 }
 
+/// Sam's public records, for a test: an enrollment key in force from a
+/// time on, and a device removed at a time.
+struct SamsRecords {
+    enrolled_from: u64,
+    removed: Option<([u8; 32], u64)>,
+}
+
+impl flowsta_certificates::Records for SamsRecords {
+    fn enrollment_key(&self, identity: &[u8; 32], at_ms: u64) -> flowsta_certificates::Lookup<Option<[u8; 32]>> {
+        flowsta_certificates::Lookup::Known((*identity == public_key(&SAM) && self.enrolled_from <= at_ms).then(|| public_key(&[41; 32])))
+    }
+    fn removed_at(&self, _: &[u8; 32], hash: &[u8; 32]) -> flowsta_certificates::Lookup<Option<u64>> {
+        flowsta_certificates::Lookup::Known(self.removed.filter(|(device, _)| *hash == flowsta_certificates::device_hash(&public_key(device))).map(|(_, at)| at))
+    }
+}
+
+#[test]
+fn an_invite_from_someone_with_a_recovery_key_needs_their_devices_approval() {
+    const PHONE: [u8; 32] = [40; 32];
+    const ENROLLMENT: [u8; 32] = [41; 32];
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
+    let at = T0 + 10_000 + DAY_MS;
+    // Sam has a recovery key on the public record since before the invite.
+    let book = SamsRecords { enrolled_from: T0 - 30 * DAY_MS, removed: None };
+    // Sam's phone: his by the recovery phrase, and it may approve.
+    let phone = |capabilities: &[Capability]| DeviceCertificate::issue(&SAM, public_key(&PHONE), "install-phone", capabilities, T0 - 20 * DAY_MS).with_enrollment(&ENROLLMENT);
+    let can_approve = phone(&[Capability::Approve, Capability::Login, Capability::Sign]);
+
+    // The invite's key certified by Sam's identity alone: enough for
+    // someone with no recovery key, and not for Sam.
+    let bare = by_invite(&start, &NED, "member", &invite_grant, at);
+    assert_eq!(bare.signatures[0].holds_on(&bare.proposal, &NoRecords), Ok(()), "nothing was looked up");
+    let said = bare.signatures[0].holds_on(&bare.proposal, &book).unwrap_err();
+    assert!(said.contains("needs the recovery phrase's signature or another device's approval"), "{said}");
+
+    // With the approval of the phone that sent it, it reads against the same records.
+    let approved = |approver: DeviceCertificate| by_invite(&start, &NED, "member", &|proposal: &Proposal| invite_grant(proposal).with_approval(&PHONE, approver.clone()), at);
+    let good = approved(can_approve.clone());
+    assert_eq!(good.signatures[0].by_invite(), invite_scope(&good.proposal).as_deref());
+    assert_eq!(good.signatures[0].holds_on(&good.proposal, &book), Ok(()));
+    // The invited person's own signature needs nothing from Sam's records.
+    assert_eq!(good.signatures[1].holds_on(&good.proposal, &book), Ok(()));
+
+    // A phone that may not approve cannot stand behind an invite.
+    let weak = approved(phone(&[Capability::Login, Capability::Sign]));
+    assert!(weak.signatures[0].holds_on(&weak.proposal, &book).is_err());
+    // An approval signed by some other key is no approval.
+    let forged = by_invite(&start, &NED, "member", &|proposal: &Proposal| invite_grant(proposal).with_approval(&DEVICE, can_approve.clone()), at);
+    assert!(forged.signatures[0].holds_on(&forged.proposal, &book).is_err());
+    // The phone was removed before the invite was signed: its approval goes with it.
+    let gone = SamsRecords { enrolled_from: T0 - 30 * DAY_MS, removed: Some((PHONE, T0 - DAY_MS)) };
+    assert!(good.signatures[0].holds_on(&good.proposal, &gone).is_err());
+    // An approved invite still never enters the history.
+    assert!(apply(&start, &good, &book, &|_| None).is_err());
+}
+
 #[test]
 fn an_invites_key_signs_nothing_else_and_nothing_in_the_history() {
     let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
