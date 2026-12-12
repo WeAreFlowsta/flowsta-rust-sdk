@@ -193,7 +193,7 @@
         },
         {
           "type": "object",
-          "description": "The person who paused it, or someone who may give roles or change the agreement, lets the AI act again.",
+          "description": "The person who paused it, someone who may give roles and holds all that the AI holds, or someone who may change the agreement, lets the AI act again.",
           "required": [
             "act",
             "ai"
@@ -229,7 +229,7 @@
         },
         {
           "type": "object",
-          "description": "The person who paused it, or someone who may give roles or change the agreement, lets the tool be used again.",
+          "description": "The person who paused it, someone who may give roles and holds every power of the tool themselves, or someone who may change the agreement, lets the tool be used again.",
           "required": [
             "act",
             "tool"

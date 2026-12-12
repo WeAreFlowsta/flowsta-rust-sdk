@@ -62,7 +62,9 @@
 //!   always pause it, and whoever may change the agreement can always
 //!   pause an AI or a tool ([`State::may_pause_ai`],
 //!   [`State::may_pause_tool`]). A paused tool is held by nobody until it
-//!   is resumed ([`State::tool_paused`]). An AI pauses nothing.
+//!   is resumed ([`State::tool_paused`]). It is resumed by whoever paused
+//!   it, by someone who may give roles and holds all of it themselves, or
+//!   by whoever may change the agreement. An AI pauses nothing.
 //! - **Two changes at the same moment have one outcome.** Each placed
 //!   change names the one before it. When two name the same one, the one
 //!   more people's devices have vouched for goes first, then the one that

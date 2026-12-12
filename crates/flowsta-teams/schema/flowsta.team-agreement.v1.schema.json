@@ -189,7 +189,7 @@
         },
         "pause": {
           "type": "object",
-          "description": "Who may pause. ais is always stated. tools is stated wherever some role holds a power of an app's own; the checker asks for it. for gives one tool, or everything one app does in the team, an answer of its own. Whoever answers for an AI can always pause it, and whoever may change the agreement can always pause an AI or a tool: no agreement takes that away. A pause is lifted by whoever made it, or by someone who may give roles or change the agreement.",
+          "description": "Who may pause. ais is always stated. tools is stated wherever some role holds a power of an app's own; the checker asks for it. for gives one tool, or everything one app does in the team, an answer of its own; pausing everything an app does takes being allowed to pause each of its tools. Whoever answers for an AI can always pause it, and whoever may change the agreement can always pause an AI or a tool: no agreement takes that away. A pause is lifted by whoever made it, by someone who may give roles and holds all of what was paused themselves, or by someone who may change the agreement. A pause of a tool that a later agreement gives to no role goes with it.",
           "additionalProperties": false,
           "required": [
             "ais"
@@ -277,13 +277,23 @@
         },
         {
           "type": "object",
-          "description": "Whoever holds one of these roles, and these people by name. At least one role or person.",
+          "description": "Whoever holds one of these roles, and these people by name. At least one role or person, each listed once.",
           "additionalProperties": false,
-          "minProperties": 1,
+          "anyOf": [
+            {
+              "required": ["roles"],
+              "properties": { "roles": { "minItems": 1 } }
+            },
+            {
+              "required": ["people"],
+              "properties": { "people": { "minItems": 1 } }
+            }
+          ],
           "properties": {
             "roles": {
               "type": "array",
               "maxItems": 20,
+              "uniqueItems": true,
               "items": {
                 "type": "string",
                 "minLength": 1
@@ -292,6 +302,7 @@
             "people": {
               "type": "array",
               "maxItems": 500,
+              "uniqueItems": true,
               "items": {
                 "$ref": "#/$defs/identity"
               }

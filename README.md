@@ -338,8 +338,10 @@ record.set_aside;                    // changes that did not apply, each with wh
   people by name, or every person. Whoever answers for an AI can always pause
   it, and whoever may change the agreement can always pause either. While a
   tool is paused nobody holds any part of it, and `membership` leaves it out.
-  A pause is lifted by whoever made it, or by someone who may give roles or
-  change the agreement.
+  Pausing everything an app does takes being allowed to pause each of its
+  tools. A pause is lifted by whoever made it, by someone who may give roles
+  and holds all of what was paused themselves, or by someone who may change
+  the agreement.
 - `group_agreement` writes the agreement of a group with no setup: one role
   held by everyone, who may each invite, read and contribute, with every
   answer written out like any other team's.

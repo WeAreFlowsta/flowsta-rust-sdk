@@ -2,7 +2,7 @@
 //! who is a member once they are all applied.
 
 use crate::change::{head_text, place_text, sign_text, Act, Entry, Kind, Signature};
-use crate::rules::{rules, under, IfAnOwnerCannotAct, May, Rules, WhoMayPause, MAX_MEMBERS};
+use crate::rules::{is_tool, rules, under, IfAnOwnerCannotAct, May, Rules, WhoMayPause, MAX_MEMBERS};
 use flowsta_agreements as format;
 use flowsta_certificates::{Records, CLOCK_ALLOWANCE_MS};
 use format::Needed;
@@ -175,22 +175,30 @@ impl State {
     }
 
     /// The people who may pause this tool: those the team's agreement
-    /// names for it, and always whoever may change the agreement.
+    /// names for it, and always whoever may change the agreement. Where a
+    /// tool under this one has an answer of its own, the agreement must
+    /// name the person for that tool too: pausing everything an app does
+    /// takes being allowed to pause each of its tools.
     pub fn may_pause_tool(&self, tool: &str) -> Vec<&Member> {
-        let named = self.named_to_pause(self.rules.pause.for_tool(tool));
-        self.members.iter().filter(|m| named.iter().any(|n| n.did == m.did) || self.is_owner(&m.did)).collect()
+        let named: Vec<Vec<&Member>> = self.rules.pause.all_for(tool).into_iter().map(|who| self.named_to_pause(who)).collect();
+        self.members.iter().filter(|m| m.kind == Kind::Person && (named.iter().all(|by| by.iter().any(|n| n.did == m.did)) || self.is_owner(&m.did))).collect()
     }
 
-    /// The pause that stops this power being used, if one does: of the
-    /// power itself, of its tool, or of everything its app does here.
+    /// The pause that stops this power being used, if one does: of its
+    /// tool, or of everything its app does here. A website that reads a
+    /// membership shown to it learns of a pause as it learns of a
+    /// removal: within the day a shown history is good for
+    /// ([`check_shown`]).
     pub fn tool_paused(&self, power: &str) -> Option<&Paused> {
         self.paused_tools.iter().find(|(tool, _)| under(power, tool)).map(|(_, paused)| paused)
     }
 
-    /// True for a person who may lift a pause: whoever made it, and
-    /// whoever may give roles or change the agreement.
-    fn may_resume(&self, paused: &Paused, by: &str) -> bool {
-        paused.by == by || self.is_owner(by) || self.holders(May::GiveRole).iter().any(|m| m.did == by)
+    /// True for a person who may lift a pause: whoever made it, whoever
+    /// may change the agreement, and whoever could give what was paused,
+    /// which is someone who may give roles and holds it all themselves
+    /// (`holds` says so of their roles).
+    fn may_resume(&self, paused: &Paused, by: &str, holds: impl Fn(&[String]) -> bool) -> bool {
+        paused.by == by || self.is_owner(by) || self.holders(May::GiveRole).iter().any(|m| m.did == by && holds(&m.roles))
     }
 
     /// True for a person who may change the team's agreement.
@@ -362,6 +370,7 @@ impl State {
 }
 
 const NO_ANSWERER: &str = "An AI is in a team under a person in the team who answers for it, or under a role whose holders do.";
+const NOT_A_TOOL: &str = "That names no tool: \"app:<the app's id>\" for everything an app does in the team, or \"app:<the app's id>:<the tool's id>\" for one tool.";
 const NOT_AN_AI: &str = "An AI cannot hold this. No AI can own a team, change or end its agreement, add or remove members, give roles, sign for the team, or decide what is kept or deleted.";
 
 /// Works out the team a founding agreement starts, from the document and
@@ -634,6 +643,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if new.if_an_owner_cannot_act != rules.if_an_owner_cannot_act {
                 next.replacing.clear();
             }
+            // A pause of a tool no role holds any more goes with it, so the
+            // tool does not come back already paused under a later agreement.
+            next.paused_tools.retain(|(tool, _)| new.app_powers.iter().any(|(_, held)| held.iter().any(|power| under(power, tool))));
             next.rules = new;
             if !next.can_go_on() {
                 return Err("Under the new agreement nobody could add members.".into());
@@ -657,14 +669,18 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         }
         Act::ResumeAi { ai } => {
             let paused = state.member(ai).and_then(|m| m.paused.as_ref()).ok_or("That is not a paused AI in the team.")?;
-            if !state.may_resume(paused, by) {
-                return Err("An AI is resumed by the person who paused it, or by someone who may give roles or change the agreement.".into());
+            let roles = state.member(ai).map(|m| m.roles.clone()).unwrap_or_default();
+            if !state.may_resume(paused, by, |held| rules.covered(&roles, held)) {
+                return Err("An AI is resumed by the person who paused it, by someone who may give roles and holds all that the AI holds, or by someone who may change the agreement.".into());
             }
             if let Some(resumed) = next.members.iter_mut().find(|m| m.did == *ai) {
                 resumed.paused = None;
             }
         }
         Act::PauseTool { tool } => {
+            if !is_tool(tool) {
+                return Err(NOT_A_TOOL.into());
+            }
             if !rules.app_powers.iter().any(|(_, held)| held.iter().any(|power| under(power, tool))) {
                 return Err("No role in the team holds a power of that tool.".into());
             }
@@ -678,8 +694,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         }
         Act::ResumeTool { tool } => {
             let (_, paused) = state.paused_tools.iter().find(|(have, _)| have == tool).ok_or("That tool is not paused in the team.")?;
-            if !state.may_resume(paused, by) {
-                return Err("A tool is resumed by the person who paused it, or by someone who may give roles or change the agreement.".into());
+            let stopped: Vec<&String> = rules.app_powers.iter().flat_map(|(_, held)| held.iter()).filter(|power| under(power, tool)).collect();
+            if !state.may_resume(paused, by, |held| { let theirs = rules.app_may_of(held); stopped.iter().all(|power| theirs.contains(power)) }) {
+                return Err("A tool is resumed by the person who paused it, by someone who may give roles and holds every power of the tool themselves, or by someone who may change the agreement.".into());
             }
             next.paused_tools.retain(|(have, _)| have != tool);
         }

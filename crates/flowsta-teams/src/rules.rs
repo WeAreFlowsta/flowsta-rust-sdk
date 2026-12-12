@@ -74,11 +74,23 @@ pub struct Pause {
 }
 
 impl Pause {
-    /// The answer for a tool: its own, or its app's, or the one for all tools.
+    /// The answer for a tool, or for a power of one: the nearest the
+    /// agreement gives, from its own, to its tool's, to its app's, to the
+    /// one for all tools.
     pub fn for_tool(&self, tool: &str) -> Option<&WhoMayPause> {
-        let own = |name: &str| self.for_tools.iter().find(|(have, _)| have == name).map(|(_, who)| who);
-        let app = tool.splitn(3, ':').take(2).collect::<Vec<_>>().join(":");
-        own(tool).or_else(|| own(&app)).or(self.tools.as_ref())
+        let pieces: Vec<&str> = tool.split(':').collect();
+        (2..=pieces.len()).rev().find_map(|n| {
+            let name = pieces[..n].join(":");
+            self.for_tools.iter().find(|(have, _)| *have == name).map(|(_, who)| who)
+        }).or(self.tools.as_ref())
+    }
+
+    /// Every answer that a pause of `tool` must satisfy: the tool's own
+    /// ([`Pause::for_tool`]), and the answer of each tool under it that
+    /// has one. Pausing everything an app does takes being allowed to
+    /// pause each of its tools.
+    pub fn all_for(&self, tool: &str) -> Vec<Option<&WhoMayPause>> {
+        std::iter::once(self.for_tool(tool)).chain(self.for_tools.iter().filter(|(have, _)| have != tool && under(have, tool)).map(|(_, who)| Some(who))).collect()
     }
 }
 
@@ -247,7 +259,9 @@ impl Rules {
         self.roles.iter().find(|(name, _)| name == role).map(|(_, may)| may.as_slice()).unwrap_or(&[])
     }
 
-    /// The powers of apps' own a role holds.
+    /// The powers of apps' own a role holds, as the agreement gives
+    /// them. A paused tool is still listed here: to learn what a member
+    /// can use now, read [`crate::State::membership`].
     pub fn app_may(&self, role: &str) -> &[String] {
         self.app_powers.iter().find(|(name, _)| name == role).map(|(_, may)| may.as_slice()).unwrap_or(&[])
     }
@@ -281,7 +295,9 @@ impl Rules {
         all
     }
 
-    /// The powers of apps' own these roles hold together.
+    /// The powers of apps' own these roles hold together, as the
+    /// agreement gives them. A paused tool is still listed here: to learn
+    /// what a member can use now, read [`crate::State::membership`].
     pub fn app_may_of(&self, roles: &[String]) -> Vec<String> {
         let mut all: Vec<String> = roles.iter().flat_map(|role| self.app_may(role).iter().cloned()).collect();
         all.sort();
@@ -344,7 +360,7 @@ fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec
 const OWNER_CHOICES: &str = "{\"others_after_days\": days} (the other owners replace them after that wait) or {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it)";
 const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy), \"team_keeps\" (it is the team's alone) or \"goes_with_them\" (it leaves with them and the team does not keep it)";
 const RIGHTS_CHOICES: &str = "\"keep\" or \"no_rights\"";
-const PAUSE_CHOICES: &str = "\"every_person\" (any person in the team), or {\"roles\": [roles of the team], \"people\": [\"did:flowsta:...\"]} with at least one role or person";
+const PAUSE_CHOICES: &str = "\"every_person\" (any person in the team), or {\"roles\": [roles of the team], \"people\": [\"did:flowsta:...\"]} with at least one role or person, each listed once";
 
 /// One answer for who may pause, and the roles it names.
 fn who_may_pause(value: &Value) -> Option<WhoMayPause> {
@@ -355,8 +371,9 @@ fn who_may_pause(value: &Value) -> Option<WhoMayPause> {
                 let Some(value) = named.get(key) else { return Some(Vec::new()) };
                 let mut all: Vec<String> = value.as_array()?.iter().map(|item| item.as_str().filter(|text| good(text)).map(str::to_string)).collect::<Option<_>>()?;
                 all.sort();
+                let listed = all.len();
                 all.dedup();
-                Some(all)
+                (all.len() == listed).then_some(all)
             };
             let (roles, people) = (list("roles", &|role| !role.is_empty())?, list("people", &|did| format::did_key(did).is_some())?);
             (!(roles.is_empty() && people.is_empty()) && roles.len() <= MAX_ROLES && people.len() <= MAX_MEMBERS).then_some(WhoMayPause::Named { roles, people })
@@ -670,7 +687,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         say(&mut problems, place("who_may", "pause.tools"), format!("is missing. A role here holds a power of an app's own, so say who may stop a tool being used: {PAUSE_CHOICES}. Whoever may change this agreement can always pause one."));
     }
     for (at, who) in pause_ais.iter().map(|who| ("pause.ais".to_string(), who)).chain(pause_tools.iter().map(|who| ("pause.tools".to_string(), who))).chain(pause_for.iter().map(|(tool, who)| (format!("pause.for.{tool}"), who))) {
-        if let WhoMayPause::Named { roles: named, .. } = who {
+        if let (WhoMayPause::Named { roles: named, .. }, false) = (who, roles.is_empty()) {
             for role in named.iter().filter(|role| !roles.iter().any(|(name, _)| name == *role)) {
                 say(&mut problems, place("who_may", &at), format!("names the role {role}, which the roles block does not have."));
             }
@@ -722,6 +739,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let (Some(if_an_owner_cannot_act), Some(added), Some(received), Some(when_ended), Some(keep_days), Some(pause_ais), true) = (if_an_owner_cannot_act, added, received, when_ended, keep_days, pause_ais, problems.is_empty()) else {
         return Err(problems);
     };
+    pause_for.sort_by(|a, b| a.0.cmp(&b.0));
     let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for } };
     Ok((rules, founders))
 }
