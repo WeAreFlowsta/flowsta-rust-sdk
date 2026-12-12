@@ -1829,6 +1829,13 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     assert!(by(&team, standing(0), &DANA, &[&DANA, &NED]).unwrap_err().contains("later than it begins"));
     assert!(by(&team, Act::StandingYes { member: did(&DANA), power: PROD.into(), until: begins + HOUR_MS, since: team.asks_from.clone() }, &NED, &[&NED]).unwrap_err().contains("allows no standing yes"));
     assert!(by(&team, Act::StandingYes { member: did(&SAM), power: PROD.into(), until: begins + HOUR_MS, since: team.asks_from.clone() }, &NED, &[&NED]).unwrap_err().contains("nothing to say yes to"));
+    // A person's Vault checks one before it signs: who could say yes, or why not.
+    let written = change(&team, standing(8), &DANA, &[&DANA], &DANA).proposal;
+    assert_eq!(team.check_standing(&written).unwrap(), sorted(&[&DANA, &NED, &ERIN]));
+    assert!(team.check_standing(&change(&team, standing(9), &DANA, &[&DANA], &DANA).proposal).unwrap_err().contains("not for so long"));
+    let mut ahead_of_a_pause = written.clone();
+    ahead_of_a_pause.act = Act::StandingYes { member: did(&BOT), power: PROD.into(), until: begins + HOUR_MS, since: "ab".repeat(32) };
+    assert!(team.check_standing(&ahead_of_a_pause).unwrap_err().contains("put again"));
     let allowed = by(&team, standing(8), &DANA, &[&DANA, &NED]).unwrap();
     assert_eq!((allowed.standing.len(), allowed.standing[0].by.len()), (1, 2));
     assert_eq!(may(&allowed, &BOT, begins + HOUR_MS), (vec![PROD.to_string(), STAGING.to_string()], none.clone()));
@@ -1912,13 +1919,20 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     assert!(check_ask(&freer, &its, &[yes(&freer, &its, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("0 of 1"));
     assert_eq!(check_asked(&freer, &its, now, &NoRecords).unwrap(), sorted(&[&DANA, &NED]));
     // The same where the AI's own role asks: someone who must ask for a power says no yes to their AI's use of it.
+    // And the AI's own rule still holds: two, neither of them Erin.
     let own = team_that_asks("may", &|document| {
-        document["blocks"][2]["custom"]["how"]["helper"][PROD]["needed"] = json!(1);
         document["blocks"][0]["roles"]["ops"] = json!(dids(&[&DANA, &NED, &ERIN]));
         document["blocks"][0]["roles"].as_object_mut().unwrap().remove("lead");
     }).unwrap();
     let own_ask = asked(&own, &BOT, PROD, at);
-    assert!(check_ask(&own, &own_ask, &[yes(&own, &own_ask, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("0 of 1"));
+    let to_own = |who: &[&[u8; 32]]| check_ask(&own, &own_ask, &who.iter().map(|seed| yes(&own, &own_ask, seed, false, at + 1)).collect::<Vec<_>>(), now, &NoRecords);
+    assert!(to_own(&[&DANA]).unwrap_err().contains("1 of 2"));
+    assert!(to_own(&[&DANA, &ERIN]).unwrap_err().contains("1 of 2"));
+    assert_eq!(to_own(&[&DANA, &NED]).unwrap().by.len(), 2);
+    assert_eq!(own.also_asks(own.member(&did(&BOT)).unwrap(), PROD).len(), 1);
+    // Erin's own rule lets no yes stand, so none stands for her AI either.
+    let for_bot = Act::StandingYes { member: did(&BOT), power: PROD.into(), until: T0 + 10_000 + own.number * 1000 + HOUR_MS, since: own.asks_from.clone() };
+    assert!(by(&own, for_bot, &DANA, &[&DANA, &NED]).unwrap_err().contains("for them the agreement allows no standing yes"));
     assert_eq!(check_ask(&freer, &its, &[yes(&freer, &its, &DANA, false, at + 1)], now, &NoRecords).unwrap().by, vec![did(&DANA)]);
     // Someone in two roles acts without asking where either lets them: Dana, in ops, is made an owner too.
     let both = by(&team, give(&DANA, "owner"), &SAM, &[&SAM]).unwrap();
