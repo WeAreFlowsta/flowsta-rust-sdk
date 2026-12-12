@@ -65,6 +65,31 @@
 //!   is resumed ([`State::tool_paused`]). It is resumed by whoever paused
 //!   it, by someone who may give roles and holds all of it themselves, or
 //!   by whoever may change the agreement. An AI pauses nothing.
+//! - **A power is held to act on, or by asking.** The agreement can say
+//!   that a role holds a power of an app's own only with a yes from
+//!   people each time ([`How`], [`AskRule`]): who asks (an AI only, or a
+//!   person too), which roles can say yes and how many, whether the
+//!   people who answer for an AI can, how long an ask waits, whether a
+//!   yes can stand for a while, and whether an owner may say yes alone
+//!   in an emergency. It is never left unsaid for a role an AI can be
+//!   given. A membership lists what may be used now
+//!   ([`Membership::app_may`]) apart from what takes a yes
+//!   ([`Membership::app_ask`]); the app about to run a request checks
+//!   the ask and its yeses with [`check_ask`]. A yes names the ask, and
+//!   the ask names the hash of the exact request, so what is approved is
+//!   what runs. Only a person says yes, never to their own ask. A yes
+//!   that stands is a change in the history ([`Act::StandingYes`]) and
+//!   any pause ends it; it counts from the time written on it, and ends
+//!   when the people who gave it are no longer enough to give it. An ask
+//!   or a standing yes from before a pause, a resume, a removal, a role
+//!   taken away or a new agreement is put again ([`State::asks_from`]).
+//!   A person's Vault checks an ask with [`check_asked`] before it signs
+//!   a yes. Someone who answers for an AI and must ask for a power
+//!   themselves never says yes to their AI's use of it. The number of yeses an
+//!   agreement asks for is never made smaller. An AI never holds a power
+//!   more freely than who answers for it. An approved ask runs once: the
+//!   app keeps the hash of each ask it has run. Whoever can say yes to
+//!   an ask on a tool can always pause that tool.
 //! - **Two changes at the same moment have one outcome.** Each placed
 //!   change names the one before it. When two name the same one, the one
 //!   more people's devices have vouched for goes first, then the one that

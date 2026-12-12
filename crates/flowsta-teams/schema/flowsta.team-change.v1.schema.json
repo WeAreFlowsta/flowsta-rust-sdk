@@ -248,6 +248,61 @@
         },
         {
           "type": "object",
+          "description": "A yes that stands until a time, in place of a yes each time, for one member's use of one power held by asking. Signed by as many of the people who can say yes as an ask takes, only where the agreement allows one and for no longer than it says, counted from the time its proposer wrote on it: it counts for nothing before then. It ends with any pause of the tool or of the AI, with a change of the agreement, and when the people who gave it are no longer enough to give it.",
+          "required": [
+            "act",
+            "member",
+            "power",
+            "until",
+            "since"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "standing_yes"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "power": {
+              "type": "string",
+              "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$",
+              "description": "A power of an app's own that the member holds by asking."
+            },
+            "until": {
+              "$ref": "#/$defs/time"
+            },
+            "since": {
+              "$ref": "#/$defs/hash",
+              "description": "The hash of the last change that paused or resumed an AI or a tool, changed the agreement, took a member or a role away, or ended a standing yes, as whoever proposes this reads the history; the team's id before any. A standing yes written before such a change is put again after it."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A standing yes ends early: by someone who gave it, who could say yes to the ask, or who may pause the tool.",
+          "required": [
+            "act",
+            "member",
+            "power"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "end_standing_yes"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "power": {
+              "type": "string",
+              "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$",
+              "description": "A power of an app's own that the member holds by asking."
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "The person an AI answers to, or an owner, gives it a later end date.",
           "required": [
             "act",

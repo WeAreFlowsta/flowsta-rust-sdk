@@ -1,14 +1,16 @@
 //! A team's history: its founding agreement and every change since, and
 //! who is a member once they are all applied.
 
-use crate::change::{head_text, place_text, sign_text, Act, Entry, Kind, Signature};
-use crate::rules::{is_tool, rules, under, IfAnOwnerCannotAct, May, Rules, WhoMayPause, MAX_MEMBERS};
+use crate::change::{ask_text, head_text, place_text, sign_text, yes_text, Act, Entry, Kind, Signature};
+use crate::rules::{is_app_power, is_tool, rules, under, AskRule, How, IfAnOwnerCannotAct, May, Rules, ThoseWhoAnswer, WhoMayPause, MAX_MEMBERS};
+use sha2::{Digest, Sha256};
 use flowsta_agreements as format;
 use flowsta_certificates::{Records, CLOCK_ALLOWANCE_MS};
 use format::Needed;
 use serde_json::Value;
 
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+pub const HOUR_MS: u64 = 60 * 60 * 1000;
 /// How long a membership shown to a website or a server is good for.
 pub const SHOWN_FOR_MS: u64 = DAY_MS;
 
@@ -39,6 +41,35 @@ pub struct Member {
     /// The number of the change that added them; 0 for the people who
     /// started the team.
     pub since: u64,
+}
+
+/// A yes that stands in place of a yes each time ([`Act::StandingYes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub member: String,
+    pub power: String,
+    /// When it begins: the time its proposer wrote on it. It counts for
+    /// nothing before then, so one dated ahead is no longer than the
+    /// agreement allows.
+    pub from: u64,
+    /// When it ends, Unix milliseconds.
+    pub until: u64,
+    /// The people whose yes it is.
+    pub by: Vec<String>,
+    /// The number of the change in the team's history.
+    pub number: u64,
+}
+
+/// How a member holds a power of an app's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held<'a> {
+    /// No role of theirs holds it.
+    No,
+    /// They act, and the app records it.
+    Do,
+    /// Each use takes a yes, by any one of these rules: one for each role
+    /// of theirs that holds it.
+    Ask(Vec<&'a AskRule>),
 }
 
 /// A wait that has begun before an owner who cannot act is replaced.
@@ -84,6 +115,16 @@ pub struct State {
     /// The tools nobody uses until they are resumed, each with who paused
     /// it and why ([`State::tool_paused`]).
     pub paused_tools: Vec<(String, Paused)>,
+    /// The yeses that stand, each until its end or the next pause.
+    pub standing: Vec<Standing>,
+    /// The hash of the last change that paused or resumed an AI or a
+    /// tool, changed the agreement, took a member or a role away, or
+    /// ended a standing yes; the team's id before any. An ask and a
+    /// standing yes name it: what was asked or agreed before such a
+    /// change is put again after it. A person's Vault signs a yes, or a
+    /// standing yes, only when what it names is this as the history
+    /// stands ([`check_asked`], [`State::check_standing`]).
+    pub asks_from: String,
     /// The proposals already applied, so none is applied twice.
     done: Vec<String>,
     /// Proposals taken back, each with who took it back.
@@ -100,9 +141,14 @@ pub struct Membership {
     /// What they may do now, through any of their roles. Empty for an AI
     /// that is not acting.
     pub may: Vec<May>,
-    /// The powers of apps' own they hold now (`app:proofpoll:vote`). One
-    /// whose tool is paused is not among them.
+    /// The powers of apps' own they may use now without asking
+    /// (`app:proofpoll:vote`): those they hold to act on, and those held
+    /// by asking that have a yes standing. One whose tool is paused is
+    /// not among them.
     pub app_may: Vec<String>,
+    /// The powers of apps' own they hold by asking: each use takes a yes
+    /// ([`check_ask`]). One whose tool is paused is not among them.
+    pub app_ask: Vec<String>,
     pub answers_to: Option<String>,
     pub answers_to_role: Option<String>,
     pub until: Option<u64>,
@@ -181,7 +227,213 @@ impl State {
     /// takes being allowed to pause each of its tools.
     pub fn may_pause_tool(&self, tool: &str) -> Vec<&Member> {
         let named: Vec<Vec<&Member>> = self.rules.pause.all_for(tool).into_iter().map(|who| self.named_to_pause(who)).collect();
-        self.members.iter().filter(|m| m.kind == Kind::Person && (named.iter().all(|by| by.iter().any(|n| n.did == m.did)) || self.is_owner(&m.did))).collect()
+        // Whoever can say yes to an ask on this tool can always stop it.
+        let yes_from: Vec<&String> = self.rules.how.iter().filter(|(_, power, _)| tool_of(power) == tool).filter_map(|(_, _, how)| if let How::Ask(ask) = how { Some(ask.yes_from.iter()) } else { None }).flatten().collect();
+        self.members.iter().filter(|m| m.kind == Kind::Person && (named.iter().all(|by| by.iter().any(|n| n.did == m.did)) || self.is_owner(&m.did) || m.roles.iter().any(|role| yes_from.contains(&role)))).collect()
+    }
+
+    /// How a member holds a power of an app's own, by the roles they
+    /// hold: to act on where any role of theirs gives it so, and by
+    /// asking otherwise. An AI never holds one more freely than who
+    /// answers for it: where they do not hold it, neither does it; where
+    /// they must ask and its own roles let it act, it asks by their
+    /// rule; where both ask, by both ([`State::also_asks`]). It
+    /// says nothing of a pause or a standing yes; [`State::membership`]
+    /// does.
+    pub fn held(&self, member: &Member, power: &str) -> Held<'_> {
+        let own = self.held_by_roles(member, power);
+        if member.kind != Kind::Ai {
+            return own;
+        }
+        match (own, self.answerer_holds(member, power)) {
+            (Held::No, _) | (_, Held::No) => Held::No,
+            (Held::Do, theirs) => theirs,
+            (own, _) => own,
+        }
+    }
+
+    /// The rules an AI's ask must pass besides its own: where its own
+    /// roles ask and whoever answers for it must ask too, a use takes
+    /// enough yeses by its rule and enough by theirs. Empty otherwise.
+    pub fn also_asks(&self, member: &Member, power: &str) -> Vec<&AskRule> {
+        if member.kind != Kind::Ai {
+            return Vec::new();
+        }
+        match (self.held_by_roles(member, power), self.answerer_holds(member, power)) {
+            (Held::Ask(_), Held::Ask(theirs)) => theirs,
+            _ => Vec::new(),
+        }
+    }
+
+    /// How whoever answers for an AI holds a power: the person, or the
+    /// role as its holders, who are people, hold it.
+    fn answerer_holds(&self, ai: &Member, power: &str) -> Held<'_> {
+        match (ai.answers_to.as_deref().and_then(|did| self.person(did)), ai.answers_to_role.as_deref()) {
+            (Some(person), _) => self.held_by_roles(person, power),
+            (None, Some(role)) if self.rules.app_may(role).iter().any(|have| have == power) => match self.rules.how(role, power) {
+                How::Ask(ask) if ask.everyone => Held::Ask(vec![ask]),
+                _ => Held::Do,
+            },
+            _ => Held::No,
+        }
+    }
+
+    fn held_by_roles(&self, member: &Member, power: &str) -> Held<'_> {
+        let mut asks: Vec<&AskRule> = Vec::new();
+        let mut holds = false;
+        for role in member.roles.iter().filter(|role| self.rules.app_may(role).iter().any(|have| have == power)) {
+            holds = true;
+            match self.rules.how(role, power) {
+                How::Ask(ask) if ask.everyone || member.kind == Kind::Ai => asks.push(ask),
+                _ => return Held::Do,
+            }
+        }
+        if holds { Held::Ask(asks) } else { Held::No }
+    }
+
+    /// Whose yes counts under one rule for an ask by `asker`, and how
+    /// many it takes: the people counted among `yes`, how many are
+    /// needed (0 where nobody can say yes), and everyone whose yes could
+    /// count. Only a person says yes, and nobody to their own ask.
+    fn yes_count(&self, rule: &AskRule, asker: &Member, power: &str, yes: &[String]) -> (Vec<String>, usize, Vec<String>) {
+        let answers: Vec<&str> = if asker.kind == Kind::Ai { self.answerers(asker).iter().map(|m| m.did.as_str()).collect() } else { Vec::new() };
+        // Someone who answers for the AI that asks, and must ask for this
+        // power themselves, never says yes to it: they would be saying
+        // yes to their own use.
+        let can: Vec<&Member> = self.members.iter().filter(|m| m.kind == Kind::Person && m.did != asker.did && m.roles.iter().any(|role| rule.yes_from.contains(role)) && (!answers.contains(&m.did.as_str()) || self.held(m, power) == Held::Do)).collect();
+        let (theirs, others): (Vec<&Member>, Vec<&Member>) = can.into_iter().partition(|m| answers.contains(&m.did.as_str()));
+        let said = |from: &[&Member]| -> Vec<String> { from.iter().filter(|m| yes.contains(&m.did)).map(|m| m.did.clone()).collect() };
+        let (mut counted, mut could) = (said(&others), others.len());
+        let mut all: Vec<String> = others.iter().map(|m| m.did.clone()).collect();
+        match rule.those_who_answer {
+            ThoseWhoAnswer::May => {
+                counted.extend(said(&theirs));
+                could += theirs.len();
+                all.extend(theirs.iter().map(|m| m.did.clone()));
+            }
+            // One of the yeses may be theirs. Where everyone must say
+            // yes, that is everyone else: theirs is not required, and
+            // counts only when there is nobody else.
+            ThoseWhoAnswer::AtMostOne => {
+                if rule.needed != Needed::All || others.is_empty() {
+                    counted.extend(said(&theirs).into_iter().take(1));
+                    could += theirs.len().min(1);
+                    all.extend(theirs.iter().map(|m| m.did.clone()));
+                }
+            }
+            ThoseWhoAnswer::MayNot => {}
+        }
+        // A count is never made smaller here: where fewer people can say
+        // yes than the agreement asks for, nobody's yes is enough, and
+        // the team changes who can.
+        let needed = match rule.needed {
+            Needed::All => could,
+            Needed::Count(count) => count as usize,
+        };
+        (counted, needed, all)
+    }
+
+    /// The people whose yes to an ask by `asker` for `power` could count:
+    /// for a page to show beside the power, and to send the ask to.
+    pub fn can_say_yes(&self, asker: &Member, power: &str) -> Vec<&Member> {
+        let Held::Ask(asks) = self.held(asker, power) else { return Vec::new() };
+        let all: Vec<String> = asks.iter().chain(&self.also_asks(asker, power)).flat_map(|rule| self.yes_count(rule, asker, power, &[]).2).collect();
+        self.members.iter().filter(|m| all.contains(&m.did)).collect()
+    }
+
+    /// Checks that enough of the people who can say yes are among `yes`,
+    /// by any one of `rules`. Gives back the people counted.
+    /// `standing` is the beginning and end of a yes that is to stand.
+    /// Where an AI's ask passes two rules, its own and its answerer's,
+    /// one person's yes counts under each rule that takes it.
+    fn yes_enough(&self, rules: &[&AskRule], asker: &Member, power: &str, yes: &[String], standing: Option<(u64, u64)>) -> Result<Vec<String>, String> {
+        let mut counted = self.yes_by_one(rules, asker, power, yes)?;
+        // An AI whose answerer must ask too passes their rule as well.
+        let also = self.also_asks(asker, power);
+        if !also.is_empty() {
+            let also: Vec<&AskRule> = also.into_iter().filter(|rule| standing.is_none_or(|(from, until)| stands_for(rule, from, until))).collect();
+            if also.is_empty() {
+                return Err(NONE_FOR_THEM.into());
+            }
+            for did in self.yes_by_one(&also, asker, power, yes)? {
+                if !counted.contains(&did) {
+                    counted.push(did);
+                }
+            }
+        }
+        Ok(counted)
+    }
+
+    fn yes_by_one(&self, rules: &[&AskRule], asker: &Member, power: &str, yes: &[String]) -> Result<Vec<String>, String> {
+        let mut short = String::from("Nobody in the team can say yes to this.");
+        for rule in rules {
+            let (counted, needed, all) = self.yes_count(rule, asker, power, yes);
+            if needed > 0 && counted.len() >= needed {
+                return Ok(counted);
+            }
+            if needed > 0 && !all.is_empty() {
+                short = format!("{} of {needed} said yes. It needs {needed} of the people who can say yes to this.", counted.len());
+            }
+        }
+        Err(short)
+    }
+
+    /// A proposed standing yes, apart from who has signed it: who it is
+    /// for, and the rules of theirs it fits.
+    fn standing_fits(&self, proposal: &crate::change::Proposal) -> Result<(&Member, Vec<&AskRule>), String> {
+        let Act::StandingYes { member, power, until, since } = &proposal.act else { return Err("That is not a standing yes.".into()) };
+        if *since != self.asks_from {
+            return Err("Something was paused or resumed, someone or a role was taken away, or the agreement changed, after this standing yes was written. It is put again.".into());
+        }
+        let target = self.member(member).ok_or("They are not in the team.")?;
+        let Held::Ask(asks) = self.held(target, power) else {
+            return Err("They do not hold that power by asking, so there is nothing to say yes to.".into());
+        };
+        if !self.acting(target) || self.tool_paused(power).is_some() {
+            return Err("It is paused. Resume it first; a pause ends every standing yes.".into());
+        }
+        if *until <= proposal.at {
+            return Err("A standing yes ends later than it begins.".into());
+        }
+        let fits: Vec<&AskRule> = asks.into_iter().filter(|rule| stands_for(rule, proposal.at, *until)).collect();
+        if fits.is_empty() {
+            return Err("The team's agreement allows no standing yes for that power, or not for so long.".into());
+        }
+        Ok((target, fits))
+    }
+
+    /// Checks a proposed standing yes before anyone signs it, for the
+    /// Vault of a person asked to: it is written for the team's history
+    /// as it stands, for someone who holds the power by asking and is
+    /// not paused, and for no longer than the agreement allows. Gives
+    /// back the people whose yes could count. A person's Vault signs one
+    /// only when it passes here and its own person is among them.
+    pub fn check_standing(&self, proposal: &crate::change::Proposal) -> Result<Vec<String>, String> {
+        let (target, fits) = self.standing_fits(proposal)?;
+        let Act::StandingYes { power, until, .. } = &proposal.act else { return Err("That is not a standing yes.".into()) };
+        let also = self.also_asks(target, power);
+        if fits.is_empty() || (!also.is_empty() && !also.iter().any(|rule| stands_for(rule, proposal.at, *until))) {
+            return Err(NONE_FOR_THEM.into());
+        }
+        let mut can: Vec<String> = self.can_say_yes(target, power).iter().map(|m| m.did.clone()).collect();
+        can.sort();
+        if can.is_empty() { Err("Nobody in the team can say yes to this.".into()) } else { Ok(can) }
+    }
+
+    /// The yes that stands for this member's use of this power at `now`:
+    /// one that has begun and has not ended.
+    pub fn standing_yes(&self, member: &str, power: &str, now: u64) -> Option<&Standing> {
+        self.standing.iter().find(|s| s.member == member && s.power == power && s.from <= now.saturating_add(CLOCK_ALLOWANCE_MS) && now <= s.until)
+    }
+
+    /// True while a standing yes still rests on what it was given on:
+    /// its tool and its member are not paused, and by some rule the
+    /// member holds the power under, a yes may stand that long and the
+    /// people who gave it are still enough.
+    fn still_stands(&self, standing: &Standing) -> bool {
+        let Some(member) = self.member(&standing.member).filter(|m| self.acting(m)) else { return false };
+        let Held::Ask(asks) = self.held(member, &standing.power) else { return false };
+        self.tool_paused(&standing.power).is_none() && asks.iter().any(|rule| stands_for(rule, standing.from, standing.until) && self.yes_enough(&[rule], member, &standing.power, &standing.by, Some((standing.from, standing.until))).is_ok())
     }
 
     /// The pause that stops this power being used, if one does: of its
@@ -232,13 +484,27 @@ impl State {
     pub fn membership(&self, did: &str, now: u64) -> Option<Membership> {
         let member = self.member(did).filter(|m| !self.ended && m.until.is_none_or(|until| now <= until))?;
         let acting = self.acting(member);
+        // Each power they can use now, and whether it takes a yes.
+        let usable: Vec<(String, bool)> = if acting {
+            self.rules.app_may_of(&member.roles).into_iter().filter(|power| self.tool_paused(power).is_none()).filter_map(|power| {
+                let asks = match self.held(member, &power) {
+                    Held::No => return None,
+                    Held::Do => false,
+                    Held::Ask(_) => self.standing_yes(did, &power, now).is_none(),
+                };
+                Some((power, asks))
+            }).collect()
+        } else {
+            Vec::new()
+        };
         Some(Membership {
             team: self.team.clone(),
             member: member.did.clone(),
             kind: member.kind,
             roles: member.roles.clone(),
             may: if acting { self.rules.may_of(&member.roles) } else { Vec::new() },
-            app_may: if acting { self.rules.app_may_of(&member.roles).into_iter().filter(|power| self.tool_paused(power).is_none()).collect() } else { Vec::new() },
+            app_may: usable.iter().filter(|(_, asks)| !asks).map(|(power, _)| power.clone()).collect(),
+            app_ask: usable.iter().filter(|(_, asks)| *asks).map(|(power, _)| power.clone()).collect(),
             answers_to: member.answers_to.clone(),
             answers_to_role: member.answers_to_role.clone(),
             until: member.until,
@@ -344,6 +610,14 @@ impl State {
     /// signed", and who could still sign. It says nothing of whether the
     /// change would otherwise apply; [`apply`] does.
     pub fn progress(&self, act: &Act, agreed: &[String]) -> Progress {
+        if let Act::StandingYes { member, power, .. } = act {
+            let target = self.member(member);
+            let rule = target.and_then(|m| if let Held::Ask(asks) = self.held(m, power) { asks.into_iter().find(|rule| rule.standing_yes_hours.is_some()) } else { None });
+            if let (Some(target), Some(rule)) = (target, rule) {
+                let (counted, needed, all) = self.yes_count(rule, target, power, agreed);
+                return Progress { have: counted.len(), needed: needed.max(1), could_sign: all.into_iter().filter(|did| !agreed.contains(did)).collect(), must_sign: Vec::new(), one_must_sign: Vec::new() };
+            }
+        }
         let (have, needed, could_sign) = match self.ask(act).filter(|_| !self.alone(act, agreed)) {
             Some(ask) => self.count(&ask, agreed),
             None => (0, 0, Vec::new()),
@@ -391,7 +665,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0 }).collect();
-    let state = State { team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     if !state.can_go_on() {
         return Err("Nobody who starts this team may add a member. Give that to at least one of their roles.".into());
     }
@@ -646,6 +920,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // A pause of a tool no role holds any more goes with it, so the
             // tool does not come back already paused under a later agreement.
             next.paused_tools.retain(|(tool, _)| new.app_powers.iter().any(|(_, held)| held.iter().any(|power| under(power, tool))));
+            // A yes stood under the agreement it was given under.
+            next.standing.clear();
             next.rules = new;
             if !next.can_go_on() {
                 return Err("Under the new agreement nobody could add members.".into());
@@ -699,6 +975,20 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("A tool is resumed by the person who paused it, by someone who may give roles and holds every power of the tool themselves, or by someone who may change the agreement.".into());
             }
             next.paused_tools.retain(|(have, _)| have != tool);
+        }
+        Act::StandingYes { member, power, until, .. } => {
+            let (target, fits) = state.standing_fits(proposal)?;
+            let by_whom = state.yes_enough(&fits, target, power, &agreed, Some((proposal.at, *until)))?;
+            next.standing.retain(|s| !(s.member == *member && s.power == *power));
+            next.standing.push(Standing { member: member.clone(), power: power.clone(), from: proposal.at, until: *until, by: by_whom, number: entry.number });
+        }
+        Act::EndStandingYes { member, power } => {
+            let standing = state.standing.iter().find(|s| s.member == *member && s.power == *power).ok_or("There is no standing yes for that.")?;
+            let could = state.member(member).is_some_and(|target| state.can_say_yes(target, power).iter().any(|m| m.did == by));
+            if !standing.by.iter().any(|did| did == by) && !could && !state.is_owner(by) && !state.may_pause_tool(tool_of(power)).iter().any(|m| m.did == by) {
+                return Err("A standing yes is ended by someone who gave it, who could say yes to the ask, or who may pause the tool.".into());
+            }
+            next.standing.retain(|s| !(s.member == *member && s.power == *power));
         }
         Act::RenewAi { ai, until } => {
             let target = state.member(ai).filter(|m| m.kind == Kind::Ai).ok_or("That is not an AI in the team.")?;
@@ -811,6 +1101,15 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             _ => "This would leave the team with no owner. Give a role that may change the agreement to someone else first, or end the team.",
         }
         .into());
+    }
+    // A standing yes ends with any pause of its tool or of its AI, and
+    // when its member leaves or no longer holds the power by asking.
+    // It ends too when the people who gave it are no longer enough to
+    // give it: one of them left, was removed, or lost the role.
+    let stands: Vec<Standing> = next.standing.iter().filter(|s| next.still_stands(s)).cloned().collect();
+    next.standing = stands;
+    if matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) {
+        next.asks_from = entry.hash();
     }
     next.number = entry.number;
     next.head = entry.hash();
@@ -974,6 +1273,194 @@ pub fn check_shown(state: &State, member: &str, head: &Head, now: u64, records: 
     }
     head.signed.holds(&head_text(&state.team, head.number, &head.head, voucher, head.signed.at), records)?;
     state.membership(member, now).ok_or("They are not a member of this team.".into())
+}
+
+/// How many hours an ask waits under a rule: no longer than under any
+/// rule of whoever answers for the AI that asks, where they must ask too.
+fn waits(rule: &AskRule, also: &[&AskRule]) -> u64 {
+    also.iter().map(|rule| rule.waits_hours).chain([rule.waits_hours]).min().unwrap_or(rule.waits_hours) as u64
+}
+
+const NONE_FOR_THEM: &str = "Whoever answers for this AI must ask for that power too, and for them the agreement allows no standing yes, or not for so long.";
+
+/// True where the rule lets a yes stand from `from` until `until`.
+fn stands_for(rule: &AskRule, from: u64, until: u64) -> bool {
+    rule.standing_yes_hours.is_some_and(|hours| until <= from.saturating_add(hours as u64 * HOUR_MS))
+}
+
+/// The tool a power belongs to, as a pause names it: the power itself
+/// for `app:<app>:<word>`, and `app:<app>:<tool>` for a part of a tool.
+pub fn tool_of(power: &str) -> &str {
+    match power.match_indices(':').nth(2) {
+        Some((at, _)) => &power[..at],
+        None => power,
+    }
+}
+
+/// A member asks to use a power they hold by asking, for one exact
+/// request. It is not part of the team's history: the app that runs the
+/// request keeps it, with the yeses, in its own record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub team: String,
+    /// [`State::asks_from`] when they asked. After a pause, a resume or
+    /// a new agreement the ask is put again.
+    pub since: String,
+    pub power: String,
+    /// SHA-256, in hex, of exactly what would run, in the words of the
+    /// app or the Vault that shows it. A yes is to this and nothing else.
+    pub request: String,
+    /// Signs [`ask_text`]. The signer is who asks.
+    pub signed: Signature,
+}
+
+impl Asked {
+    /// What a yes names: SHA-256 of [`ask_text`], in hex.
+    pub fn hash(&self) -> String {
+        hex::encode(Sha256::digest(ask_text(&self.team, &self.since, &self.power, &self.request, &self.signed.signer, self.signed.at).as_bytes()))
+    }
+}
+
+/// A person's yes to an ask.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Yes {
+    /// An owner saying yes alone because the people who can say yes
+    /// cannot be reached. It counts only where the agreement allows it.
+    pub emergency: bool,
+    /// Signs [`yes_text`].
+    pub signed: Signature,
+}
+
+/// An ask that may run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approved {
+    pub asker: String,
+    pub power: String,
+    pub request: String,
+    /// The people whose yes counted.
+    pub by: Vec<String>,
+    /// An owner said yes alone. The app marks its record and tells
+    /// everyone who could have said yes ([`State::can_say_yes`]).
+    pub emergency: bool,
+}
+
+/// Checks an ask and its yeses at `now`, for the app about to run the
+/// request: who asks holds the power by asking and it is not paused,
+/// enough of the people who can say yes have, each to exactly this ask
+/// and while it waited. An ask that has run out is put again: a late yes
+/// does not count, and neither does an approved ask run late.
+///
+/// A member who may use the power without asking, by their roles or by a
+/// yes that stands, has it in [`Membership::app_may`]; there is nothing
+/// to check here for them.
+///
+/// What this cannot do, and the app must:
+/// - **An approved ask runs once.** The same ask and yeses pass here
+///   every time until the ask runs out. The app keeps the hash of each
+///   ask it has run ([`Asked::hash`]) and runs none twice.
+/// - **`state` must be the team's history as it stands.** A state that
+///   is behind misses a pause, a removal, or a role taken away. Read the
+///   history first, and where it is shown by someone else hold it to a
+///   [`Head`] as [`check_shown`] does.
+/// - Every time here is its signer's own. An ask can be dated back by as
+///   long as it waits, so the wait bounds how old an approval can be and
+///   nothing tighter.
+///
+/// A yes that does not hold, is dated before the ask or after `now`, or
+/// is a second from the same person is left out, and the rest are
+/// counted: one bad yes does not spoil an ask.
+pub fn check_ask(state: &State, ask: &Asked, yeses: &[Yes], now: u64, records: &impl Records) -> Result<Approved, String> {
+    let (member, asks) = asked_holds(state, ask, now, records)?;
+    if yeses.len() > 2 * MAX_MEMBERS {
+        return Err(format!("An ask comes with at most {} yeses.", 2 * MAX_MEMBERS));
+    }
+    let hash = ask.hash();
+    let mut said: Vec<&Yes> = Vec::new();
+    for yes in yeses {
+        let dated = yes.signed.at.saturating_add(CLOCK_ALLOWANCE_MS) >= ask.signed.at && yes.signed.at <= now.saturating_add(CLOCK_ALLOWANCE_MS);
+        if dated && !said.iter().any(|have| have.signed.signer == yes.signed.signer && have.emergency == yes.emergency) && yes.signed.holds(&yes_text(&state.team, &hash, yes.emergency, &yes.signed.signer, yes.signed.at), records).is_ok() {
+            said.push(yes);
+        }
+    }
+    check_yeses(state, ask, member, asks, &said, now)
+}
+
+/// Checks an ask before anyone says yes to it, for the Vault of a person
+/// asked: it is for this team as its history stands, whoever asks holds
+/// the power by asking and it is not paused, and the ask has not run
+/// out. Gives back the people whose yes could count. A person's Vault
+/// signs a yes only to an ask that passes here, and only when its own
+/// person is among them. An owner's Vault asked for an emergency yes
+/// checks the same, and that the owner does not answer for the AI that
+/// asks; [`check_ask`] is what decides whether it counts.
+pub fn check_asked(state: &State, ask: &Asked, now: u64, records: &impl Records) -> Result<Vec<String>, String> {
+    let (member, asks) = asked_holds(state, ask, now, records)?;
+    let also = state.also_asks(member, &ask.power);
+    let open: Vec<&AskRule> = asks.into_iter().filter(|rule| now <= ask.signed.at.saturating_add(waits(rule, &also) * HOUR_MS)).collect();
+    if open.is_empty() {
+        return Err(RUN_OUT.into());
+    }
+    let mut can: Vec<String> = state.can_say_yes(member, &ask.power).iter().map(|m| m.did.clone()).collect();
+    can.sort();
+    if can.is_empty() { Err("Nobody in the team can say yes to this.".into()) } else { Ok(can) }
+}
+
+const RUN_OUT: &str = "This ask has run out. It is put again: a yes does not come late.";
+
+/// The ask itself: who asks, and the rules they ask under.
+fn asked_holds<'a>(state: &'a State, ask: &Asked, now: u64, records: &impl Records) -> Result<(&'a Member, Vec<&'a AskRule>), String> {
+    if ask.team != state.team {
+        return Err("This ask is for another team.".into());
+    }
+    if !is_app_power(&ask.power) || ask.request.len() != 64 || !ask.request.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("This ask does not read: it names a power of an app's own, and the SHA-256 of the request in hex.".into());
+    }
+    let asker = ask.signed.signer.as_str();
+    let member = state.member(asker).filter(|_| state.membership(asker, now).is_some()).ok_or("Whoever asks is not a member of this team.")?;
+    if !state.acting(member) || state.tool_paused(&ask.power).is_some() {
+        return Err("It is paused.".into());
+    }
+    let asks = match state.held(member, &ask.power) {
+        Held::Ask(asks) => asks,
+        Held::Do => return Err("They hold this power to act on: there is nothing to ask.".into()),
+        Held::No => return Err("They do not hold this power.".into()),
+    };
+    if ask.signed.at > now.saturating_add(CLOCK_ALLOWANCE_MS) {
+        return Err("This ask is dated in the future.".into());
+    }
+    if ask.since != state.asks_from {
+        return Err("Something was paused or resumed, someone or a role was taken away, or the agreement changed, after this was asked. It is put again.".into());
+    }
+    ask.signed.holds(&ask_text(&ask.team, &ask.since, &ask.power, &ask.request, asker, ask.signed.at), records)?;
+    Ok((member, asks))
+}
+
+fn check_yeses(state: &State, ask: &Asked, member: &Member, asks: Vec<&AskRule>, said: &[&Yes], now: u64) -> Result<Approved, String> {
+    let asker = ask.signed.signer.as_str();
+    let approved = |by: Vec<String>, emergency: bool| Approved { asker: asker.to_string(), power: ask.power.clone(), request: ask.request.clone(), by, emergency };
+    let mut why = String::from(RUN_OUT);
+    let also = state.also_asks(member, &ask.power);
+    for rule in asks {
+        let ends = ask.signed.at.saturating_add(waits(rule, &also) * HOUR_MS);
+        if now > ends.saturating_add(CLOCK_ALLOWANCE_MS) {
+            continue;
+        }
+        let in_time = |emergency: bool| -> Vec<String> { said.iter().filter(|yes| yes.emergency == emergency && yes.signed.at <= ends).map(|yes| yes.signed.signer.clone()).collect() };
+        match state.yes_enough(&[rule], member, &ask.power, &in_time(false), None) {
+            Ok(by) => return Ok(approved(by, false)),
+            Err(short) => why = short,
+        }
+        // An owner alone, where the agreement says so. Not one who
+        // answers for the AI that asks, unless their yes counts like
+        // anyone's.
+        let answers = |did: &String| member.kind == Kind::Ai && state.answerers(member).iter().any(|m| m.did == *did && (rule.those_who_answer != ThoseWhoAnswer::May || state.held(m, &ask.power) != Held::Do));
+        // And where whoever answers for it must ask too, only where their rule allows it as well.
+        let allowed = rule.emergency && (also.is_empty() || also.iter().any(|rule| rule.emergency));
+        if let Some(owner) = in_time(true).into_iter().find(|did| allowed && did != asker && state.is_owner(did) && !answers(did)) {
+            return Ok(approved(vec![owner], true));
+        }
+    }
+    Err(why)
 }
 
 /// How a team signs an agreement it is a party to: the function

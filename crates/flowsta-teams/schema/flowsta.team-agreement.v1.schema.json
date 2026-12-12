@@ -212,6 +212,21 @@
               }
             }
           }
+        },
+        "how": {
+          "type": "object",
+          "description": "How a role holds a power of an app's own: a role, each such power it holds, and how. Where nothing is said, whoever holds the power acts. It is never left unsaid for an AI: a role an AI can be given (every power it holds is one an AI may hold) says how each of its powers of apps' own is held, and the checker asks for each by name. The same member in several roles acts without asking where any of them lets them. An AI never holds a power more freely than who answers for it: where they must ask, it asks by their rule.",
+          "maxProperties": 20,
+          "additionalProperties": {
+            "type": "object",
+            "maxProperties": 256,
+            "propertyNames": {
+              "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$"
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/how"
+            }
+          }
         }
       },
       "required": [
@@ -281,12 +296,24 @@
           "additionalProperties": false,
           "anyOf": [
             {
-              "required": ["roles"],
-              "properties": { "roles": { "minItems": 1 } }
+              "required": [
+                "roles"
+              ],
+              "properties": {
+                "roles": {
+                  "minItems": 1
+                }
+              }
             },
             {
-              "required": ["people"],
-              "properties": { "people": { "minItems": 1 } }
+              "required": [
+                "people"
+              ],
+              "properties": {
+                "people": {
+                  "minItems": 1
+                }
+              }
             }
           ],
           "properties": {
@@ -306,6 +333,105 @@
               "items": {
                 "$ref": "#/$defs/identity"
               }
+            }
+          }
+        }
+      ]
+    },
+    "how": {
+      "description": "How a power is held.",
+      "oneOf": [
+        {
+          "const": "do",
+          "description": "Whoever holds it acts, and the app records it."
+        },
+        {
+          "type": "object",
+          "description": "Each use takes a yes from people. Only a person says yes, and nobody to their own ask. What is approved is exactly what runs: a yes names the ask, and the ask names the SHA-256 of the request.",
+          "additionalProperties": false,
+          "required": [
+            "ask",
+            "yes_from",
+            "needed",
+            "those_who_answer",
+            "waits_hours",
+            "standing_yes",
+            "emergency"
+          ],
+          "properties": {
+            "ask": {
+              "enum": [
+                "ais",
+                "everyone"
+              ],
+              "description": "Who asks: only an AI, while a person acts without asking; or a person too."
+            },
+            "yes_from": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The roles whose people can say yes. Whoever can say yes to an ask on any part of a tool can always pause that whole tool, whatever the agreement says of pausing it."
+            },
+            "needed": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 500
+                },
+                {
+                  "const": "all"
+                }
+              ],
+              "description": "How many of them must say yes. The number is never made smaller: where fewer people can say yes than it asks for, nobody's yes is enough until the team changes who can."
+            },
+            "those_who_answer": {
+              "enum": [
+                "may",
+                "at_most_one",
+                "may_not"
+              ],
+              "description": "Whether the people who answer for an AI can say yes to its ask: like anyone else, for at most one of the yeses needed, or not at all. With at_most_one and needed \"all\", everyone else must say yes and theirs is not required."
+            },
+            "waits_hours": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 720,
+              "description": "How long an ask waits for its yes. After that it is put again: a late yes does not count."
+            },
+            "standing_yes": {
+              "oneOf": [
+                {
+                  "const": "no"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "up_to_hours"
+                  ],
+                  "properties": {
+                    "up_to_hours": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 720
+                    }
+                  }
+                }
+              ],
+              "description": "Whether a yes can stand for a while in place of a yes each time, and the longest it can. It is a change in the team's history, signed by as many as an ask takes, and any pause of the tool or of the AI ends it."
+            },
+            "emergency": {
+              "enum": [
+                "no",
+                "an_owner_alone"
+              ],
+              "description": "Whether an owner may say yes alone when the people who can say yes cannot be reached. Not an owner who answers for the AI that asks, unless those_who_answer is \"may\". The app marks its record and tells each of them."
             }
           }
         }
