@@ -352,8 +352,14 @@ record.set_aside;                    // changes that did not apply, each with wh
   the app about to run a request calls `check_ask` with the ask and its
   yeses. A yes names the ask and the ask names the SHA-256 of the exact
   request, so what is approved is what runs. Only a person says yes, never to
-  their own ask. A standing yes is a change in the team's history and any
-  pause ends it. Whoever can say yes to an ask on a tool can always pause it.
+  their own ask. The number of yeses asked for is never made smaller, and an
+  AI never holds a power more freely than who answers for it. A standing yes
+  is a change in the team's history: any pause ends it, and so does losing
+  one of the people who gave it. An ask or a standing yes from before a
+  pause, a resume or a new agreement is put again. `check_ask` passes the
+  same approved ask every time until it runs out, so the app keeps the hash
+  of each ask it has run and runs none twice. Whoever can say yes to an ask
+  on a tool can always pause it.
 - `group_agreement` writes the agreement of a group with no setup: one role
   held by everyone, who may each invite, read and contribute, with every
   answer written out like any other team's.

@@ -248,12 +248,13 @@
         },
         {
           "type": "object",
-          "description": "A yes that stands until a time, in place of a yes each time, for one member's use of one power held by asking. Signed by as many of the people who can say yes as an ask takes, only where the agreement allows one and for no longer than it says. Any pause of the tool or of the AI ends it, and so does a change of the agreement.",
+          "description": "A yes that stands until a time, in place of a yes each time, for one member's use of one power held by asking. Signed by as many of the people who can say yes as an ask takes, only where the agreement allows one and for no longer than it says, counted from the time its proposer wrote on it: it counts for nothing before then. It ends with any pause of the tool or of the AI, with a change of the agreement, and when the people who gave it are no longer enough to give it.",
           "required": [
             "act",
             "member",
             "power",
-            "until"
+            "until",
+            "since"
           ],
           "additionalProperties": false,
           "properties": {
@@ -270,6 +271,11 @@
             },
             "until": {
               "$ref": "#/$defs/time"
+            },
+            "since": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The number of the last change that paused or resumed an AI or a tool, or changed the agreement, as whoever proposes this reads the history; 0 before any. A standing yes written before such a change is put again after it."
             }
           }
         },

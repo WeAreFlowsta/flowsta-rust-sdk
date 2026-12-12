@@ -653,7 +653,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                             Some(Value::Object(by_role)) if by_role.len() <= MAX_ROLES => {
                                 for (role, powers) in by_role {
                                     match powers.as_object().filter(|powers| powers.len() <= MAX_APP_POWERS) {
-                                        None => say(&mut problems, format!("{at}.how.{role}"), format!("must be an object: at most {MAX_APP_POWERS} of the powers of apps' own the role holds, each with how it is held.")),
+                                        None => {
+                                            unread.push(format!("how.{role}"));
+                                            say(&mut problems, format!("{at}.how.{role}"), format!("must be an object: at most {MAX_APP_POWERS} of the powers of apps' own the role holds, each with how it is held."))
+                                        }
                                         Some(powers) => {
                                             for (power, value) in powers {
                                                 match how_of(value) {
@@ -668,7 +671,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                     }
                                 }
                             }
-                            Some(_) => say(&mut problems, format!("{at}.how"), format!("must be an object: a role, each power of an app's own it holds, and how it is held: {HOW_CHOICES}.")),
+                            Some(_) => {
+                                unread.push("how".into());
+                                say(&mut problems, format!("{at}.how"), format!("must be an object: a role, each power of an app's own it holds, and how it is held: {HOW_CHOICES}."))
+                            }
                         }
                         match custom.get("pause") {
                             None => {}
@@ -837,7 +843,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         if can.iter().all(|may| may.open_to_an_ai()) && apps.iter().all(|power| open_to_ais.contains(power)) {
             for power in apps {
                 let key = format!("how.{role}.{power}");
-                if !hows.iter().any(|(r, p, _)| r == role && p == power) && asked(&key) {
+                if !hows.iter().any(|(r, p, _)| r == role && p == power) && asked(&key) && asked("how") && asked(&format!("how.{role}")) {
                     say(&mut problems, place("who_may", &key), format!("is missing. An AI can be given the role {role}, so say how {power} is held: {HOW_CHOICES}."));
                 }
             }

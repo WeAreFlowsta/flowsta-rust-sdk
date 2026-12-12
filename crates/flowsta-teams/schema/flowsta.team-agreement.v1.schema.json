@@ -215,7 +215,7 @@
         },
         "how": {
           "type": "object",
-          "description": "How a role holds a power of an app's own: a role, each such power it holds, and how. Where nothing is said, whoever holds the power acts. It is never left unsaid for an AI: a role an AI can be given (every power it holds is one an AI may hold) says how each of its powers of apps' own is held, and the checker asks for each by name. The same member in several roles acts without asking where any of them lets them.",
+          "description": "How a role holds a power of an app's own: a role, each such power it holds, and how. Where nothing is said, whoever holds the power acts. It is never left unsaid for an AI: a role an AI can be given (every power it holds is one an AI may hold) says how each of its powers of apps' own is held, and the checker asks for each by name. The same member in several roles acts without asking where any of them lets them. An AI never holds a power more freely than who answers for it: where they must ask, it asks by their rule.",
           "maxProperties": 20,
           "additionalProperties": {
             "type": "object",
@@ -375,7 +375,7 @@
                 "type": "string",
                 "minLength": 1
               },
-              "description": "The roles whose people can say yes. Whoever can say yes to an ask on a tool can always pause that tool."
+              "description": "The roles whose people can say yes. Whoever can say yes to an ask on any part of a tool can always pause that whole tool, whatever the agreement says of pausing it."
             },
             "needed": {
               "oneOf": [
@@ -388,7 +388,7 @@
                   "const": "all"
                 }
               ],
-              "description": "How many of them must say yes. A number larger than the people there are means all of them."
+              "description": "How many of them must say yes. The number is never made smaller: where fewer people can say yes than it asks for, nobody's yes is enough until the team changes who can."
             },
             "those_who_answer": {
               "enum": [
@@ -396,7 +396,7 @@
                 "at_most_one",
                 "may_not"
               ],
-              "description": "Whether the people who answer for an AI can say yes to its ask: like anyone else, for at most one of the yeses needed, or not at all."
+              "description": "Whether the people who answer for an AI can say yes to its ask: like anyone else, for at most one of the yeses needed, or not at all. With at_most_one and needed \"all\", everyone else must say yes and theirs is not required."
             },
             "waits_hours": {
               "type": "integer",
@@ -431,7 +431,7 @@
                 "no",
                 "an_owner_alone"
               ],
-              "description": "Whether an owner may say yes alone when the people who can say yes cannot be reached. The app marks its record and tells each of them."
+              "description": "Whether an owner may say yes alone when the people who can say yes cannot be reached. Not an owner who answers for the AI that asks, unless those_who_answer is \"may\". The app marks its record and tells each of them."
             }
           }
         }

@@ -79,8 +79,14 @@
 //!   the ask names the hash of the exact request, so what is approved is
 //!   what runs. Only a person says yes, never to their own ask. A yes
 //!   that stands is a change in the history ([`Act::StandingYes`]) and
-//!   any pause ends it. Whoever can say yes to an ask on a tool can
-//!   always pause that tool.
+//!   any pause ends it; it counts from the time written on it, and ends
+//!   when the people who gave it are no longer enough to give it. An ask
+//!   or a standing yes from before a pause, a resume or a new agreement
+//!   is put again ([`State::asks_from`]). The number of yeses an
+//!   agreement asks for is never made smaller. An AI never holds a power
+//!   more freely than who answers for it. An approved ask runs once: the
+//!   app keeps the hash of each ask it has run. Whoever can say yes to
+//!   an ask on a tool can always pause that tool.
 //! - **Two changes at the same moment have one outcome.** Each placed
 //!   change names the one before it. When two name the same one, the one
 //!   more people's devices have vouched for goes first, then the one that

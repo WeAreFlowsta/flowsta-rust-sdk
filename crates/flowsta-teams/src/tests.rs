@@ -1306,6 +1306,7 @@ fn the_schemas_name_what_the_checker_reads() {
         "does" => json!("sign"),
         "tool" => json!("app:proofpoll"),
         "power" => json!("app:proofpoll:vote"),
+        "since" => json!(0),
         _ => json!("ab".repeat(32)),
     };
     let kinds = change_schema["properties"]["change"]["oneOf"].as_array().unwrap();
@@ -1701,7 +1702,7 @@ fn agreement_that_asks(those_who_answer: &str, edit: &dyn Fn(&mut Value)) -> Val
 
 fn asked(state: &State, by: &[u8; 32], power: &str, at: u64) -> Asked {
     let request = "ab".repeat(32);
-    Asked { team: state.team.clone(), power: power.into(), signed: sign(by, &ask_text(&state.team, power, &request, &did(by), at), at), request }
+    Asked { team: state.team.clone(), since: state.asks_from, power: power.into(), signed: sign(by, &ask_text(&state.team, state.asks_from, power, &request, &did(by), at), at), request }
 }
 
 fn yes(state: &State, ask: &Asked, by: &[u8; 32], emergency: bool, at: u64) -> Yes {
@@ -1758,11 +1759,23 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     assert!(check(&[said(&DANA), said(&SAM)]).unwrap_err().contains("1 of 2"));
     assert!(check(&[said(&DANA), said(&MIA)]).unwrap_err().contains("1 of 2"));
     assert!(check(&[said(&DANA), said(&BOT)]).unwrap_err().contains("1 of 2"));
-    assert!(check(&[said(&DANA), said(&DANA)]).unwrap_err().contains("twice"));
+    assert!(check(&[said(&DANA), said(&DANA)]).unwrap_err().contains("1 of 2"));
     // What is approved is exactly what was asked: a yes to another request, or to another power, does not hold here.
     let mut other = ask.clone();
     other.request = "cd".repeat(32);
-    assert!(check(&[said(&DANA), yes(&team, &other, &NED, false, at + 60_000)]).unwrap_err().contains("does not hold"));
+    assert!(check(&[said(&DANA), yes(&team, &other, &NED, false, at + 60_000)]).unwrap_err().contains("1 of 2"));
+    let other_power = asked(&team, &BOT, STAGING, at);
+    assert!(check(&[said(&DANA), yes(&team, &other_power, &NED, false, at + 60_000)]).unwrap_err().contains("1 of 2"));
+    // A yes that does not hold is left out and the rest are counted: one bad yes does not spoil an ask.
+    assert!(check(&[said(&DANA), yes(&team, &other, &ERIN, false, at + 60_000), said(&NED)]).is_ok());
+    // A yes signed as an emergency is not a plain yes, nor the reverse; one dated ahead of now does not count yet.
+    let mut flipped = yes(&team, &ask, &NED, true, at + 60_000);
+    flipped.emergency = false;
+    assert!(check(&[said(&DANA), flipped]).unwrap_err().contains("1 of 2"));
+    let mut flipped = yes(&team, &ask, &SAM, false, at + 60_000);
+    flipped.emergency = true;
+    assert!(check(&[flipped]).unwrap_err().contains("0 of 2"));
+    assert!(check(&[said(&DANA), yes(&team, &ask, &NED, false, now + HOUR_MS)]).unwrap_err().contains("1 of 2"));
     assert!(check_ask(&team, &other, &[said(&DANA), said(&NED)], now, &NoRecords).unwrap_err().contains("does not hold"), "the ask was signed for one request");
     // An ask waits a day. A yes after that does not count, and an approved ask does not run late.
     assert!(check(&[said(&DANA), yes(&team, &ask, &NED, false, at + 2 * DAY_MS)]).unwrap_err().contains("1 of 2"));
@@ -1808,13 +1821,13 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     // A yes that stands: two of ops allow the AI's production deploys for
     // the next eight hours, which is as long as the agreement lets one stand.
     let begins = T0 + 10_000 + team.number * 1000;
-    let standing = |hours: u64| Act::StandingYes { member: did(&BOT), power: PROD.into(), until: begins + hours * HOUR_MS };
+    let standing = |hours: u64| Act::StandingYes { member: did(&BOT), power: PROD.into(), until: begins + hours * HOUR_MS, since: team.asks_from };
     assert_eq!((team.progress(&standing(8), &[did(&DANA)]).have, team.progress(&standing(8), &[did(&DANA)]).needed), (1, 2));
     assert!(by(&team, standing(8), &DANA, &[&DANA]).unwrap_err().contains("1 of 2 said yes"));
     assert!(by(&team, standing(9), &DANA, &[&DANA, &NED]).unwrap_err().contains("not for so long"));
     assert!(by(&team, standing(0), &DANA, &[&DANA, &NED]).unwrap_err().contains("later than it begins"));
-    assert!(by(&team, Act::StandingYes { member: did(&DANA), power: PROD.into(), until: begins + HOUR_MS }, &NED, &[&NED]).unwrap_err().contains("allows no standing yes"));
-    assert!(by(&team, Act::StandingYes { member: did(&SAM), power: PROD.into(), until: begins + HOUR_MS }, &NED, &[&NED]).unwrap_err().contains("nothing to say yes to"));
+    assert!(by(&team, Act::StandingYes { member: did(&DANA), power: PROD.into(), until: begins + HOUR_MS, since: 0 }, &NED, &[&NED]).unwrap_err().contains("allows no standing yes"));
+    assert!(by(&team, Act::StandingYes { member: did(&SAM), power: PROD.into(), until: begins + HOUR_MS, since: 0 }, &NED, &[&NED]).unwrap_err().contains("nothing to say yes to"));
     let allowed = by(&team, standing(8), &DANA, &[&DANA, &NED]).unwrap();
     assert_eq!((allowed.standing.len(), allowed.standing[0].by.len()), (1, 2));
     assert_eq!(may(&allowed, &BOT, begins + HOUR_MS), (vec![PROD.to_string(), STAGING.to_string()], none.clone()));
@@ -1826,7 +1839,26 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     let resumed = by(&paused, Act::ResumeTool { tool: "app:your-own-ai:gcloud".into() }, &ERIN, &[&ERIN]).unwrap();
     assert_eq!(may(&resumed, &BOT, begins + HOUR_MS), (vec![STAGING.to_string()], vec![PROD.to_string()]));
     assert!(by(&allowed, Act::PauseAi { ai: did(&BOT) }, &MIA, &[&MIA]).unwrap().standing.is_empty());
-    assert!(by(&paused, standing(8), &DANA, &[&DANA, &NED]).unwrap_err().contains("paused"));
+    assert!(by(&paused, standing(8), &DANA, &[&DANA, &NED]).unwrap_err().contains("put again"));
+    // One written before the pause is not placed after the resume, and an ask from before it is put again.
+    assert!(by(&resumed, standing(8), &DANA, &[&DANA, &NED]).unwrap_err().contains("put again"));
+    assert!(check_ask(&resumed, &ask, &[said(&DANA), said(&NED)], now, &NoRecords).unwrap_err().contains("put again"));
+    assert_eq!((team.asks_from, paused.asks_from, resumed.asks_from), (0, allowed.number + 1, allowed.number + 2));
+    let again = Act::StandingYes { member: did(&BOT), power: PROD.into(), until: T0 + 10_000 + resumed.number * 1000 + HOUR_MS, since: resumed.asks_from };
+    assert_eq!(by(&resumed, again, &DANA, &[&DANA, &NED]).unwrap().standing.len(), 1);
+    // An AI proposes none, for itself or anyone.
+    assert!(by(&team, standing(8), &BOT, &[&BOT, &DANA, &NED]).unwrap_err().contains("An AI proposed"));
+    // It stands only while the people who gave it are enough to give it: Ned is removed, and it ends.
+    assert!(by(&allowed, Act::Remove { member: did(&NED) }, &SAM, &[&SAM]).unwrap().standing.is_empty());
+    // One dated ahead counts for nothing until its own beginning, so it is never longer than the agreement allows.
+    let ahead = T0 + 400 * DAY_MS;
+    let proposal = Proposal { team: team.team.clone(), act: Act::StandingYes { member: did(&BOT), power: PROD.into(), until: ahead + 8 * HOUR_MS, since: 0 }, by: did(&DANA), at: ahead, open_until: None, note: None, using: None, rests_on: None };
+    let hash = proposal.hash();
+    let signatures = [&DANA, &NED].iter().map(|seed| sign(*seed, &sign_text(&team.team, &hash, &did(*seed), ahead + 1), ahead + 1)).collect();
+    let placed = sign(&DANA, &place_text(&team.team, &hash, &team.head, team.number + 1, &did(&DANA), ahead + 2), ahead + 2);
+    let dated_ahead = go(&team, &Entry { proposal, signatures, previous: team.head.clone(), number: team.number + 1, placed }).unwrap();
+    assert_eq!(may(&dated_ahead, &BOT, now), (vec![STAGING.to_string()], vec![PROD.to_string()]));
+    assert_eq!(may(&dated_ahead, &BOT, T0 + 89 * DAY_MS).1, [PROD]);
     // Ended early by someone who could say yes; not by someone who could not. Gone when the AI is.
     let end = Act::EndStandingYes { member: did(&BOT), power: PROD.into() };
     assert!(by(&allowed, end.clone(), &MIA, &[&MIA]).unwrap_err().contains("ended by"));
@@ -1837,6 +1869,33 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     let mut next = agreement_that_asks("may_not", &|_| ());
     next["replaces"] = json!(allowed.rules.hash);
     assert!(by(&allowed, Act::ChangeAgreement { document: next }, &SAM, &[&SAM]).unwrap().standing.is_empty());
+    // The count is never made smaller. With Dana and Ned gone, Erin, who
+    // answers for the AI, is the only one left who can say yes: one of
+    // two, which is not enough.
+    let fewer = by(&by(&team, Act::Remove { member: did(&DANA) }, &SAM, &[&SAM]).unwrap(), Act::Remove { member: did(&NED) }, &SAM, &[&SAM]).unwrap();
+    let lone = asked(&fewer, &BOT, PROD, at);
+    assert!(check_ask(&fewer, &lone, &[yes(&fewer, &lone, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("1 of 2"));
+    // Where everyone must say yes and one may be the answerer's, that is everyone else: Erin's is not required.
+    let everyone = team_that_asks("at_most_one", &|document| document["blocks"][2]["custom"]["how"]["helper"][PROD]["needed"] = json!("all")).unwrap();
+    let to_all = asked(&everyone, &BOT, PROD, at);
+    assert!(check_ask(&everyone, &to_all, &[yes(&everyone, &to_all, &DANA, false, at + 1), yes(&everyone, &to_all, &NED, false, at + 1)], now, &NoRecords).is_ok());
+    assert!(check_ask(&everyone, &to_all, &[yes(&everyone, &to_all, &DANA, false, at + 1), yes(&everyone, &to_all, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("1 of 2"));
+    // An owner who answers for the AI does not say yes alone to its ask, unless their yes counts like anyone's.
+    for (choice, alone) in [("may_not", false), ("at_most_one", false), ("may", true)] {
+        let team = team_that_asks(choice, &|_| ()).unwrap();
+        let team = by(&team, give(&ERIN, "owner"), &SAM, &[&SAM]).unwrap();
+        let ask = asked(&team, &BOT, PROD, at);
+        assert_eq!(check_ask(&team, &ask, &[yes(&team, &ask, &ERIN, true, at + 1)], now, &NoRecords).is_ok(), alone, "{choice}");
+        assert!(check_ask(&team, &ask, &[yes(&team, &ask, &SAM, true, at + 1)], now, &NoRecords).unwrap().emergency);
+    }
+    // An AI never holds a power more freely than who answers for it. The
+    // agreement lets the helper role start production deploys itself,
+    // but Erin, who answers for this AI, must ask: so it asks as she does.
+    let freer = team_that_asks("at_most_one", &|document| document["blocks"][2]["custom"]["how"]["helper"][PROD] = json!("do")).unwrap();
+    assert_eq!(may(&freer, &BOT, now), (vec![STAGING.to_string()], vec![PROD.to_string()]));
+    let its = asked(&freer, &BOT, PROD, at);
+    assert!(check_ask(&freer, &its, &[], now, &NoRecords).unwrap_err().contains("0 of 1"));
+    assert_eq!(check_ask(&freer, &its, &[yes(&freer, &its, &DANA, false, at + 1)], now, &NoRecords).unwrap().by, vec![did(&DANA)]);
     // Someone in two roles acts without asking where either lets them: Dana, in ops, is made an owner too.
     let both = by(&team, give(&DANA, "owner"), &SAM, &[&SAM]).unwrap();
     assert_eq!(may(&both, &DANA, now), (vec![PROD.to_string(), STAGING.to_string()], none));
@@ -1846,7 +1905,7 @@ fn a_power_is_held_to_act_on_or_by_asking() {
 #[test]
 fn how_an_ai_holds_a_power_is_never_left_unsaid() {
     let says = |edit: &dyn Fn(&mut Value)| team_that_asks("may", edit).err().unwrap_or_default();
-    let how = |document: &mut Value| document["blocks"][2]["custom"]["how"].take();
+    let how = |document: &mut Value| document["blocks"][2]["custom"].as_object_mut().unwrap().remove("how");
     assert_eq!(says(&|_| ()), "");
     // A role an AI can be given says how each power of an app's own is held.
     let missing = says(&|document| { document["blocks"][2]["custom"]["how"]["helper"].as_object_mut().unwrap().remove(PROD); });
@@ -1864,6 +1923,14 @@ fn how_an_ai_holds_a_power_is_never_left_unsaid() {
     }
     assert!(says(&|document| document["blocks"][2]["custom"]["how"]["helper"][PROD]["also"] = json!(1)).contains("not something an ask states"));
     assert!(says(&|document| document["blocks"][2]["custom"]["how"]["helper"][PROD] = json!("ask")).contains("must be \\\"do\\\""));
+    // What does not read at all is one sentence, with no "is missing" for each power under it.
+    for bad in [("how", None), ("how", Some("helper"))] {
+        let said = says(&|document| match bad.1 {
+            None => document["blocks"][2]["custom"]["how"] = json!([]),
+            Some(role) => document["blocks"][2]["custom"]["how"][role] = json!("do"),
+        });
+        assert!(said.contains("must be an object") && !said.contains("is missing") && said.matches("blocks[").count() == 1, "{said}");
+    }
     // Only of a power the role holds, with a yes from roles the team has.
     assert!(says(&|document| document["blocks"][2]["custom"]["how"]["editor"] = json!({ PROD: "do" })).contains("does not give that role"));
     assert!(says(&|document| document["blocks"][2]["custom"]["how"]["captain"] = json!({ PROD: "do" })).contains("does not give that role"));
