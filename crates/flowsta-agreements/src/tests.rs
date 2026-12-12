@@ -729,6 +729,22 @@ fn an_invites_key_makes_the_one_agreement_it_was_certified_for() {
     let made = made_by_key(&agreement, &INVITE, certificate.clone(), Act::Made, t);
     assert!(check_signed(&agreement, &made, &NoRecords).is_ok());
 
+    // A maker with a recovery key on the public record: the invite's key
+    // needs the approval of a device of theirs that may approve.
+    struct Enrolled;
+    impl Records for Enrolled {
+        fn enrollment_key(&self, _: &[u8; 32], _: u64) -> Lookup<Option<[u8; 32]>> {
+            Lookup::Known(Some(public_key(&[41; 32])))
+        }
+        fn removed_at(&self, _: &[u8; 32], _: &[u8; 32]) -> Lookup<Option<u64>> {
+            Lookup::Known(None)
+        }
+    }
+    assert!(check_signed(&agreement, &made, &Enrolled).unwrap_err().contains("recovery phrase's signature or another device's approval"));
+    let phone = DeviceCertificate::issue(&ACME, public_key(&DEVICE), "install-1", &[Capability::Approve, Capability::Sign], t - 2 * DAY).with_enrollment(&[41; 32]);
+    let approved = made_by_key(&agreement, &INVITE, certificate.clone().with_approval(&DEVICE, phone), Act::Made, t);
+    assert!(check_signed(&agreement, &approved, &Enrolled).is_ok());
+
     // Whoever is named, the rest must be as the maker left it.
     let mut other = design();
     other["blocks"][0]["roles"]["contractor"] = json!([did(&SAM)]);
