@@ -83,7 +83,10 @@ pub enum Act {
     /// Something the agreement says brings a later stage into force has
     /// happened: its date has come, or the people it names confirm it.
     /// `event` is the stage's name in the agreement.
-    Happened { event: String },
+    ///
+    /// `agreement` is the hash of the version of the agreement it is said
+    /// under ([`crate::Rules::hash`]): said under another, it is refused.
+    Happened { event: String, agreement: String },
     /// An owner cannot act: the wait before they are replaced begins.
     /// `takes` is who gets their role.
     ReplaceStart { owner: String, takes: Option<String> },
@@ -284,8 +287,9 @@ impl Proposal {
                 act.insert("ai".into(), json!(ai));
                 act.insert("until".into(), json!(until));
             }
-            Act::Happened { event } => {
+            Act::Happened { event, agreement } => {
                 act.insert("event".into(), json!(event));
+                act.insert("agreement".into(), json!(agreement));
             }
             Act::ReplaceStart { owner, takes } => {
                 act.insert("owner".into(), json!(owner));
@@ -400,8 +404,8 @@ impl Proposal {
                 Act::RenewAi { ai: did(c, "ai", what)?, until: whole(c, "until", what)? }
             }
             "happened" => {
-                let c = fields(&["event"])?;
-                Act::Happened { event: c.get("event").and_then(Value::as_str).filter(|id| (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).ok_or(format!("{what} names no later stage of the agreement"))?.to_string() }
+                let c = fields(&["event", "agreement"])?;
+                Act::Happened { agreement: hash_of(c, "agreement", what)?, event: c.get("event").and_then(Value::as_str).filter(|id| (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).ok_or(format!("{what} names no later stage of the agreement"))?.to_string() }
             }
             "replace_start" => {
                 let c = fields(&["owner", "takes"])?;

@@ -96,6 +96,10 @@ impl Pause {
 
 /// The longest the words for a power of an app's own.
 pub const MAX_SAYS: usize = 200;
+/// The latest moment a stage's date may name: the largest whole number
+/// every reader of JSON keeps exactly.
+pub const MAX_MOMENT: u64 = (1 << 53) - 1;
+
 /// The most later stages one agreement may state.
 pub const MAX_LATER: usize = 8;
 /// The longest a team's own word for what it is may be.
@@ -285,7 +289,9 @@ pub enum When {
     /// with the change that brings the team to that number.
     People(u32),
     /// Once the people named confirm that something outside the team has
-    /// happened: as many of them as `needed` says. An AI never confirms.
+    /// happened: as many of them as `needed` says. Those who confirm are
+    /// people in the team: a person named who is not a member has no say
+    /// until they are one. An AI never confirms.
     Confirmed { by: WhoMayPause, needed: Needed },
 }
 
@@ -459,7 +465,11 @@ impl Rules {
         };
         self.title == new.title
             && self.is_a == new.is_a
-            && self.later == new.later
+            // A stage's rules carry the hash of the version they were
+            // read from, which is the one thing that differs between two
+            // versions stating the same stages.
+            && self.later.len() == new.later.len()
+            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), ..new.then.clone() } == old.then)
             && self.roles.len() == new.roles.len()
             && self.roles.iter().all(|(role, may)| new.has_role(role) && new.may(role).iter().all(|m| may.contains(m)) && new.app_may(role).iter().all(|m| self.app_may(role).contains(m)))
             && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
@@ -1062,7 +1072,19 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 for (n, stage) in list.iter().enumerate() {
                     match later_of(document, stage, &rules) {
                         Ok(stage) if rules.later.iter().any(|have| have.id == stage.id) => say(&mut problems, format!("{at}[{n}].id"), "is the name of another stage too. Each has its own."),
-                        Ok(stage) => rules.later.push(stage),
+                        Ok(stage) => {
+                            // The stages run one way, in the order listed.
+                            let listed = &rules.later;
+                            if let Some(role) = listed.iter().flat_map(|earlier| earlier.then.roles.iter()).map(|(role, _)| role).find(|role| !stage.then.has_role(role)) {
+                                say(&mut problems, format!("{at}[{n}]"), format!("has no role called {role}, which a stage listed before it has. A stage keeps every role of those before it."));
+                            } else if matches!(stage.when, When::From(moment) if listed.iter().any(|earlier| matches!(earlier.when, When::From(before) if before >= moment))) {
+                                say(&mut problems, format!("{at}[{n}].when.from"), "is not after the date of a stage listed before it. List the stages in the order they come.");
+                            } else if matches!(stage.when, When::People(count) if listed.iter().any(|earlier| matches!(earlier.when, When::People(before) if before >= count))) {
+                                say(&mut problems, format!("{at}[{n}].when.people"), "is not more than the number of a stage listed before it. List the stages in the order they come.");
+                            } else {
+                                rules.later.push(stage);
+                            }
+                        }
                         Err(why) => say(&mut problems, format!("{at}[{n}]"), why),
                     }
                 }
@@ -1088,7 +1110,7 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     let says = stage.get("says").and_then(Value::as_str).filter(|text| !text.trim().is_empty() && format::text_problem(text, MAX_SAYS, false).is_none()).ok_or(format!("must say in words what happens and what then holds: \"says\", one line, at most {MAX_SAYS} characters."))?.to_string();
     let when = stage.get("when").and_then(Value::as_object).ok_or(format!("must say what brings it into force: \"when\" is {WHEN_SHAPE}."))?;
     let when = match (when.get("from"), when.get("people"), when.get("confirmed_by")) {
-        (Some(moment), None, None) if when.len() == 1 => When::From(moment.as_u64().filter(|ms| *ms > 0).ok_or("when.from must be a moment in milliseconds since 1970.")?),
+        (Some(moment), None, None) if when.len() == 1 => When::From(moment.as_u64().filter(|ms| (1..=MAX_MOMENT).contains(ms)).ok_or("when.from must be a moment in milliseconds since 1970.")?),
         (None, Some(count), None) if when.len() == 1 => When::People(count.as_u64().filter(|n| (2..=MAX_MEMBERS as u64).contains(n)).ok_or(format!("when.people must be a whole number from 2 to {MAX_MEMBERS}."))? as u32),
         (None, None, Some(who)) if when.len() == 2 && when.contains_key("needed") => {
             let by = who_may_pause(who).ok_or(format!("when.confirmed_by must say who confirms it: {PAUSE_CHOICES}."))?;
@@ -1097,7 +1119,15 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
                     return Err(format!("when.confirmed_by names the role {role}, which the agreement does not have."));
                 }
             }
-            When::Confirmed { by, needed: when.get("needed").and_then(needed_of).ok_or("when.needed must be how many of them confirm: a whole number from 1, or \"all\".")? }
+            let needed = when.get("needed").and_then(needed_of).ok_or("when.needed must be how many of them confirm: a whole number from 1, or \"all\".")?;
+            // With people alone named, more than there are of them could
+            // never be reached.
+            if let (WhoMayPause::Named { roles, people }, Needed::Count(count)) = (&by, needed) {
+                if roles.is_empty() && count as usize > people.len() {
+                    return Err(format!("when.needed is {count}, and only {} can confirm it. Name more people, a role, or a smaller number.", people.len()));
+                }
+            }
+            When::Confirmed { by, needed }
         }
         _ => return Err(format!("when must be one of: {WHEN_SHAPE}.")),
     };

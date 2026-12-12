@@ -473,10 +473,14 @@ impl State {
         }
     }
 
-    /// A team must always have a person able to add members.
-    /// The later stages that have not come into force.
+    /// The later stages that can still come into force: those the
+    /// agreement lists after the furthest one that has. The stages run
+    /// one way, in the agreement's order: once one is in force, any
+    /// listed before it that never came is passed over for good, so an
+    /// earlier stage's rules never take the place of a later one's.
     pub fn to_come(&self) -> Vec<&Later> {
-        self.rules.later.iter().filter(|stage| !self.happened.iter().any(|(id, _)| *id == stage.id)).collect()
+        let passed = self.rules.later.iter().rposition(|stage| self.happened.iter().any(|(id, _)| *id == stage.id)).map_or(0, |at| at + 1);
+        self.rules.later.iter().skip(passed).collect()
     }
 
     /// The people whose word brings this stage into force, for one that
@@ -490,7 +494,9 @@ impl State {
 
     /// The team with this stage in force, `at` the change it came with.
     /// `None` when the team could not go on under it: nobody left who
-    /// could change its agreement, or add a member. An AI the stage's
+    /// could change its agreement, or add a member; a person holding a
+    /// role it does not have; or the person it names to take over from
+    /// an owner being an owner under it. An AI the stage's
     /// rules do not allow in the roles it holds leaves the team with it:
     /// no stage gives an AI what no AI can hold, or more than whoever
     /// answers for it.
@@ -512,6 +518,15 @@ impl State {
                         },
                     ))
         };
+        // What a new agreement is held to, a stage is held to as well.
+        if self.members.iter().any(|member| member.kind == Kind::Person && !member.roles.iter().all(|role| new.has_role(role))) {
+            return None;
+        }
+        if let IfAnOwnerCannotAct::Named { who, .. } = &new.if_an_owner_cannot_act {
+            if self.members.iter().any(|member| member.did == *who && new.may_of(&member.roles).contains(&May::ChangeAgreement)) {
+                return None;
+            }
+        }
         let stay: Vec<String> = self.members.iter().filter(|member| fits(member)).map(|member| member.did.clone()).collect();
         next.members.retain(|member| stay.contains(&member.did));
         if next.rules.if_an_owner_cannot_act != self.rules.if_an_owner_cannot_act {
@@ -527,9 +542,10 @@ impl State {
         (next.can_go_on() && next.has_owner()).then_some(next)
     }
 
-    /// Brings into force every stage that waits on the team's size and
-    /// has it, in the agreement's order. One the team could not go on
-    /// under stays waiting.
+    /// Brings into force the furthest stage still to come that waits on
+    /// the team's size and has it: a team that already has the people
+    /// for two stages goes straight to the later one. One the team could
+    /// not go on under stays waiting, unless a later one comes first.
     fn settled(self, at: &str) -> State {
         let mut state = self;
         if state.ended {
@@ -537,12 +553,13 @@ impl State {
         }
         for _ in 0..MAX_LATER {
             let people = state.members.iter().filter(|member| member.kind == Kind::Person).count();
-            let Some(next) = state.to_come().into_iter().filter(|stage| matches!(stage.when, When::People(count) if people >= count as usize)).find_map(|stage| state.entered(stage, at)) else { break };
+            let Some(next) = state.to_come().into_iter().rev().filter(|stage| matches!(stage.when, When::People(count) if people >= count as usize)).find_map(|stage| state.entered(stage, at)) else { break };
             state = next;
         }
         state
     }
 
+    /// A team must always have a person able to add members.
     fn can_go_on(&self) -> bool {
         self.ended || !self.holders(May::AddMember).is_empty()
     }
@@ -646,7 +663,10 @@ impl State {
             Act::GiveRole { role, .. } => Ask { covers: vec![role.as_str()], ..plain(May::GiveRole) },
             Act::TakeRole { member, role } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), ..plain(May::GiveRole) },
             Act::ChangeAgreement { document } => {
-                let tightens = crate::rules::rules(document).is_ok_and(|(new, _)| rules.tightened_by(&new));
+                // With a later stage in force, the rules a new agreement
+                // starts from are not the ones it would be compared with:
+                // it is counted as any other change to the agreement.
+                let tightens = self.happened.is_empty() && crate::rules::rules(document).is_ok_and(|(new, _)| rules.tightened_by(&new));
                 Ask { needed: stated(if tightens { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) }), ..plain(May::ChangeAgreement) }
             }
             Act::EndTeam => plain(May::EndTeam),
@@ -692,7 +712,7 @@ impl State {
                 return Progress { have: counted.len(), needed: needed.max(1), could_sign: all.into_iter().filter(|did| !agreed.contains(did)).collect(), must_sign: Vec::new(), one_must_sign: Vec::new() };
             }
         }
-        if let Act::Happened { event } = act {
+        if let Act::Happened { event, .. } = act {
             if let Some(stage) = self.to_come().into_iter().find(|stage| stage.id == *event) {
                 if let When::Confirmed { needed, .. } = &stage.when {
                     let can = self.may_confirm(stage);
@@ -772,9 +792,13 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
 /// what, how many must sign and what no AI can hold are all checked here.
 ///
 /// `sealed` gives the public time of the seal of a placed change, by its
-/// hash. It is asked only when a wait is being measured (an owner who
-/// cannot act): a record's own time is its writer's, so a wait runs
-/// between two public seals.
+/// hash. It is asked when a wait is being measured (an owner who cannot
+/// act) and when a change says a stage's date has come: a record's own
+/// time is its writer's, so a wait runs between two public seals and a
+/// date is read from one. Every reader must get the same time for the
+/// same change, or they would disagree on the team: give the time of
+/// one seal, chosen the same way everywhere (the earliest), and `None`
+/// until it is found.
 pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<State, String> {
     let proposal = &entry.proposal;
     let hash = proposal.hash();
@@ -1027,8 +1051,19 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("Under the new agreement nobody could add members.".into());
             }
         }
-        Act::Happened { event } => {
-            let stage = state.to_come().into_iter().find(|stage| stage.id == *event).ok_or(if rules.later.iter().any(|stage| stage.id == *event) { "That is already in force." } else { "The team's agreement names no such later stage." })?;
+        Act::Happened { event, agreement } => {
+            // It is said of one version of the agreement: a stage of the
+            // same name in another version is another stage.
+            if *agreement != rules.hash {
+                return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
+            }
+            let stage = state.to_come().into_iter().find(|stage| stage.id == *event).ok_or(if state.happened.iter().any(|(id, _)| id == event) {
+                "That is already in force."
+            } else if rules.later.iter().any(|stage| stage.id == *event) {
+                "A stage the agreement lists after that one is in force, so that one no longer comes."
+            } else {
+                "The team's agreement names no such later stage."
+            })?;
             match &stage.when {
                 When::People(_) => return Err("That comes into force by itself, once the team has that many people.".into()),
                 When::From(moment) => {
