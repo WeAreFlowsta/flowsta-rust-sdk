@@ -343,6 +343,12 @@ record.set_aside;                    // changes that did not apply, each with wh
   tools. A pause is lifted by whoever made it, by someone who may give roles
   and holds all of what was paused themselves, or by someone who may change
   the agreement.
+- Each power of an app's own that a role holds is signed with a line saying
+  what it lets someone do (`roles.custom.says`, read with `Rules::says`), so
+  nobody signs for a power they cannot read. An app's own limits on a power
+  as a role holds it (`who_may.custom.limits`, read with `Rules::limits`) are
+  signed and shown with the agreement; the app reads and enforces them, and
+  this library checks none.
 - A role holds a power of an app's own to act on, or by asking: the agreement
   can say each use takes a yes from people (`who_may.custom.how`), with who
   asks (an AI only, or a person too), which roles can say yes and how many,

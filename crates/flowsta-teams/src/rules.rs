@@ -94,6 +94,11 @@ impl Pause {
     }
 }
 
+/// The longest the words for a power of an app's own.
+pub const MAX_SAYS: usize = 200;
+/// The most an app's own limits on one power of one role take, as
+/// canonical JSON, in bytes.
+pub const MAX_LIMITS_BYTES: usize = 2000;
 /// The longest an ask waits for its yes, and the longest a yes can stand.
 pub const MAX_ASK_HOURS: u64 = 720;
 
@@ -295,6 +300,15 @@ pub struct Rules {
     pub keep_days: Option<u32>,
     /// Who may pause an AI, and who a tool.
     pub pause: Pause,
+    /// What each power of an app's own lets someone do, in the words the
+    /// agreement was signed with: the power and the words, sorted. Every
+    /// such power a role holds has them. See [`Rules::says`].
+    pub says: Vec<(String, String)>,
+    /// An app's own limits on a power as a role holds it: the role, the
+    /// power, and the limits as canonical JSON. They are signed with the
+    /// agreement and shown with it; only the app can check them, and
+    /// nothing here does. See [`Rules::limits`].
+    pub limits: Vec<(String, String, String)>,
     /// How a role holds a power of an app's own, where the agreement says:
     /// the role, the power, and how. Sorted. See [`Rules::how`].
     pub how: Vec<(String, String, How)>,
@@ -311,6 +325,21 @@ impl Rules {
     /// can use now, read [`crate::State::membership`].
     pub fn app_may(&self, role: &str) -> &[String] {
         self.app_powers.iter().find(|(name, _)| name == role).map(|(_, may)| may.as_slice()).unwrap_or(&[])
+    }
+
+    /// What a power of an app's own lets someone do, in the agreement's
+    /// own words. An app's listing may change its words later; these are
+    /// the ones people signed.
+    pub fn says(&self, power: &str) -> Option<&str> {
+        self.says.iter().find(|(have, _)| have == power).map(|(_, words)| words.as_str())
+    }
+
+    /// The app's own limits on a power as a role holds it, as canonical
+    /// JSON: how often, how much, when, where, who is told. The app that
+    /// defines the power reads and enforces them. This library carries
+    /// them and checks none.
+    pub fn limits(&self, role: &str, power: &str) -> Option<&str> {
+        self.limits.iter().find(|(r, p, _)| r == role && p == power).map(|(_, _, limits)| limits.as_str())
     }
 
     /// How a role holds a power of an app's own. Where the agreement does
@@ -400,6 +429,9 @@ impl Rules {
             && self.pause == new.pause
             // How a power is held is unchanged wherever the role still holds it.
             && new.how == self.how.iter().filter(|(role, power, _)| new.app_may(role).contains(power)).cloned().collect::<Vec<_>>()
+            // The same for its limits, and for the words of a power any role still holds.
+            && new.limits == self.limits.iter().filter(|(role, power, _)| new.app_may(role).contains(power)).cloned().collect::<Vec<_>>()
+            && new.says == self.says.iter().filter(|(power, _)| new.app_powers.iter().any(|(_, held)| held.contains(power))).cloned().collect::<Vec<_>>()
     }
 }
 
@@ -572,6 +604,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut pause_tools: Option<WhoMayPause> = None;
     let mut pause_for: Vec<(String, WhoMayPause)> = Vec::new();
     let mut hows: Vec<(String, String, How)> = Vec::new();
+    let mut says: Vec<(String, String)> = Vec::new();
+    let mut limits: Vec<(String, String, String)> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     // Where each block's answers are written, for the sentences about
     // answers left out; and the answers that were written but do not read,
@@ -602,7 +636,29 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 let at = format!("{at}.custom");
                 match kind {
                     "roles" => {
-                        only(custom, &at, &["roles", "open_to_ais"], &mut problems);
+                        only(custom, &at, &["roles", "open_to_ais", "says"], &mut problems);
+                        match custom.get("says") {
+                            None => {}
+                            Some(Value::Object(words)) => {
+                                for (power, text) in words {
+                                    match text.as_str().filter(|text| !text.trim().is_empty()).map(|text| (text, format::text_problem(text, MAX_SAYS, false))) {
+                                        Some((text, None)) => says.push((power.clone(), text.to_string())),
+                                        Some((_, Some(problem))) => {
+                                            unread.push(format!("says.{power}"));
+                                            say(&mut problems, format!("{at}.says.{power}"), format!("{problem}."))
+                                        }
+                                        None => {
+                                            unread.push(format!("says.{power}"));
+                                            say(&mut problems, format!("{at}.says.{power}"), format!("must be what the power lets someone do, in words: one line, at most {MAX_SAYS} characters."))
+                                        }
+                                    }
+                                }
+                            }
+                            Some(_) => {
+                                unread.push("says".into());
+                                say(&mut problems, format!("{at}.says"), "must be an object: each power of an app's own that a role holds, and what it lets someone do, in words.")
+                            }
+                        }
                         match custom.get("open_to_ais") {
                             None => {}
                             Some(Value::Array(list)) if list.len() <= MAX_APP_POWERS && list.iter().all(|item| item.as_str().is_some_and(is_app_power)) => {
@@ -647,7 +703,26 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "if_an_owner_cannot_act", "pause", "how"], &mut problems);
+                        only(custom, &at, &["needed", "if_an_owner_cannot_act", "pause", "how", "limits"], &mut problems);
+                        match custom.get("limits") {
+                            None => {}
+                            Some(Value::Object(by_role)) if by_role.len() <= MAX_ROLES => {
+                                for (role, powers) in by_role {
+                                    match powers.as_object().filter(|powers| powers.len() <= MAX_APP_POWERS) {
+                                        None => say(&mut problems, format!("{at}.limits.{role}"), format!("must be an object: at most {MAX_APP_POWERS} of the powers of apps' own the role holds, each with the app's own limits on it.")),
+                                        Some(powers) => {
+                                            for (power, value) in powers {
+                                                match Some(value).filter(|value| value.as_object().is_some_and(|limits| !limits.is_empty())).map(format::canonical_json).filter(|text| text.len() <= MAX_LIMITS_BYTES) {
+                                                    Some(text) => limits.push((role.clone(), power.clone(), text)),
+                                                    None => say(&mut problems, format!("{at}.limits.{role}.{power}"), format!("must be an object of the app's own, not empty, at most {MAX_LIMITS_BYTES} bytes. The app that defines the power reads and enforces it; it is shown with the agreement as written.")),
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Some(_) => say(&mut problems, format!("{at}.limits"), "must be an object: a role, each power of an app's own it holds, and the app's own limits on it."),
+                        }
                         match custom.get("how") {
                             None => {}
                             Some(Value::Object(by_role)) if by_role.len() <= MAX_ROLES => {
@@ -839,6 +914,28 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
             }
         }
     }
+    // Limits only of a power the role holds. Words for every power of an
+    // app's own that a role holds, and for no other: nobody signs for a
+    // power they cannot read.
+    for (role, power, _) in &limits {
+        if !roles.is_empty() && !app_powers.iter().any(|(name, held)| name == role && held.contains(power)) {
+            say(&mut problems, place("who_may", &format!("limits.{role}.{power}")), format!("limits how {role} uses {power}, which the roles block does not give that role."));
+        }
+    }
+    let mut held_powers: Vec<&String> = app_powers.iter().flat_map(|(_, held)| held.iter()).collect();
+    held_powers.sort();
+    held_powers.dedup();
+    for (power, _) in &says {
+        if !roles.is_empty() && !held_powers.contains(&power) {
+            say(&mut problems, place("roles", &format!("says.{power}")), "gives words for a power no role holds.");
+        }
+    }
+    for power in held_powers {
+        let key = format!("says.{power}");
+        if !says.iter().any(|(have, _)| have == power) && asked(&key) && asked("says") {
+            say(&mut problems, place("roles", &key), format!("is missing. A role holds {power}, so say in words what it lets someone do: one line, at most {MAX_SAYS} characters. It is shown wherever the agreement is read."));
+        }
+    }
     for ((role, can), (_, apps)) in roles.iter().zip(&app_powers) {
         if can.iter().all(|may| may.open_to_an_ai()) && apps.iter().all(|power| open_to_ais.contains(power)) {
             for power in apps {
@@ -897,7 +994,9 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     };
     pause_for.sort_by(|a, b| a.0.cmp(&b.0));
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, how: hows };
+    says.sort();
+    limits.sort();
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     Ok((rules, founders))
 }
 
@@ -910,13 +1009,18 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
 /// received, and the group keeps what they added. Every answer a team's
 /// agreement gives is written out in it, like any other. For an app that
 /// wants "these people, together" and nothing more. `app_powers` are the
-/// app's own, given to every member.
+/// app's own, given to every member: each with what it lets someone do,
+/// in words.
 ///
 /// `made_at` and `open_until` are moments as an agreement writes them
 /// (`2027-01-05T09:00:00Z`).
-pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until: &str, app_powers: &[String]) -> Value {
+pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until: &str, app_powers: &[(String, String)]) -> Value {
     let mut may: Vec<Value> = ["add_member", "remove_member", "change_agreement", "end_team", "read", "contribute"].iter().map(|m| Value::from(*m)).collect();
-    may.extend(app_powers.iter().map(|m| Value::from(m.as_str())));
+    may.extend(app_powers.iter().map(|(power, _)| Value::from(power.as_str())));
+    let mut roles = serde_json::json!({ "roles": { "member": may } });
+    if !app_powers.is_empty() {
+        roles["says"] = app_powers.iter().map(|(power, words)| (power.clone(), Value::from(words.as_str()))).collect::<serde_json::Map<String, Value>>().into();
+    }
     let (pause, pause_says) = if app_powers.is_empty() {
         (serde_json::json!({ "ais": "every_person" }), "Any member can pause an AI that is in the group.")
     } else {
@@ -930,7 +1034,7 @@ pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until
         "open_until": open_until,
         "blocks": [
             { "block": "parties", "roles": { "member": people } },
-            { "block": "roles", "text": "Everyone in the group is a member. Any member can invite someone, and everyone can read and add to what the group shares.", "custom": { "roles": { "member": may } } },
+            { "block": "roles", "text": "Everyone in the group is a member. Any member can invite someone, and everyone can read and add to what the group shares.", "custom": roles },
             { "block": "who_may", "text": format!("Any one member can invite someone. Two members together can remove a third. Changing this agreement in any way, or ending the group, takes every member. When a member cannot be reached, the other members can replace them after 30 days. {pause_says}"),
               "custom": { "needed": { "add_member": 1, "remove_member": 2, "change_agreement": "all", "end_team": "all", "tighten": "all" }, "if_an_owner_cannot_act": { "others_after_days": 30 }, "pause": pause } },
             { "block": "keeping", "text": "What someone added stays with the group when they leave or are removed, and they may keep and use a copy of it. They keep whatever they had already received. If the group ends, everyone keeps what they have. Nothing is deleted after a set time.",
