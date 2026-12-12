@@ -18,6 +18,10 @@ pub const HEAD_LABEL: &str = "flowsta-team-head:v1:";
 pub const ASK_LABEL: &str = "flowsta-team-ask:v1:";
 /// The label on what a person signs to say yes to an ask.
 pub const YES_LABEL: &str = "flowsta-team-yes:v1:";
+/// The format of an ask as it is written.
+pub const ASK_FORMAT: &str = "flowsta.team-ask.v1";
+/// The format of a yes as it is written.
+pub const YES_FORMAT: &str = "flowsta.team-yes.v1";
 pub const MAX_NOTE: usize = 500;
 pub const MAX_PROGRAM_NAME: usize = 100;
 pub const MAX_RESTS_ON: usize = 200;
@@ -190,6 +194,40 @@ fn whole(map: &Map<String, Value>, key: &str, what: &str) -> Result<u64, String>
 
 fn maybe<T>(map: &Map<String, Value>, key: &str, read: impl FnOnce() -> Result<T, String>) -> Result<Option<T>, String> {
     if map.contains_key(key) { read().map(Some) } else { Ok(None) }
+}
+
+impl crate::record::Asked {
+    /// The ask as any program writes and reads it.
+    pub fn to_value(&self) -> Value {
+        json!({ "format": ASK_FORMAT, "team": self.team, "since": self.since, "power": self.power, "request": self.request, "signed": self.signed.to_value() })
+    }
+
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let what = "An ask";
+        let map = members(value, what, &["format", "team", "since", "power", "request", "signed"])?;
+        if text(map, "format", what)? != ASK_FORMAT {
+            return Err(format!("{what} is not in the format {ASK_FORMAT}"));
+        }
+        let power = Some(text(map, "power", what)?).filter(|power| crate::rules::is_app_power(power)).ok_or(format!("{what} names no power of an app's own"))?.to_string();
+        Ok(Self { team: hash_of(map, "team", what)?, since: hash_of(map, "since", what)?, power, request: hash_of(map, "request", what)?, signed: Signature::from_value(map.get("signed").unwrap_or(&Value::Null))? })
+    }
+}
+
+impl crate::record::Yes {
+    /// The yes as any program writes and reads it.
+    pub fn to_value(&self) -> Value {
+        json!({ "format": YES_FORMAT, "ask": self.ask, "emergency": self.emergency, "signed": self.signed.to_value() })
+    }
+
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let what = "A yes";
+        let map = members(value, what, &["format", "ask", "emergency", "signed"])?;
+        if text(map, "format", what)? != YES_FORMAT {
+            return Err(format!("{what} is not in the format {YES_FORMAT}"));
+        }
+        let emergency = map.get("emergency").and_then(Value::as_bool).ok_or(format!("{what}: emergency is true or false"))?;
+        Ok(Self { ask: hash_of(map, "ask", what)?, emergency, signed: Signature::from_value(map.get("signed").unwrap_or(&Value::Null))? })
+    }
 }
 
 impl Proposal {

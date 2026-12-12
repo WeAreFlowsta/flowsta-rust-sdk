@@ -1324,6 +1324,8 @@ impl Asked {
 /// A person's yes to an ask.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Yes {
+    /// The ask it is to ([`Asked::hash`]).
+    pub ask: String,
     /// An owner saying yes alone because the people who can say yes
     /// cannot be reached. It counts only where the agreement allows it.
     pub emergency: bool,
@@ -1378,7 +1380,7 @@ pub fn check_ask(state: &State, ask: &Asked, yeses: &[Yes], now: u64, records: &
     let mut said: Vec<&Yes> = Vec::new();
     for yes in yeses {
         let dated = yes.signed.at.saturating_add(CLOCK_ALLOWANCE_MS) >= ask.signed.at && yes.signed.at <= now.saturating_add(CLOCK_ALLOWANCE_MS);
-        if dated && !said.iter().any(|have| have.signed.signer == yes.signed.signer && have.emergency == yes.emergency) && yes.signed.holds(&yes_text(&state.team, &hash, yes.emergency, &yes.signed.signer, yes.signed.at), records).is_ok() {
+        if yes.ask == hash && dated && !said.iter().any(|have| have.signed.signer == yes.signed.signer && have.emergency == yes.emergency) && yes.signed.holds(&yes_text(&state.team, &hash, yes.emergency, &yes.signed.signer, yes.signed.at), records).is_ok() {
             said.push(yes);
         }
     }

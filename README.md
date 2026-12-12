@@ -291,7 +291,8 @@ record.set_aside;                    // changes that did not apply, each with wh
   `who_may` (how many must sign each kind of change, and who takes over when
   an owner cannot act) and `keeping` (what becomes of the team's material when
   someone leaves or the team ends). `rules` reads them and answers in
-  sentences. The schemas for those three and for a proposed change are in
+  sentences. The schemas for those three, for a proposed change, and for an
+  ask and a yes as programs exchange them are in
   [`crates/flowsta-teams/schema`](crates/flowsta-teams/schema).
 - A team always has an owner: a person whose role may change its agreement.
   The agreement says who takes over when an owner cannot act (the other

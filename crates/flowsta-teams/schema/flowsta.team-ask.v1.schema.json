@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowsta.com/schemas/flowsta.team-ask.v1.schema.json",
+  "title": "An ask to use a power held by asking, and a yes to it",
+  "description": "A member of a team asks to use a power of an app's own that they hold by asking, for one exact request; people the team's agreement names say yes. Neither is part of the team's history: the app that runs the request keeps them in its own record, and runs an approved ask once. A schema describes the shape; the checker (flowsta-teams, check_asked and check_ask) decides.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "format",
+        "team",
+        "since",
+        "power",
+        "request",
+        "signed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "const": "flowsta.team-ask.v1"
+        },
+        "team": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "The team: the hash of its founding agreement."
+        },
+        "since": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "The hash of the last change that paused or resumed an AI or a tool, changed the agreement, took a member or a role away, or ended a standing yes, as whoever asks reads the history; the team's id before any. After such a change the ask is put again."
+        },
+        "power": {
+          "type": "string",
+          "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$"
+        },
+        "request": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256, in hex, of exactly what would run, in the words of the app or the Vault that shows it."
+        },
+        "signed": {
+          "type": "object",
+          "description": "By whoever asks, over flowsta-team-ask:v1:<team>:<since>:<power>:<request>:<signer>:<at>. The hash of that text names the ask.",
+          "required": [
+            "signer",
+            "at",
+            "signature"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "signer": {
+              "type": "string",
+              "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$"
+            },
+            "at": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Unix time in milliseconds."
+            },
+            "device_key": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "The device's public key, in hex."
+            },
+            "certificate": {
+              "type": "object",
+              "description": "The device's certificate (flowsta-certificates)."
+            },
+            "signature": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{128}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "format",
+        "ask",
+        "emergency",
+        "signed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "const": "flowsta.team-yes.v1"
+        },
+        "ask": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256, in hex, of the text the asker signed."
+        },
+        "emergency": {
+          "type": "boolean",
+          "description": "True for an owner saying yes alone because the people who can say yes cannot be reached. It counts only where the agreement allows it."
+        },
+        "signed": {
+          "type": "object",
+          "description": "By the person saying yes, over flowsta-team-yes:v1:<team>:<ask>:<yes or emergency>:<signer>:<at>.",
+          "required": [
+            "signer",
+            "at",
+            "signature"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "signer": {
+              "type": "string",
+              "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$"
+            },
+            "at": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Unix time in milliseconds."
+            },
+            "device_key": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "The device's public key, in hex."
+            },
+            "certificate": {
+              "type": "object",
+              "description": "The device's certificate (flowsta-certificates)."
+            },
+            "signature": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{128}$"
+            }
+          }
+        }
+      }
+    }
+  ]
+}
