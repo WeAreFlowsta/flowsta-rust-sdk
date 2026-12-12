@@ -291,7 +291,11 @@ pub enum When {
     /// Once the people named confirm that something outside the team has
     /// happened: as many of them as `needed` says. Those who confirm are
     /// people in the team: a person named who is not a member has no say
-    /// until they are one. An AI never confirms.
+    /// until they are one. An AI never confirms. A role named is one that
+    /// may change the agreement. "All" of people named alone is every one
+    /// of them; "all" of roles, or of every person, is those in the team
+    /// at the time, so it follows who may give those roles, or add and
+    /// remove members.
     Confirmed { by: WhoMayPause, needed: Needed },
 }
 
@@ -1075,7 +1079,14 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         Ok(stage) => {
                             // The stages run one way, in the order listed.
                             let listed = &rules.later;
-                            if let Some(role) = listed.iter().flat_map(|earlier| earlier.then.roles.iter()).map(|(role, _)| role).find(|role| !stage.then.has_role(role)) {
+                            let confirming: Vec<&String> = match &stage.when {
+                                When::Confirmed { by: WhoMayPause::Named { roles, .. }, .. } => roles.iter().collect(),
+                                _ => Vec::new(),
+                            };
+                            if let Some(role) = confirming.into_iter().find(|role| !std::iter::once(&rules).chain(listed.iter().map(|earlier| &earlier.then)).all(|held| held.may(role).contains(&May::ChangeAgreement))) {
+                                // Confirming brings new rules: a role that does it is one of the owners', so it is given as an owner's role is.
+                                say(&mut problems, format!("{at}[{n}].when.confirmed_by"), format!("names the role {role}, which may not change the agreement until then. A role that confirms a stage is one that may change the agreement, from the start and under every stage listed before it; or name the people themselves."));
+                            } else if let Some(role) = listed.iter().flat_map(|earlier| earlier.then.roles.iter()).map(|(role, _)| role).find(|role| !stage.then.has_role(role)) {
                                 say(&mut problems, format!("{at}[{n}]"), format!("has no role called {role}, which a stage listed before it has. A stage keeps every role of those before it."));
                             } else if matches!(stage.when, When::From(moment) if listed.iter().any(|earlier| matches!(earlier.when, When::From(before) if before >= moment))) {
                                 say(&mut problems, format!("{at}[{n}].when.from"), "is not after the date of a stage listed before it. List the stages in the order they come.");

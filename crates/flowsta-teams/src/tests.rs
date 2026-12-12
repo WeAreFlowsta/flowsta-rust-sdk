@@ -2258,6 +2258,17 @@ fn a_stage_that_waits_on_the_world_takes_the_word_of_the_people_the_agreement_na
     let one_owner = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", when, with_a_say())]));
     let tries = change(&one_owner, happened(&one_owner, "registered"), &SAM, &[&SAM], &SAM);
     assert!(go(&one_owner, &tries).unwrap_err().contains("1 of 2 confirmed"));
+    // "All" of people named alone is every one of them: one who has not joined is not confirmed around.
+    let absent = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", json!({ "confirmed_by": { "people": [did(&DANA), did(&ERIN)] }, "needed": "all" }), with_a_say())]));
+    assert!(go(&absent, &change(&absent, happened(&absent, "registered"), &DANA, &[&DANA], &DANA)).unwrap_err().contains("1 of 2 confirmed"));
+    assert_eq!(absent.progress(&happened(&absent, "registered"), &[did(&DANA)]).needed, 2);
+    // A role that confirms is one that may change the agreement: an owner's, given as an owner's is.
+    assert!(later_problem(json!([stage("registered", json!({ "confirmed_by": { "roles": ["editor"] }, "needed": 1 }), with_a_say())])).contains("names the role editor, which may not change the agreement until then"));
+    let mut loses = stage("first", json!({ "people": 9 }), plain());
+    loses["blocks"][0]["custom"]["roles"]["board"] = json!(OWNER);
+    let mut by_board = stage("registered", json!({ "confirmed_by": { "roles": ["board"] }, "needed": 1 }), plain());
+    by_board["blocks"][0]["custom"]["roles"]["board"] = json!(OWNER);
+    assert!(later_problem(json!([loses, by_board])).contains("the role board"), "a role the agreement does not start with confirms nothing");
     // A person named, and everyone: both read.
     let named = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", json!({ "confirmed_by": { "people": [did(&DANA)] }, "needed": "all" }), with_a_say())]));
     let by_sam = change(&named, happened(&named, "registered"), &SAM, &[&SAM], &SAM);
@@ -2402,7 +2413,7 @@ fn a_stage_the_team_could_not_go_on_under_waits_until_it_can() {
     dated["when"] = json!({ "from": T0 + DAY_MS });
     let state = team_with_later(&[&SAM], &[&DANA], json!([dated]));
     let says = change(&state, happened(&state, "grown"), &SAM, &[&SAM], &SAM);
-    assert!(apply(&state, &says, &NoRecords, &sealed_at(&[(says.hash(), T0 + 2 * DAY_MS)])).unwrap_err().contains("Give someone a role that can"));
+    assert!(apply(&state, &says, &NoRecords, &sealed_at(&[(says.hash(), T0 + 2 * DAY_MS)])).unwrap_err().contains("Change who holds which role"));
 
     // A stage that names someone to take over from an owner does not come while that person is an owner under it.
     let mut names = stage("registered", by_an_owner(), with_a_say());

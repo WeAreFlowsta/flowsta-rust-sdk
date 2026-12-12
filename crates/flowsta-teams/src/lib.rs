@@ -21,7 +21,7 @@
 //!   reads each role's powers from a closed list ([`May`]) and how many
 //!   must sign each kind of change. [`apply`] refuses a change its signers
 //!   could not make. Nobody gives, or takes away, a role that may do more
-//!   than their own.
+//!   than their own under the rules in force.
 //! - **A member holds one or more roles** and may do whatever any of them
 //!   allows. A role is given beside the ones held ([`Act::GiveRole`]) and
 //!   taken away again ([`Act::TakeRole`]); anyone gives up a role of their
@@ -44,7 +44,8 @@
 //!   ([`Act::Happened`]); the team reaching a number of people, which
 //!   takes effect by itself with the change that brings it there (so
 //!   whoever may add a member decides when); or the people the agreement
-//!   names confirming something outside the team. Nobody signs again for
+//!   names confirming something outside the team (people by name, or
+//!   roles that may change the agreement). Nobody signs again for
 //!   a stage. The stages run one way, in the order the agreement lists
 //!   them: once one is in force, one listed before it that never came no
 //!   longer comes ([`State::to_come`]). A stage is held to what a new

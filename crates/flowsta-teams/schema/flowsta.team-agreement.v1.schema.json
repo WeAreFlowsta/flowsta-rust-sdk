@@ -333,10 +333,10 @@
                     "additionalProperties": false,
                     "properties": {
                       "confirmed_by": {
-                        "description": "Who confirms that something outside the team has happened: \"every_person\", or roles and people by name. Those who confirm are people in the team: a person named who is not a member has no say until they are one. An AI never confirms."
+                        "description": "Who confirms that something outside the team has happened: \"every_person\", or roles and people by name. Those who confirm are people in the team: a person named who is not a member has no say until they are one. A role named is one that may change the agreement, from the start and under every stage listed before this one. An AI never confirms."
                       },
                       "needed": {
-                        "description": "How many of them: a whole number from 1, or \"all\". Never made smaller when few can confirm. With people alone named, no more than there are of them.",
+                        "description": "How many of them: a whole number from 1, or \"all\". Never made smaller when few can confirm. With people alone named, no more than there are of them, and \"all\" is every one of them, in the team or not. \"all\" of roles or of every person is those in the team at the time.",
                         "oneOf": [
                           {
                             "type": "integer",

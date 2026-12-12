@@ -492,6 +492,19 @@ impl State {
         }
     }
 
+    /// How many confirmations bring this stage into force. The number
+    /// is never made smaller when few can confirm; "all" of people named
+    /// alone is every one of them, in the team or not, so one who has
+    /// not joined, or has left, is not confirmed around.
+    pub fn confirmations(&self, stage: &Later) -> usize {
+        match &stage.when {
+            When::Confirmed { needed: Needed::Count(count), .. } => *count as usize,
+            When::Confirmed { by: WhoMayPause::Named { roles, people }, .. } if roles.is_empty() => people.len(),
+            When::Confirmed { .. } => self.may_confirm(stage).len(),
+            _ => 0,
+        }
+    }
+
     /// The team with this stage in force, `at` the change it came with.
     /// `None` when the team could not go on under it: nobody left who
     /// could change its agreement, or add a member; a person holding a
@@ -714,12 +727,9 @@ impl State {
         }
         if let Act::Happened { event, .. } = act {
             if let Some(stage) = self.to_come().into_iter().find(|stage| stage.id == *event) {
-                if let When::Confirmed { needed, .. } = &stage.when {
+                if let When::Confirmed { .. } = &stage.when {
                     let can = self.may_confirm(stage);
-                    let needed = match needed {
-                        Needed::All => can.len(),
-                        Needed::Count(count) => *count as usize,
-                    };
+                    let needed = self.confirmations(stage);
                     return Progress { have: can.iter().filter(|member| agreed.contains(&member.did)).count(), needed: needed.max(1), could_sign: can.iter().filter(|member| !agreed.contains(&member.did)).map(|member| member.did.clone()).collect(), must_sign: Vec::new(), one_must_sign: Vec::new() };
                 }
             }
@@ -1074,19 +1084,15 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                         return Err("That date has not come.".into());
                     }
                 }
-                When::Confirmed { needed, .. } => {
-                    // The number is never made smaller when few can confirm.
+                When::Confirmed { .. } => {
                     let can = state.may_confirm(stage);
-                    let (have, needed) = (can.iter().filter(|member| agreed.contains(&member.did)).count(), match needed {
-                        Needed::All => can.len(),
-                        Needed::Count(count) => *count as usize,
-                    });
+                    let (have, needed) = (can.iter().filter(|member| agreed.contains(&member.did)).count(), state.confirmations(stage));
                     if can.is_empty() || have < needed {
                         return Err(format!("{have} of {needed} confirmed it. It takes {needed} of the people the agreement names for it."));
                     }
                 }
             }
-            next = state.entered(stage, &entry.hash()).ok_or("Under those rules nobody in the team could change its agreement, or add a member. Give someone a role that can, then say it again.")?;
+            next = state.entered(stage, &entry.hash()).ok_or("The team could not go on under those rules as it stands: nobody could change its agreement or add a member, or the person they name to take over from an owner would be an owner. Change who holds which role, then say it again.")?;
         }
         Act::EndTeam => {
             state.enough(&proposal.act, &agreed)?;
