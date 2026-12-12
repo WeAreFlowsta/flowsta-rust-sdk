@@ -286,12 +286,17 @@ mod agreements {
         let document = design();
         let agreement = format::check(&document).unwrap();
         let at = 1_799_200_000_000;
+        let made = record(&agreement, format::Act::Made, &ACME, at - 1);
         let one = record(&agreement, format::Act::Sign, &ACME, at);
-        let partly = check_text(&format::write_file(&document, &[one.clone()]), NOW);
+        let partly = check_text(&format::write_file(&document, &[made.clone(), one.clone()]), NOW);
         assert_eq!(partly.json["state"], "partly signed", "{}", partly.text);
-        let both = check_text(&format::write_file(&document, &[one.clone(), record(&agreement, format::Act::Sign, &DANA, at + 1)]), NOW);
+        let both = check_text(&format::write_file(&document, &[made, one.clone(), record(&agreement, format::Act::Sign, &DANA, at + 1)]), NOW);
         assert_eq!(both.json["state"], "in force", "{}", both.text);
-        assert_eq!(both.json["records"], 2);
+        assert_eq!(both.json["records"], 3);
+        // Signed by everyone, without the maker's own record: not in force, and it says why.
+        let unmade = check_text(&format::write_file(&document, &[one.clone(), record(&agreement, format::Act::Sign, &DANA, at + 1)]), NOW);
+        assert_eq!((unmade.json["state"].as_str(), unmade.json["made"].as_bool()), (Some("partly signed"), Some(false)), "{}", unmade.text);
+        assert!(unmade.text.contains("The record of its maker is missing"), "{}", unmade.text);
         // A record that does not hold is counted, never believed.
         let mut forged = one;
         forged["at"] = json!(at + 5);

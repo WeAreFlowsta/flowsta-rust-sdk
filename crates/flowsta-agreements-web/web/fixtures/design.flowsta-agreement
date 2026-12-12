@@ -37,6 +37,13 @@
   "file": "flowsta.agreement-file.v1",
   "signed": [
     {
+      "act": "made",
+      "at": 1799199999000,
+      "signature": "9nUMWDzMr18d6LtyFsOmIyMPdRfWa1CK6RBIVoLT1NP6g6bKLe9ck9DHfDVSCoJRvpt96h4XDzo0RrAPd5ngDg==",
+      "signer": "did:flowsta:uhCAkiojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1z7otUW",
+      "username": "acme"
+    },
+    {
       "act": "sign",
       "at": 1799200000000,
       "signature": "SXrT5XXkldDd3DWLMwLoLWlZdkEF/BLi2XyvaoFRz94Gm2pCbRnzQdxw7iccNDeGPzfnd6D4i0fmb87UBYOvDQ==",

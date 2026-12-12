@@ -71,18 +71,18 @@ fn sign(seed: &[u8; 32], text: &str, at: u64) -> Signature {
     Signature { signer: did(seed), at, device_key: None, certificate: None, signature: SigningKey::from_bytes(seed).sign(text.as_bytes()).to_bytes().to_vec() }
 }
 
-/// The founding agreement signed by these people.
+/// The founding agreement signed by these people, with its maker's own
+/// record when the maker is among them.
 fn signed(document: &Value, seeds: &[&[u8; 32]]) -> Vec<Value> {
     let hash = format::check(document).expect("the agreement reads").hash;
-    seeds
-        .iter()
-        .map(|seed| {
-            let signer = did(seed);
-            let mut record = format::Signed { act: format::Act::Sign, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
-            record.signature = SigningKey::from_bytes(seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
-            record.to_value()
-        })
-        .collect()
+    let record = |seed: &[u8; 32], act: format::Act, at: u64| {
+        let signer = did(seed);
+        let mut record = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        record.signature = SigningKey::from_bytes(seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
+        record.to_value()
+    };
+    let maker = seeds.iter().find(|seed| document["made_by"].as_str() == Some(did(seed).as_str()));
+    maker.into_iter().map(|seed| record(seed, format::Act::Made, T0 + 500)).chain(seeds.iter().map(|seed| record(seed, format::Act::Sign, T0 + 1000))).collect()
 }
 
 /// Writes the words for every power of an app's own that a role of the
@@ -1091,15 +1091,16 @@ fn a_team_signs_an_agreement_by_its_own_rule() {
         ]
     });
     let lease = format::check(&document).unwrap();
-    let record = |seed: &[u8; 32], for_team: bool, at: u64| {
+    let record_of = |seed: &[u8; 32], act: format::Act, for_team: bool, at: u64| {
         let signer = did(seed);
         let party = if for_team { format!("team:{}", start.team) } else { signer.clone() };
-        let mut signed = format::Signed { act: format::Act::Sign, party, signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party, signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&lease.hash).as_bytes()).to_bytes().to_vec();
         format::check_signed(&lease, &signed.to_value(), &NoRecords).expect("the record holds")
     };
-    // On the agreement: Mia, and one record a member made for the team.
-    let on_lease = [record(&MIA, false, T0 + 1000), record(&SAM, true, T0 + 2000)];
+    let record = |seed: &[u8; 32], for_team: bool, at: u64| record_of(seed, format::Act::Sign, for_team, at);
+    // On the agreement: Mia, who made it, and one record a member made for the team.
+    let on_lease = [record_of(&MIA, format::Act::Made, false, T0 + 500), record(&MIA, false, T0 + 1000), record(&SAM, true, T0 + 2000)];
     let stands = |state: &State| format::standing(&lease, &on_lease, T0 + DAY_MS, &signs_for_team(state, &lease.hash));
     let signing = || Act::SignFor { agreement: lease.hash.clone(), does: format::Act::Sign };
 
