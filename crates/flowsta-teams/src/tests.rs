@@ -1707,7 +1707,7 @@ fn asked(state: &State, by: &[u8; 32], power: &str, at: u64) -> Asked {
 }
 
 fn yes(state: &State, ask: &Asked, by: &[u8; 32], emergency: bool, at: u64) -> Yes {
-    Yes { emergency, signed: sign(by, &yes_text(&state.team, &ask.hash(), emergency, &did(by), at), at) }
+    Yes { ask: ask.hash(), emergency, signed: sign(by, &yes_text(&state.team, &ask.hash(), emergency, &did(by), at), at) }
 }
 
 #[test]
@@ -1790,6 +1790,26 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     let strict_ask = asked(&strict, &BOT, PROD, at);
     assert!(check_ask(&strict, &strict_ask, &[yes(&strict, &strict_ask, &SAM, true, at + 60_000)], now, &NoRecords).unwrap_err().contains("0 of 2"));
 
+    // An ask and a yes read back as they were written, and nothing else reads as one.
+    let ask_schema: Value = serde_json::from_str(crate::ASK_SCHEMA).expect("the schema is JSON");
+    assert_eq!((ask_schema["oneOf"][0]["properties"]["format"]["const"].clone(), ask_schema["oneOf"][1]["properties"]["format"]["const"].clone()), (json!(ASK_FORMAT), json!(YES_FORMAT)));
+    let (written, a_yes) = (ask.to_value(), said(&DANA).to_value());
+    assert_eq!((Asked::from_value(&written).unwrap(), Yes::from_value(&a_yes).unwrap()), (ask.clone(), said(&DANA)));
+    for (shape, value) in [(&ask_schema["oneOf"][0], &written), (&ask_schema["oneOf"][1], &a_yes)] {
+        let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+        let mut required: Vec<String> = shape["required"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect();
+        keys.sort();
+        required.sort();
+        assert_eq!(keys, required);
+    }
+    let mut more = written.clone();
+    more["also"] = json!(1);
+    assert!(Asked::from_value(&more).unwrap_err().contains("not part of it"));
+    assert!(Asked::from_value(&a_yes).is_err() && Yes::from_value(&written).is_err());
+    // A yes that names another ask is left out, whatever it signs.
+    let mut misnamed = said(&NED);
+    misnamed.ask = other.hash();
+    assert!(check(&[said(&DANA), misnamed]).unwrap_err().contains("1 of 2"));
     // A person in ops asks too, and needs one other: her own yes is none, and an AI's never is.
     let hers = asked(&team, &DANA, PROD, at);
     let to_hers = |who: &[u8; 32]| check_ask(&team, &hers, &[yes(&team, &hers, who, false, at + 60_000)], now, &NoRecords);

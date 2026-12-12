@@ -142,3 +142,6 @@ pub use rules::*;
 pub const AGREEMENT_SCHEMA: &str = include_str!("../schema/flowsta.team-agreement.v1.schema.json");
 /// A proposed change (`schema/flowsta.team-change.v1.schema.json`).
 pub const CHANGE_SCHEMA: &str = include_str!("../schema/flowsta.team-change.v1.schema.json");
+/// The JSON Schema of an ask and of a yes, as programs exchange them
+/// ([`Asked::to_value`], [`Yes::to_value`]).
+pub const ASK_SCHEMA: &str = include_str!("../schema/flowsta.team-ask.v1.schema.json");
