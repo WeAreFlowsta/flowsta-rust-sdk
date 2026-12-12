@@ -258,9 +258,13 @@ pub fn verify(kind: Kind, manifest: &Value, trusted: &[&str], threshold: usize) 
             return Err(Refused::Statement);
         }
     }
+    // Counted by key, not by text: one key written two ways signs once.
     let mut signers: Vec<String> = Vec::new();
+    let mut keys: Vec<[u8; 32]> = Vec::new();
     for entry in signatures(manifest)? {
-        if trusted.contains(&entry.signer.as_str()) && !signers.contains(&entry.signer) && signed_by(&statement, &entry.signer, &entry.sig) {
+        let Some(key) = did_key(&entry.signer) else { continue };
+        if trusted.contains(&entry.signer.as_str()) && !keys.contains(&key) && signed_by(&statement, &entry.signer, &entry.sig) {
+            keys.push(key);
             signers.push(entry.signer);
         }
     }
@@ -280,7 +284,7 @@ pub fn attach(kind: Kind, manifest: &mut Value, signer: &str, sig: &str) -> Resu
         return Err(Refused::Signature);
     }
     let mut all: Vec<Signed> = match manifest.get("signature") {
-        Some(_) => signatures(manifest)?.into_iter().filter(|s| s.signer != signer && signed_by(&statement, &s.signer, &s.sig)).collect(),
+        Some(_) => signatures(manifest)?.into_iter().filter(|s| did_key(&s.signer) != did_key(signer) && signed_by(&statement, &s.signer, &s.sig)).collect(),
         None => Vec::new(),
     };
     all.push(Signed { signer: signer.to_string(), sig: sig.to_string() });

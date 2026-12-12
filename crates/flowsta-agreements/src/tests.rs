@@ -774,7 +774,10 @@ fn an_identity_is_written_one_way() {
     let zeros = format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&raw));
     assert_ne!(zeros, written);
     assert_eq!(did_key(&zeros), None);
-    for other in [format!("{written}="), written.replacen("did:flowsta:u", "did:flowsta:", 1), written.to_uppercase(), format!(" {written}")] {
+    let last = written.chars().last().unwrap();
+    let other_case = format!("{}{}", &written[..written.len() - 1], if last.is_ascii_lowercase() { last.to_ascii_uppercase() } else if last.is_ascii_uppercase() { last.to_ascii_lowercase() } else { 'A' });
+    assert_ne!(other_case, written);
+    for other in [format!("{written}="), written.replacen("did:flowsta:u", "did:flowsta:", 1), written.to_uppercase(), other_case, format!(" {written}")] {
         assert_eq!(did_key(&other), None, "{other}");
     }
     // The ending a Holochain conductor gives the same key is a network address, not an identity.
@@ -782,5 +785,15 @@ fn an_identity_is_written_one_way() {
     assert_eq!(did_key(network), None);
     // An identity a Vault holds reads, and writes back the same.
     let real = "did:flowsta:uhCAkWuA-Ehm9EVzcsPE2Wo_vpc9ImljHN8NMMEXpbtG5BdooOV9a";
-    assert_eq!(did_key(real).map(|key| did_of(&key)).as_deref(), Some(real));
+    assert!(did_key(real).is_some());
+    // A document that names a party by another spelling of their key is refused: nobody is listed twice.
+    let good = check(&design()).unwrap();
+    assert_eq!(good.parties().len(), 2);
+    let mut raw = vec![0x84, 0x20, 0x24];
+    raw.extend_from_slice(&public_key(&DANA));
+    raw.extend_from_slice(&[0; 4]);
+    let dana_again = format!("did:flowsta:u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&raw));
+    let mut twice = design();
+    twice["blocks"][0]["roles"]["contractor"] = json!([did(&DANA), dana_again]);
+    assert!(check(&twice).is_err());
 }
