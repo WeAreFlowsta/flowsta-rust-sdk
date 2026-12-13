@@ -991,7 +991,7 @@ fn a_change_placed_late_loses_to_the_history_people_have_vouched_for() {
     assert_eq!(read_with(&entries, &[heads.to_vec(), vec![vouch(&late_state, &DANA), forged, nowhere]].concat()).state, record.state);
 }
 
-/// A change with its own seal time, for a wait between two public seals.
+/// A change with its own time from the network, for a wait between two of them.
 fn sealed_at(seals: &[(String, u64)]) -> impl Fn(&str) -> Option<u64> + '_ {
     move |hash| seals.iter().find(|(have, _)| have == hash).map(|(_, at)| *at)
 }
@@ -1004,7 +1004,7 @@ fn an_owner_who_cannot_act_is_replaced_by_each_of_the_two_choices() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].to_string().contains("A team always has an owner, so say who takes over"), "{}", problems[0]);
 
-    // Choice 1: the other owners, after 30 days between two public seals.
+    // Choice 1: the other owners, after 30 days by the network's time.
     let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
     let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)) }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
@@ -1019,7 +1019,7 @@ fn an_owner_who_cannot_act_is_replaced_by_each_of_the_two_choices() {
     let finish = change(&waiting, Act::ReplaceFinish { start: start_hash.clone() }, &DANA, &[&DANA], &DANA);
     let began = T0 + DAY_MS;
     // With no seals found, or too soon, it does not apply. The records' own times are not asked.
-    assert!(apply(&waiting, &finish, &NoRecords, &|_| None).unwrap_err().contains("two public seals"));
+    assert!(apply(&waiting, &finish, &NoRecords, &|_| None).unwrap_err().contains("one of those times has not been found"));
     let soon = [(begin.hash(), began), (finish.hash(), began + 29 * DAY_MS)];
     assert!(apply(&waiting, &finish, &NoRecords, &sealed_at(&soon)).unwrap_err().contains("not over"));
     let later = [(begin.hash(), began), (finish.hash(), began + 30 * DAY_MS)];
@@ -1172,6 +1172,27 @@ fn a_change_can_be_taken_back_until_it_is_in_the_history() {
         assert!(record.state.member(&did(&NED)).is_none());
         assert_eq!((record.applied.len(), record.set_aside.len()), (1, 1));
     }
+}
+
+#[test]
+fn an_owner_saying_they_can_act_is_not_beaten_by_a_change_placed_beside_it() {
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
+    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &DANA, &[&DANA], &DANA);
+    let waiting = go(&start, &begin).unwrap();
+    let cancel = change(&waiting, Act::ReplaceCancel { start: begin.proposal.hash() }, &SAM, &[&SAM], &SAM);
+    // Dana, who began the wait, places other changes at the same point,
+    // as many as it takes for one to sort before the cancel by its hash.
+    let mut lower = 0;
+    for n in 0..24u8 {
+        let beside = change(&waiting, Act::TakeBack { proposal: format!("{n:064x}") }, &DANA, &[&DANA], &DANA);
+        lower += usize::from(beside.hash() < cancel.hash());
+        for entries in [vec![begin.clone(), cancel.clone(), beside.clone()], vec![begin.clone(), beside.clone(), cancel.clone()]] {
+            let record = read(&document, &records, &entries, &[], &NoRecords, &|_| None).unwrap();
+            assert!(record.state.replacing.is_empty(), "the wait is cancelled");
+            assert_eq!(record.applied.last().map(|applied| applied.hash.clone()), Some(cancel.hash()));
+        }
+    }
+    assert!(lower > 0, "some of them would have gone first by their hash");
 }
 
 #[test]
@@ -2236,7 +2257,7 @@ fn a_stage_that_waits_on_a_date_is_read_from_a_public_seal_never_from_someones_c
     let state = team_with_later(&[&SAM], &[&DANA], json!([stage("opens", json!({ "from": T0 + 30 * DAY_MS }), with_a_say())]));
     // Any person in the team may say the date has come: it is not theirs to decide.
     let says = change(&state, happened(&state, "opens"), &DANA, &[&DANA], &DANA);
-    assert!(go(&state, &says).unwrap_err().contains("public seal"));
+    assert!(go(&state, &says).unwrap_err().contains("network's time"));
     let early = [(says.hash(), T0 + 29 * DAY_MS)];
     assert!(apply(&state, &says, &NoRecords, &sealed_at(&early)).unwrap_err().contains("has not come"));
     let on_time = [(says.hash(), T0 + 30 * DAY_MS)];
