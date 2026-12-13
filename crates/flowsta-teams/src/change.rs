@@ -45,7 +45,10 @@ pub enum Act {
     /// one of two kinds: a person's own, helping in the team (`answers_to`,
     /// that person, who signs), or the team's (`answers_to_role`: whoever
     /// holds that role answers for it, and one of them signs).
-    Add { member: String, kind: Kind, roles: Vec<String>, answers_to: Option<String>, answers_to_role: Option<String>, until: Option<u64> },
+    /// `agreement` is the hash of the version of the team's agreement it
+    /// is made under: whoever accepts has read that version, and the
+    /// change is refused under any other.
+    Add { member: String, kind: Kind, roles: Vec<String>, answers_to: Option<String>, answers_to_role: Option<String>, until: Option<u64>, agreement: String },
     Remove { member: String },
     /// Whoever proposes it leaves.
     Leave,
@@ -243,8 +246,9 @@ impl Proposal {
         let mut act = Map::new();
         act.insert("act".into(), json!(self.act.name()));
         match &self.act {
-            Act::Add { member, kind, roles, answers_to, answers_to_role, until } => {
+            Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement } => {
                 act.insert("member".into(), json!(member));
+                act.insert("agreement".into(), json!(agreement));
                 act.insert("kind".into(), json!(if *kind == Kind::Ai { "ai" } else { "person" }));
                 act.insert("roles".into(), json!(roles));
                 if let Some(answers_to) = answers_to {
@@ -357,7 +361,7 @@ impl Proposal {
         };
         let act = match name {
             "add" => {
-                let c = fields(&["member", "kind", "roles", "answers_to", "answers_to_role", "until"])?;
+                let c = fields(&["member", "kind", "roles", "answers_to", "answers_to_role", "until", "agreement"])?;
                 let kind = match text(c, "kind", what)? {
                     "person" => Kind::Person,
                     "ai" => Kind::Ai,
@@ -370,6 +374,7 @@ impl Proposal {
                     answers_to: maybe(c, "answers_to", || did(c, "answers_to", what))?,
                     answers_to_role: maybe(c, "answers_to_role", || role(c, "answers_to_role"))?,
                     until: maybe(c, "until", || whole(c, "until", what))?,
+                    agreement: hash_of(c, "agreement", what)?,
                 }
             }
             "remove" => Act::Remove { member: did(fields(&["member"])?, "member", what)? },

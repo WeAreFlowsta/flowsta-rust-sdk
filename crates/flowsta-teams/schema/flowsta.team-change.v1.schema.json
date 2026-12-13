@@ -29,7 +29,8 @@
             "act",
             "member",
             "kind",
-            "roles"
+            "roles",
+            "agreement"
           ],
           "additionalProperties": false,
           "properties": {
@@ -66,6 +67,10 @@
             },
             "until": {
               "$ref": "#/$defs/time"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
             }
           }
         },

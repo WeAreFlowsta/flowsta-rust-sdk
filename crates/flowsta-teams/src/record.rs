@@ -903,7 +903,12 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
 
     let mut next = state.clone();
     match &proposal.act {
-        Act::Add { member, kind, roles, answers_to, answers_to_role, until } => {
+        Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement } => {
+            // Whoever accepted read one version of the agreement: they
+            // are not added under another.
+            if *agreement != rules.hash {
+                return Err(if *kind == Kind::Person { "The team's agreement changed since this invite was made. Invite them again, so they read the agreement as it is now." } else { "The team's agreement changed since this was proposed. Propose it again under the agreement as it is now." }.into());
+            }
             if format::did_key(member).is_none() {
                 return Err("The one to add is not a Flowsta identity.".into());
             }
