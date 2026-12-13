@@ -1398,7 +1398,15 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // Among those vouched for alike, an owner saying they can act goes
         // before anything else: whoever began the wait cannot place another
         // change beside the cancel and have it set aside.
-        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !entry.proposal.act.reduces_trust(), hash.to_string());
+        // Next, a change that rests on the network's time (a date that
+        // has come, the end of a wait): it took time to get that time,
+        // and a change made meanwhile must not push it aside.
+        let timed = |act: &Act| match act {
+            Act::ReplaceFinish { .. } => true,
+            Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, When::From(_))),
+            _ => false,
+        };
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
         holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };
