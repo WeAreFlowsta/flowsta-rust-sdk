@@ -1196,6 +1196,39 @@ fn an_owner_saying_they_can_act_is_not_beaten_by_a_change_placed_beside_it() {
 }
 
 #[test]
+fn a_change_that_rests_on_the_networks_time_is_not_pushed_aside_by_one_made_meanwhile() {
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
+    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &DANA, &[&DANA], &DANA);
+    let waiting = go(&start, &begin).unwrap();
+    let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &DANA, &[&DANA], &DANA);
+    let times = [(begin.hash(), T0), (finish.hash(), T0 + 31 * DAY_MS)];
+    // Erin places other changes at the same point, some of which would
+    // sort first by their hash, and all of which take trust away.
+    let mut lower = 0;
+    for n in 0..24u8 {
+        let beside = change(&waiting, Act::TakeBack { proposal: format!("{n:064x}") }, &ERIN, &[&ERIN], &ERIN);
+        lower += usize::from(beside.hash() < finish.hash());
+        for entries in [vec![begin.clone(), finish.clone(), beside.clone()], vec![begin.clone(), beside.clone(), finish.clone()]] {
+            let record = read(&document, &records, &entries, &[], &NoRecords, &sealed_at(&times)).unwrap();
+            assert_eq!(record.applied.last().map(|applied| applied.hash.clone()), Some(finish.hash()));
+            assert!(record.state.member(&did(&SAM)).is_none() && record.set_aside.len() == 1);
+        }
+    }
+    assert!(lower > 0, "some of them would have gone first by their hash");
+    // The owner saying they can act still goes before the end of the wait.
+    let cancel = change(&waiting, Act::ReplaceCancel { start: begin.proposal.hash() }, &SAM, &[&SAM], &SAM);
+    let record = read(&document, &records, &[begin.clone(), finish.clone(), cancel.clone()], &[], &NoRecords, &sealed_at(&times)).unwrap();
+    assert!(record.state.replacing.is_empty() && record.state.is_owner(&did(&SAM)));
+    // A note for the other change still outweighs it: what people's
+    // devices have vouched for is not undone by a time found later.
+    let beside = change(&waiting, Act::TakeBack { proposal: "ab".repeat(32) }, &ERIN, &[&ERIN], &ERIN);
+    let at = T0 + 40 * DAY_MS;
+    let vouch = Head { team: start.team.clone(), number: 2, head: beside.hash(), signed: sign(&ERIN, &head_text(&start.team, 2, &beside.hash(), &did(&ERIN), at), at) };
+    let record = read(&document, &records, &[begin.clone(), finish.clone(), beside.clone()], &[vouch], &NoRecords, &sealed_at(&times)).unwrap();
+    assert_eq!(record.applied.last().map(|applied| applied.hash.clone()), Some(beside.hash()));
+}
+
+#[test]
 fn a_change_reads_back_as_it_was_written() {
     let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
     let acts = [
