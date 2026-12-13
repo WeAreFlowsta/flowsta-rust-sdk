@@ -1216,7 +1216,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 renewed.until = Some(*until);
             }
         }
-        Act::ReplaceStart { owner, takes } => {
+        Act::ReplaceStart { owner, takes, agreement } => {
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
             if !state.is_owner(owner) {
                 return Err("They are not an owner of the team.".into());
             }

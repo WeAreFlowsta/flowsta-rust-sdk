@@ -98,8 +98,10 @@ pub enum Act {
     /// under ([`crate::Rules::hash`]): said under another, it is refused.
     Happened { event: String, agreement: String },
     /// An owner cannot act: the wait before they are replaced begins.
-    /// `takes` is who gets their role.
-    ReplaceStart { owner: String, takes: Option<String> },
+    /// `takes` is who gets their role. `agreement` is the version of the
+    /// agreement it begins under: how long the wait is, and who may be
+    /// named, are that version's.
+    ReplaceStart { owner: String, takes: Option<String>, agreement: String },
     /// The owner in question says they can act after all.
     ReplaceCancel { start: String },
     /// The wait is over. `start` is the hash of the proposal that began it.
@@ -316,11 +318,12 @@ impl Proposal {
                 act.insert("event".into(), json!(event));
                 act.insert("agreement".into(), json!(agreement));
             }
-            Act::ReplaceStart { owner, takes } => {
+            Act::ReplaceStart { owner, takes, agreement } => {
                 act.insert("owner".into(), json!(owner));
                 if let Some(takes) = takes {
                     act.insert("takes".into(), json!(takes));
                 }
+                act.insert("agreement".into(), json!(agreement));
             }
             Act::ReplaceCancel { start } | Act::ReplaceFinish { start } => {
                 act.insert("start".into(), json!(start));
@@ -438,8 +441,8 @@ impl Proposal {
                 Act::Happened { agreement: hash_of(c, "agreement", what)?, event: c.get("event").and_then(Value::as_str).filter(|id| (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).ok_or(format!("{what} names no later stage of the agreement"))?.to_string() }
             }
             "replace_start" => {
-                let c = fields(&["owner", "takes"])?;
-                Act::ReplaceStart { owner: did(c, "owner", what)?, takes: maybe(c, "takes", || did(c, "takes", what))? }
+                let c = fields(&["owner", "takes", "agreement"])?;
+                Act::ReplaceStart { owner: did(c, "owner", what)?, takes: maybe(c, "takes", || did(c, "takes", what))?, agreement: hash_of(c, "agreement", what)? }
             }
             "replace_cancel" => Act::ReplaceCancel { start: hash_of(fields(&["start"])?, "start", what)? },
             "replace_finish" => Act::ReplaceFinish { start: hash_of(fields(&["start"])?, "start", what)? },

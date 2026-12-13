@@ -374,7 +374,8 @@
           "description": "An owner cannot act: the wait before they are replaced begins.",
           "required": [
             "act",
-            "owner"
+            "owner",
+            "agreement"
           ],
           "additionalProperties": false,
           "properties": {
@@ -386,6 +387,10 @@
             },
             "takes": {
               "$ref": "#/$defs/identity"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
             }
           }
         },
