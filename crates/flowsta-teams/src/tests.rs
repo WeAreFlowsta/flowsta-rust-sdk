@@ -2444,6 +2444,8 @@ fn a_later_stage_is_checked_when_the_agreement_is_written() {
     assert!(edited(&|stage| stage["when"] = json!({ "confirmed_by": "every_person" })).contains("when must be one of"));
     assert!(edited(&|stage| stage["id"] = json!("Two Words")).contains("needs a name"));
     assert!(edited(&|stage| stage["says"] = json!("  ")).contains("in words"));
+    // One sentence can name several things that change at once: it has room for that, and an end.
+    assert!(edited(&|stage| stage["says"] = json!("x".repeat(MAX_STAGE_SAYS + 1))).contains("in words"));
     assert!(edited(&|stage| stage["extra"] = json!(1)).contains("nothing else"));
     assert!(later_problem(json!([good(), good()])).contains("another stage too"));
     assert!(later_problem(json!([])).contains("1 to 8"));
