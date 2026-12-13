@@ -206,7 +206,8 @@
           "description": "The person who paused it, someone who may give roles and holds all that the AI holds, or someone who may change the agreement, lets the AI act again.",
           "required": [
             "act",
-            "ai"
+            "ai",
+            "agreement"
           ],
           "additionalProperties": false,
           "properties": {
@@ -215,6 +216,10 @@
             },
             "ai": {
               "$ref": "#/$defs/identity"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
             }
           }
         },
@@ -242,7 +247,8 @@
           "description": "The person who paused it, someone who may give roles and holds every power of the tool themselves, or someone who may change the agreement, lets the tool be used again.",
           "required": [
             "act",
-            "tool"
+            "tool",
+            "agreement"
           ],
           "additionalProperties": false,
           "properties": {
@@ -253,6 +259,10 @@
               "type": "string",
               "pattern": "^app:[a-z0-9._-]{1,64}(:[a-z0-9_]{1,40})?$",
               "description": "Everything an app does in the team (app:<the app's id>), or one tool or power of it (app:<the app's id>:<word>)."
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
             }
           }
         },
@@ -317,7 +327,8 @@
           "required": [
             "act",
             "ai",
-            "until"
+            "until",
+            "agreement"
           ],
           "additionalProperties": false,
           "properties": {
@@ -329,6 +340,10 @@
             },
             "until": {
               "$ref": "#/$defs/time"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
             }
           }
         },

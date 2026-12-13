@@ -1146,7 +1146,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 paused.paused = Some(Paused { by: by.to_string(), why: proposal.note.clone() });
             }
         }
-        Act::ResumeAi { ai } => {
+        Act::ResumeAi { ai, agreement } => {
+            // What it may do again is what this version of the agreement says.
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
             let paused = state.member(ai).and_then(|m| m.paused.as_ref()).ok_or("That is not a paused AI in the team.")?;
             let roles = state.member(ai).map(|m| m.roles.clone()).unwrap_or_default();
             if !state.may_resume(paused, by, |held| rules.covered(&roles, held)) {
@@ -1171,7 +1175,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             next.paused_tools.push((tool.clone(), Paused { by: by.to_string(), why: proposal.note.clone() }));
         }
-        Act::ResumeTool { tool } => {
+        Act::ResumeTool { tool, agreement } => {
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
             let (_, paused) = state.paused_tools.iter().find(|(have, _)| have == tool).ok_or("That tool is not paused in the team.")?;
             let stopped: Vec<&String> = rules.app_powers.iter().flat_map(|(_, held)| held.iter()).filter(|power| under(power, tool)).collect();
             if !state.may_resume(paused, by, |held| { let theirs = rules.app_may_of(held); stopped.iter().all(|power| theirs.contains(power)) }) {
@@ -1193,7 +1200,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             next.standing.retain(|s| !(s.member == *member && s.power == *power));
         }
-        Act::RenewAi { ai, until } => {
+        Act::RenewAi { ai, until, agreement } => {
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
             let target = state.member(ai).filter(|m| m.kind == Kind::Ai).ok_or("That is not an AI in the team.")?;
             if !state.answerers(target).iter().any(|answerer| answerer.did == by) && !state.is_owner(by) {
                 return Err("An AI's membership is renewed by a person who answers for it, or by an owner.".into());

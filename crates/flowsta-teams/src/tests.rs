@@ -110,6 +110,9 @@ fn named(state: &State, act: Act) -> Act {
     match act {
         Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement } if agreement.is_empty() => Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement: state.rules.hash.clone() },
         Act::GiveRole { member, role, agreement } if agreement.is_empty() => Act::GiveRole { member, role, agreement: state.rules.hash.clone() },
+        Act::ResumeAi { ai, agreement } if agreement.is_empty() => Act::ResumeAi { ai, agreement: state.rules.hash.clone() },
+        Act::ResumeTool { tool, agreement } if agreement.is_empty() => Act::ResumeTool { tool, agreement: state.rules.hash.clone() },
+        Act::RenewAi { ai, until, agreement } if agreement.is_empty() => Act::RenewAi { ai, until, agreement: state.rules.hash.clone() },
         other => other,
     }
 }
@@ -564,12 +567,21 @@ fn there_are_things_no_ai_holds() {
     let shown = paused.membership(&did(&BOT), T0).unwrap();
     assert!(shown.paused && shown.may.is_empty());
     // The person who paused it or an owner resumes it; nobody else.
-    assert!(go(&paused, &change(&paused, Act::ResumeAi { ai: did(&BOT) }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("resumed by"));
-    assert!(go(&paused, &change(&paused, Act::ResumeAi { ai: did(&BOT) }, &SAM, &[&SAM], &SAM)).unwrap().member(&did(&BOT)).unwrap().paused.is_none());
+    assert!(go(&paused, &change(&paused, Act::ResumeAi { ai: did(&BOT), agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("resumed by"));
+    assert!(go(&paused, &change(&paused, Act::ResumeAi { ai: did(&BOT), agreement: String::new() }, &SAM, &[&SAM], &SAM)).unwrap().member(&did(&BOT)).unwrap().paused.is_none());
+    // A resume or a renewal names the version of the agreement it is made under, and is refused under another.
+    let other = "ab".repeat(32);
+    assert!(go(&paused, &change(&paused, Act::ResumeAi { ai: did(&BOT), agreement: other.clone() }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("changed since this was proposed"));
+    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS, agreement: other.clone() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("changed since this was proposed"));
+    for act in [Act::ResumeAi { ai: did(&BOT), agreement: other.clone() }, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS, agreement: other.clone() }, Act::ResumeTool { tool: "app:your-own-ai".into(), agreement: other.clone() }] {
+        let mut bare = change(&paused, act, &SAM, &[&SAM], &SAM).proposal.to_value();
+        bare["change"].as_object_mut().unwrap().remove("agreement");
+        assert!(Proposal::from_value(&bare).is_err(), "it always names one");
+    }
     // A person renews it: the one it answers to, or an owner.
-    let renewed = go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS }, &ERIN, &[&ERIN], &ERIN)).unwrap();
+    let renewed = go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap();
     assert!(renewed.membership(&did(&BOT), T0 + 91 * DAY_MS).is_some());
-    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + DAY_MS }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("not later"));
+    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + DAY_MS, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("not later"));
 
     // When its person leaves or is removed, it goes with them.
     assert!(go(&with_ai, &change(&with_ai, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap().member(&did(&BOT)).is_none());
@@ -786,8 +798,8 @@ fn the_teams_own_ai_answers_to_a_role() {
     assert!(refused.contains("could do more than the person or the role it answers to"), "{refused}");
 
     // A holder of the role renews it; someone who does not hold it cannot.
-    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS }, &ERIN, &[&ERIN], &ERIN)).is_ok());
-    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("answers for it"));
+    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).is_ok());
+    assert!(go(&with_ai, &change(&with_ai, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS, agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("answers for it"));
     // Anyone in the team pauses it, as with any AI.
     let paused = go(&with_ai, &change(&with_ai, Act::PauseAi { ai: did(&BOT) }, &DANA, &[&DANA], &DANA)).unwrap();
     assert!(paused.membership(&did(&BOT), T0).unwrap().paused);
@@ -810,7 +822,7 @@ fn the_teams_own_ai_answers_to_a_role() {
         let bot = taken_over.member(&did(&BOT)).unwrap();
         assert_eq!(taken_over.answerers(bot).iter().map(|m| m.did.clone()).collect::<Vec<_>>(), [did(&DANA)]);
         assert_eq!(taken_over.membership(&did(&BOT), T0).unwrap().may, [May::Read]);
-        assert!(go(&taken_over, &change(&taken_over, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS }, &DANA, &[&DANA], &DANA)).is_ok());
+        assert!(go(&taken_over, &change(&taken_over, Act::RenewAi { ai: did(&BOT), until: T0 + 180 * DAY_MS, agreement: String::new() }, &DANA, &[&DANA], &DANA)).is_ok());
     }
     // A person's own AI is the other kind: it leaves with them.
     let own = go(&one, &change(&one, add_ai(&ERIN, "reader"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
@@ -1369,10 +1381,10 @@ fn a_change_reads_back_as_it_was_written() {
         Act::ChangeAgreement { document: agreement(&[&SAM], &[&ERIN], json!({})) },
         Act::EndTeam,
         Act::PauseAi { ai: did(&BOT) },
-        Act::ResumeAi { ai: did(&BOT) },
+        Act::ResumeAi { ai: did(&BOT), agreement: String::new() },
         Act::PauseTool { tool: "app:your-own-ai:gcloud".into() },
-        Act::ResumeTool { tool: "app:your-own-ai".into() },
-        Act::RenewAi { ai: did(&BOT), until: T0 + DAY_MS },
+        Act::ResumeTool { tool: "app:your-own-ai".into(), agreement: String::new() },
+        Act::RenewAi { ai: did(&BOT), until: T0 + DAY_MS, agreement: String::new() },
         Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)) },
         Act::ReplaceStart { owner: did(&SAM), takes: None },
         Act::ReplaceCancel { start: "ab".repeat(32) },
@@ -1771,15 +1783,15 @@ fn the_agreement_says_who_may_pause_an_ai_or_a_tool() {
     // poll app's vote).
     let paused = by(&with_ai, Act::PauseAi { ai: did(&BOT) }, &DANA).unwrap();
     for who in [&ERIN, &MIA] {
-        assert!(by(&paused, Act::ResumeAi { ai: did(&BOT) }, who).unwrap_err().contains("resumed by"));
+        assert!(by(&paused, Act::ResumeAi { ai: did(&BOT), agreement: String::new() }, who).unwrap_err().contains("resumed by"));
     }
     for who in [&DANA, &SAM] {
-        assert!(by(&paused, Act::ResumeAi { ai: did(&BOT) }, who).unwrap().member(&did(&BOT)).unwrap().paused.is_none());
+        assert!(by(&paused, Act::ResumeAi { ai: did(&BOT), agreement: String::new() }, who).unwrap().member(&did(&BOT)).unwrap().paused.is_none());
     }
     // The pauser is removed: the pause stands, and an owner lifts it.
     let gone = by(&paused, Act::Remove { member: did(&DANA) }, &SAM).unwrap();
     assert!(gone.member(&did(&BOT)).unwrap().paused.is_some());
-    assert!(by(&gone, Act::ResumeAi { ai: did(&BOT) }, &SAM).unwrap().member(&did(&BOT)).unwrap().paused.is_none());
+    assert!(by(&gone, Act::ResumeAi { ai: did(&BOT), agreement: String::new() }, &SAM).unwrap().member(&did(&BOT)).unwrap().paused.is_none());
     // An AI pauses nothing, another AI included.
     assert!(by(&with_ai, Act::PauseAi { ai: did(&BOT) }, &BOT).unwrap_err().contains("An AI proposed"), "an AI proposes no change");
 
@@ -1812,7 +1824,7 @@ fn the_agreement_says_who_may_pause_an_ai_or_a_tool() {
     // Resumed by Ned who paused it, by Mia who may give roles and holds
     // every power of it, by Sam; not by Dana, who holds it all but gives
     // no roles.
-    let resume = Act::ResumeTool { tool: "app:your-own-ai:gcloud".into() };
+    let resume = Act::ResumeTool { tool: "app:your-own-ai:gcloud".into(), agreement: String::new() };
     assert!(by(&stopped, resume.clone(), &DANA).unwrap_err().contains("resumed by"));
     for who in [&NED, &MIA, &SAM] {
         assert_eq!(by(&stopped, resume.clone(), who).unwrap().membership(&did(&DANA), T0).unwrap().app_may, [PROD, STAGING]);
@@ -1823,7 +1835,7 @@ fn the_agreement_says_who_may_pause_an_ai_or_a_tool() {
     assert!(one_left.tool_paused(PROD).is_some() && one_left.paused_tools.len() == 1);
     // Mia may give roles but holds no vote: the poll app is not hers to resume.
     let polls = by(&start, Act::PauseTool { tool: "app:proofpoll".into() }, &ERIN).unwrap();
-    assert!(by(&polls, Act::ResumeTool { tool: "app:proofpoll".into() }, &MIA).unwrap_err().contains("resumed by"));
+    assert!(by(&polls, Act::ResumeTool { tool: "app:proofpoll".into(), agreement: String::new() }, &MIA).unwrap_err().contains("resumed by"));
     // An AI pauses nothing, and while a tool is paused holds no part of it.
     assert!(by(&with_ai, Act::PauseTool { tool: "app:proofpoll".into() }, &BOT).unwrap_err().contains("An AI proposed"));
     assert_eq!(with_ai.membership(&did(&BOT), T0).unwrap().app_may, [VOTE, STAGING]);
@@ -2122,7 +2134,8 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     // Any pause ends it, and resuming does not bring it back.
     let paused = by(&allowed, Act::PauseTool { tool: "app:your-own-ai:gcloud".into() }, &ERIN, &[&ERIN]).unwrap();
     assert!(paused.standing.is_empty());
-    let resumed = by(&paused, Act::ResumeTool { tool: "app:your-own-ai:gcloud".into() }, &ERIN, &[&ERIN]).unwrap();
+    assert!(by(&paused, Act::ResumeTool { tool: "app:your-own-ai:gcloud".into(), agreement: "ab".repeat(32) }, &ERIN, &[&ERIN]).unwrap_err().contains("changed since this was proposed"));
+    let resumed = by(&paused, Act::ResumeTool { tool: "app:your-own-ai:gcloud".into(), agreement: String::new() }, &ERIN, &[&ERIN]).unwrap();
     assert_eq!(may(&resumed, &BOT, begins + HOUR_MS), (vec![STAGING.to_string()], vec![PROD.to_string()]));
     assert!(by(&allowed, Act::PauseAi { ai: did(&BOT) }, &MIA, &[&MIA]).unwrap().standing.is_empty());
     assert!(by(&paused, standing(8), &DANA, &[&DANA, &NED]).unwrap_err().contains("put again"));
