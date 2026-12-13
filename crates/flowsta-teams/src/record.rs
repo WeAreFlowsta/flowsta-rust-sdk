@@ -636,8 +636,10 @@ pub struct Progress {
     pub needed: usize,
     /// The people whose signature would still count.
     pub could_sign: Vec<String>,
-    /// People who must sign whatever the count: the person joining, or the
-    /// person an AI answers to.
+    /// People who must sign whatever the count: the person joining, the
+    /// person an AI answers to, or every person in the team for a new
+    /// version of an agreement that asks them all. Nobody is listed both
+    /// here and in `could_sign`.
     pub must_sign: Vec<String>,
     /// For the team's AI, which answers to a role: the people who hold
     /// that role, one of whom must sign. Empty once one has.
@@ -705,6 +707,16 @@ impl State {
         (have, needed, counts.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect())
     }
 
+    /// The people whose signature a new version of the agreement still
+    /// needs because the agreement asks every person for it
+    /// ([`Rules::a_new_agreement_needs_everyone`]). Empty when it does not.
+    fn everyone_for_a_new_agreement(&self, agreed: &[String]) -> Vec<String> {
+        if !self.rules.a_new_agreement_needs_everyone {
+            return Vec::new();
+        }
+        self.members.iter().filter(|member| member.kind == Kind::Person && !agreed.contains(&member.did)).map(|member| member.did.clone()).collect()
+    }
+
     /// Checks that enough of the people who may make this change are among
     /// `agreed`. A number larger than the people there are means all of them.
     fn enough(&self, act: &Act, agreed: &[String]) -> Result<(), String> {
@@ -749,6 +761,10 @@ impl State {
             Act::Add { kind: Kind::Ai, answers_to, .. } => answers_to.as_ref(),
             _ => None,
         };
+        if matches!(act, Act::ChangeAgreement { .. }) {
+            let must_sign = self.everyone_for_a_new_agreement(agreed);
+            return Progress { have, needed, could_sign: could_sign.into_iter().filter(|did| !must_sign.contains(did)).collect(), must_sign, one_must_sign: Vec::new() };
+        }
         let one_of: Vec<String> = match act {
             Act::Add { kind: Kind::Ai, answers_to: None, answers_to_role: Some(role), .. } => self.role_holders(role).iter().map(|m| m.did.clone()).collect(),
             _ => Vec::new(),
@@ -1054,6 +1070,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 }
             }
             state.enough(&proposal.act, &agreed)?;
+            let missing = state.everyone_for_a_new_agreement(&agreed);
+            if !missing.is_empty() {
+                return Err(format!("Under this team's agreement every person in it signs a new version. {} of them {} not.", missing.len(), if missing.len() == 1 { "has" } else { "have" }));
+            }
             if new.if_an_owner_cannot_act != rules.if_an_owner_cannot_act {
                 next.replacing.clear();
             }
