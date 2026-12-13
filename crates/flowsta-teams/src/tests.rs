@@ -779,8 +779,14 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
     assert_eq!(go(&start, &change(&start, renamed.clone(), &SAM, &[&SAM], &SAM)).unwrap_err(), "Under this team's agreement every person in it signs a new version. 2 of them have not.");
     assert!(go(&start, &change(&start, renamed.clone(), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("1 of them has not."));
     // The members' signatures do not stand in for the owner's.
-    let without_the_owner = go(&start, &change(&start, renamed.clone(), &SAM, &[&DANA, &ERIN], &SAM)).unwrap_err();
-    assert!(!without_the_owner.contains("every person"), "{without_the_owner}");
+    {
+        let (document, _, two) = team(&[&SAM, &NED], &[&DANA, &ERIN], json!({ "a_new_agreement_needs": "every_person" }));
+        let mut next = document.clone();
+        next["replaces"] = json!(two.rules.hash);
+        next["title"] = json!("Acme Ltd");
+        let refused = go(&two, &change(&two, Act::ChangeAgreement { document: next }, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err();
+        assert!(refused.contains("1 of 2 signed"), "{refused}");
+    }
     let progress = start.progress(&renamed, &[did(&SAM)]);
     assert_eq!((progress.have, progress.needed, progress.must_sign.clone(), progress.complete()), (1, 1, vec![did(&DANA), did(&ERIN)], false));
     let changed = go(&start, &change(&start, renamed.clone(), &SAM, &[&SAM, &DANA, &ERIN], &ERIN)).unwrap();
@@ -796,6 +802,22 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
     // Someone who has left is not asked.
     let two = go(&start, &change(&start, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap();
     assert!(go(&two, &change(&two, renamed, &SAM, &[&SAM, &DANA], &SAM)).is_ok());
+    // Adding the line is not a tightening one owner makes alone, and neither is taking it out.
+    {
+        let (document, _, three) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "tighten": 1 } }));
+        let mut next = document.clone();
+        next["replaces"] = json!(three.rules.hash);
+        next["blocks"][2]["custom"]["a_new_agreement_needs"] = json!("every_person");
+        assert!(go(&three, &change(&three, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    }
+    // It is refused where a person could hold a role nobody may remove.
+    {
+        let mut stuck = document.clone();
+        stuck["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "sign"]);
+        stuck["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "remove_member", "give_role", "change_agreement", "end_team", "read", "contribute"]);
+        let problems = crate::rules::rules(&stuck).unwrap_err();
+        assert!(problems.iter().any(|problem| problem.to_string().contains("nobody may remove")), "{problems:?}");
+    }
     // Without the line the count alone decides, as before; and it takes one value.
     let (plain, _, without) = team(&[&SAM], &[&DANA], json!({}));
     assert!(!without.rules.a_new_agreement_needs_everyone);

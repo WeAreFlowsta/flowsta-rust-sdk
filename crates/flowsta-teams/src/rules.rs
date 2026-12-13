@@ -458,6 +458,16 @@ impl Rules {
         roles.iter().all(|role| self.may(role.as_ref()).iter().all(|may| theirs.contains(may)) && self.app_may(role.as_ref()).iter().all(|may| their_apps.contains(may)))
     }
 
+    /// True when, for every role, some role that may remove a member
+    /// holds every power of it: so nobody is in the team whom no one
+    /// could remove. An agreement that asks every person to sign a new
+    /// version must be so, or one person who never answers could neither
+    /// be removed nor have the rules changed around them.
+    pub fn everyone_can_be_removed(&self) -> bool {
+        let removers: Vec<String> = self.roles.iter().filter(|(_, may)| may.contains(&May::RemoveMember)).map(|(role, _)| role.clone()).collect();
+        self.roles.iter().all(|(role, _)| removers.iter().any(|remover| self.covered(&[role], std::slice::from_ref(remover))))
+    }
+
     /// True when the role holds only what an AI can be given.
     pub fn open_to_an_ai(&self, role: &str) -> bool {
         self.has_role(role) && self.may(role).iter().all(|may| may.open_to_an_ai()) && self.app_may(role).iter().all(|may| self.open_to_ais.contains(may))
@@ -489,7 +499,9 @@ impl Rules {
             && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
             && May::ALL.into_iter().all(|may| at_least(self.needed(may), new.needed(may)))
             && at_least(self.needed_to_tighten(), new.needed_to_tighten())
-            && (new.a_new_agreement_needs_everyone || !self.a_new_agreement_needs_everyone)
+            // Adding it hands every person a say they did not have, and
+            // taking it out takes one away: neither only takes powers away.
+            && self.a_new_agreement_needs_everyone == new.a_new_agreement_needs_everyone
             && self.if_an_owner_cannot_act == new.if_an_owner_cannot_act
             && self.added == new.added
             && self.received == new.received
@@ -648,7 +660,11 @@ pub type Founders = Vec<(String, Vec<String>)>;
 /// they signed change. It gives nobody the power to change the
 /// agreement: only those whose role holds it propose a new version and
 /// are counted. One person who does not answer holds every new version
-/// back until they sign, leave or are removed.
+/// back until they sign, leave or are removed; so an agreement that says
+/// it must let some role remove a holder of any role. A later stage
+/// states the line again, or it no longer holds from that stage on.
+/// Adding the line or taking it out is never a change that only takes
+/// powers away.
 ///
 /// **A team's agreement is never silent.** All three blocks are required,
 /// and nothing has a default: `who_may` states how many must sign each of
@@ -1098,6 +1114,9 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     limits.sort();
     let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
+    if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
+        return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
+    }
     if let Some((stages, at)) = later_written {
         let mut problems = Vec::new();
         match stages.as_array().filter(|list| !list.is_empty() && list.len() <= MAX_LATER) {
@@ -1200,8 +1219,13 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     if !base.roles.iter().any(|(role, may)| may.contains(&May::ChangeAgreement) && then.may(role).contains(&May::ChangeAgreement)) {
         return Err("takes changing the agreement away from every role that starts with it. At least one of them keeps it, so the team always has an owner.".into());
     }
+    if then.a_new_agreement_needs_everyone && !then.everyone_can_be_removed() {
+        return Err(NOT_REMOVABLE.into());
+    }
     Ok(Later { id, when, says, then })
 }
+
+const NOT_REMOVABLE: &str = "asks every person to sign a new version of the agreement while some role could be held by a person nobody may remove. Give a role that may remove members every power the other roles hold, so that someone who never answers can be removed.";
 
 /// The agreement of a group with no setup: one role, `member`, held by
 /// everyone, who may each invite, read and contribute. Two members remove

@@ -177,7 +177,7 @@
           }
         },
         "a_new_agreement_needs": {
-          "description": "Optional. With \"every_person\", a new version of the agreement needs the signature of every person in the team beside the count for change_agreement. It gives nobody the power to change the agreement: only those whose role holds it propose a new version and are counted. Left out, the count alone decides.",
+          "description": "Optional. With \"every_person\", a new version of the agreement needs the signature of every person in the team beside the count for change_agreement. It gives nobody the power to change the agreement: only those whose role holds it propose a new version and are counted. Left out, the count alone decides. A later stage states it again or it no longer holds from that stage on. An agreement that says it must let some role that may remove members hold every power of every role, so that a person who never answers can be removed.",
           "enum": [
             "every_person"
           ]
