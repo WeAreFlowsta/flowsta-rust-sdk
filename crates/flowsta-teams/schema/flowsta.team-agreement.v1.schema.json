@@ -53,9 +53,16 @@
         },
         {
           "const": "all"
+        },
+        {
+          "enum": [
+            "more_than_half",
+            "two_thirds",
+            "three_quarters"
+          ]
         }
       ],
-      "description": "How many of the people whose role may do it must sign. A number larger than the people there are means all of them."
+      "description": "How many of the people whose role may do it must sign: a number, \"all\", or a share of them as they are on the day (more than half; at least two thirds; at least three quarters). A number larger than the people there are means all of them."
     },
     "roles": {
       "description": "The custom member of the roles block: each role's name and what it may do.",
@@ -336,7 +343,7 @@
                         "description": "Who confirms that something outside the team has happened: \"every_person\", or roles and people by name. Those who confirm are people in the team: a person named who is not a member has no say until they are one. A role named is one that may change the agreement, from the start and under every stage listed before this one. An AI never confirms."
                       },
                       "needed": {
-                        "description": "How many of them: a whole number from 1, or \"all\". Never made smaller when few can confirm. With people alone named, no more than there are of them, and \"all\" is every one of them, in the team or not. \"all\" of roles or of every person is those in the team at the time.",
+                        "description": "How many of them: a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\"). A number is never made smaller when few can confirm. With people alone named, no more than there are of them, and \"all\" is every one of them, in the team or not. \"all\" of roles or of every person is those in the team at the time.",
                         "oneOf": [
                           {
                             "type": "integer",
@@ -345,6 +352,13 @@
                           },
                           {
                             "const": "all"
+                          },
+                          {
+                            "enum": [
+                              "more_than_half",
+                              "two_thirds",
+                              "three_quarters"
+                            ]
                           }
                         ]
                       }
@@ -519,9 +533,16 @@
                 },
                 {
                   "const": "all"
+                },
+                {
+                  "enum": [
+                    "more_than_half",
+                    "two_thirds",
+                    "three_quarters"
+                  ]
                 }
               ],
-              "description": "How many of them must say yes. The number is never made smaller: where fewer people can say yes than it asks for, nobody's yes is enough until the team changes who can."
+              "description": "How many of them must say yes: a number, \"all\", or a share of those who can say yes as they are on the day. The number is never made smaller: where fewer people can say yes than it asks for, nobody's yes is enough until the team changes who can."
             },
             "those_who_answer": {
               "enum": [

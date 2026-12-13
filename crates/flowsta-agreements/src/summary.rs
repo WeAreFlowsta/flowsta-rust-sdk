@@ -85,6 +85,7 @@ fn who(who: &Who, agreement: &Agreement) -> String {
         Needed::Count(n) if holders == 1 && n == 1 => format!("the {roles}"),
         Needed::Count(1) => format!("any one of those who are {roles}"),
         Needed::Count(n) => format!("{n} of the {holders} who are {roles}"),
+        Needed::Share(share) => format!("{} of the {holders} who are {roles}", share.of(holders)),
     }
 }
 

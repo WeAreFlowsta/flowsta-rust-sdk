@@ -463,8 +463,12 @@ impl Rules {
         // A count that only one of the two states is about a power no
         // role holds there: the roles themselves are compared below.
         let at_least = |old: Option<Needed>, new: Option<Needed>| match (old, new) {
-            (Some(Needed::All), Some(Needed::Count(_))) => false,
+            (Some(Needed::All), Some(Needed::Count(_) | Needed::Share(_))) => false,
             (Some(Needed::Count(old)), Some(Needed::Count(new))) => new >= old,
+            (Some(Needed::Share(old)), Some(Needed::Share(new))) => new >= old,
+            // A number and a share cannot be compared: which is more
+            // depends on how many people there are on the day.
+            (Some(Needed::Count(_)), Some(Needed::Share(_))) | (Some(Needed::Share(_)), Some(Needed::Count(_))) => false,
             _ => true,
         };
         self.title == new.title
@@ -534,7 +538,7 @@ fn how_of(value: &Value) -> Result<How, String> {
     if yes_from.is_empty() || yes_from.len() != listed || listed > MAX_ROLES {
         return Err("does not say who can say yes: \"yes_from\" must list the roles whose people can, at least one, each once.".into());
     }
-    let needed = ask.get("needed").and_then(needed_of).ok_or("does not say how many must say yes: \"needed\" must be a whole number from 1, or \"all\".")?;
+    let needed = ask.get("needed").and_then(needed_of).ok_or("does not say how many must say yes: \"needed\" must be a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\").")?;
     let those_who_answer = match ask.get("those_who_answer").and_then(Value::as_str) {
         Some("may") => ThoseWhoAnswer::May,
         Some("at_most_one") => ThoseWhoAnswer::AtMostOne,
@@ -591,6 +595,7 @@ fn counted_in_words(may: May) -> &'static str {
 fn needed_of(value: &Value) -> Option<Needed> {
     match value {
         Value::String(all) if all == "all" => Some(Needed::All),
+        Value::String(share) => format::Share::parse(share).map(Needed::Share),
         Value::Number(n) => n.as_u64().filter(|n| (1..=MAX_MEMBERS as u64).contains(n)).map(|n| Needed::Count(n as u32)),
         _ => None,
     }
@@ -864,7 +869,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                         None if !known => say(&mut problems, format!("{at}.needed.{key}"), format!("is not a kind of change. The kinds are: tighten, {}.", May::ALL.map(May::as_str).join(", "))),
                                         None => {
                                             unread.push(format!("needed.{key}"));
-                                            say(&mut problems, format!("{at}.needed.{key}"), "must be a whole number from 1, or \"all\".")
+                                            say(&mut problems, format!("{at}.needed.{key}"), "must be a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\").")
                                         }
                                     }
                                 }
@@ -948,11 +953,11 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     for may in COUNTED {
         let key = format!("needed.{}", may.as_str());
         if roles.iter().any(|(_, can)| can.contains(&may)) && !needed.iter().any(|(have, _)| have == may.as_str()) && asked(&key) {
-            say(&mut problems, place("who_may", &key), format!("is missing. A role here may {}, so the agreement says how many of the people who may must sign it: a whole number from 1, or \"all\".", counted_in_words(may)));
+            say(&mut problems, place("who_may", &key), format!("is missing. A role here may {}, so the agreement says how many of the people who may must sign it: a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\").", counted_in_words(may)));
         }
     }
     if roles.iter().any(|(_, can)| can.contains(&May::ChangeAgreement)) && !needed.iter().any(|(have, _)| have == "tighten") && asked("needed.tighten") {
-        say(&mut problems, place("who_may", "needed.tighten"), "is missing. Say how many must sign a change to the agreement that only takes powers away: a whole number from 1, or \"all\".");
+        say(&mut problems, place("who_may", "needed.tighten"), "is missing. Say how many must sign a change to the agreement that only takes powers away: a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\").");
     }
     if if_an_owner_cannot_act.is_none() && asked("if_an_owner_cannot_act") {
         say(&mut problems, place("who_may", "if_an_owner_cannot_act"), format!("is missing. Say what happens when an owner cannot act: {OWNER_CHOICES}."));
@@ -1130,7 +1135,7 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
                     return Err(format!("when.confirmed_by names the role {role}, which the agreement does not have."));
                 }
             }
-            let needed = when.get("needed").and_then(needed_of).ok_or("when.needed must be how many of them confirm: a whole number from 1, or \"all\".")?;
+            let needed = when.get("needed").and_then(needed_of).ok_or("when.needed must be how many of them confirm: a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\").")?;
             // With people alone named, more than there are of them could
             // never be reached.
             if let (WhoMayPause::Named { roles, people }, Needed::Count(count)) = (&by, needed) {

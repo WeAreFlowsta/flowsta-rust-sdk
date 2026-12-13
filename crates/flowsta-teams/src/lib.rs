@@ -19,7 +19,9 @@
 //!
 //! - **Who may do what is the agreement's, enforced here.** [`rules`]
 //!   reads each role's powers from a closed list ([`May`]) and how many
-//!   must sign each kind of change. [`apply`] refuses a change its signers
+//!   must sign each kind of change: a number, all of them, or a share
+//!   (more than half, two thirds, three quarters) of the people who may,
+//!   as they are on the day. [`apply`] refuses a change its signers
 //!   could not make. Nobody gives, or takes away, a role that may do more
 //!   than their own under the rules in force.
 //! - **A member holds one or more roles** and may do whatever any of them
