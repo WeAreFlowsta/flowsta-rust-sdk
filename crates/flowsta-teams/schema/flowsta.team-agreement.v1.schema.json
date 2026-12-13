@@ -176,6 +176,12 @@
             }
           }
         },
+        "a_new_agreement_needs": {
+          "description": "Optional. With \"every_person\", a new version of the agreement needs the signature of every person in the team beside the count for change_agreement. It gives nobody the power to change the agreement: only those whose role holds it propose a new version and are counted. Left out, the count alone decides.",
+          "enum": [
+            "every_person"
+          ]
+        },
         "if_an_owner_cannot_act": {
           "description": "Required. An owner is anyone who may change the agreement. A team always has an owner, so the agreement says who takes over when one cannot act: the other owners after a wait, or a named person after a wait. The wait is measured by the network's time for its changes.",
           "oneOf": [

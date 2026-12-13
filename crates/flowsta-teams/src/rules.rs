@@ -339,6 +339,12 @@ pub struct Rules {
     /// How many must sign for a kind of change, as the agreement states.
     /// `tighten` is a change of agreement that only takes powers away.
     needed: Vec<(String, Needed)>,
+    /// A new version of the agreement also needs the signature of every
+    /// person in the team, whatever role they hold: beside the count
+    /// among those who may change it, never in place of it. It gives
+    /// nobody the power to change the agreement. False unless the
+    /// agreement says so (`who_may.custom.a_new_agreement_needs`).
+    pub a_new_agreement_needs_everyone: bool,
     pub if_an_owner_cannot_act: IfAnOwnerCannotAct,
     /// What becomes of what a person added, when they leave or are removed.
     pub added: Added,
@@ -483,6 +489,7 @@ impl Rules {
             && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
             && May::ALL.into_iter().all(|may| at_least(self.needed(may), new.needed(may)))
             && at_least(self.needed_to_tighten(), new.needed_to_tighten())
+            && (new.a_new_agreement_needs_everyone || !self.a_new_agreement_needs_everyone)
             && self.if_an_owner_cannot_act == new.if_an_owner_cannot_act
             && self.added == new.added
             && self.received == new.received
@@ -634,6 +641,15 @@ pub type Founders = Vec<(String, Vec<String>)>;
 /// The `parties` block names the people who start the team, each under
 /// the role or roles they hold.
 ///
+/// `who_may` may also say `"a_new_agreement_needs": "every_person"`: a
+/// new version of the agreement then needs the signature of every
+/// person in the team beside the count for `change_agreement`. It is for
+/// a team run by a few whose members are still asked before the rules
+/// they signed change. It gives nobody the power to change the
+/// agreement: only those whose role holds it propose a new version and
+/// are counted. One person who does not answer holds every new version
+/// back until they sign, leave or are removed.
+///
 /// **A team's agreement is never silent.** All three blocks are required,
 /// and nothing has a default: `who_may` states how many must sign each of
 /// the [`COUNTED`] kinds of change that some role may make, how many must
@@ -658,6 +674,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut open_to_ais: Vec<String> = Vec::new();
     let mut needed: Vec<(String, Needed)> = Vec::new();
     let mut if_an_owner_cannot_act: Option<IfAnOwnerCannotAct> = None;
+    let mut a_new_agreement_needs_everyone = false;
     let mut added: Option<Added> = None;
     let mut received: Option<Rights> = None;
     let mut when_ended: Option<Rights> = None;
@@ -775,7 +792,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "if_an_owner_cannot_act", "pause", "how", "limits", "later"], &mut problems);
+                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_an_owner_cannot_act", "pause", "how", "limits", "later"], &mut problems);
                         if let Some(stages) = custom.get("later") {
                             later_written = Some((stages.clone(), format!("{at}.later")));
                         }
@@ -875,6 +892,14 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 }
                             }
                             Some(_) => say(&mut problems, format!("{at}.needed"), "must be an object: a kind of change, and how many must sign it."),
+                        }
+                        match custom.get("a_new_agreement_needs") {
+                            None => {}
+                            Some(Value::String(who)) if who == "every_person" => a_new_agreement_needs_everyone = true,
+                            Some(_) => {
+                                unread.push("a_new_agreement_needs".into());
+                                say(&mut problems, format!("{at}.a_new_agreement_needs"), "must be \"every_person\": a new version of the agreement then also needs the signature of every person in the team. Leave it out when the count for change_agreement alone decides.")
+                            }
                         }
                         match custom.get("if_an_owner_cannot_act") {
                             None => {}
@@ -1071,7 +1096,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_an_owner_cannot_act, added, received, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if let Some((stages, at)) = later_written {
         let mut problems = Vec::new();

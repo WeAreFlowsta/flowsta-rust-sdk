@@ -705,6 +705,16 @@ impl State {
         (have, needed, counts.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect())
     }
 
+    /// The people whose signature a new version of the agreement still
+    /// needs because the agreement asks every person for it
+    /// ([`Rules::a_new_agreement_needs_everyone`]). Empty when it does not.
+    fn everyone_for_a_new_agreement(&self, agreed: &[String]) -> Vec<String> {
+        if !self.rules.a_new_agreement_needs_everyone {
+            return Vec::new();
+        }
+        self.members.iter().filter(|member| member.kind == Kind::Person && !agreed.contains(&member.did)).map(|member| member.did.clone()).collect()
+    }
+
     /// Checks that enough of the people who may make this change are among
     /// `agreed`. A number larger than the people there are means all of them.
     fn enough(&self, act: &Act, agreed: &[String]) -> Result<(), String> {
@@ -749,6 +759,9 @@ impl State {
             Act::Add { kind: Kind::Ai, answers_to, .. } => answers_to.as_ref(),
             _ => None,
         };
+        if matches!(act, Act::ChangeAgreement { .. }) {
+            return Progress { have, needed, could_sign, must_sign: self.everyone_for_a_new_agreement(agreed), one_must_sign: Vec::new() };
+        }
         let one_of: Vec<String> = match act {
             Act::Add { kind: Kind::Ai, answers_to: None, answers_to_role: Some(role), .. } => self.role_holders(role).iter().map(|m| m.did.clone()).collect(),
             _ => Vec::new(),
@@ -1054,6 +1067,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 }
             }
             state.enough(&proposal.act, &agreed)?;
+            let missing = state.everyone_for_a_new_agreement(&agreed);
+            if !missing.is_empty() {
+                return Err(format!("Under this team's agreement every person in it signs a new version. {} of them {} not.", missing.len(), if missing.len() == 1 { "has" } else { "have" }));
+            }
             if new.if_an_owner_cannot_act != rules.if_an_owner_cannot_act {
                 next.replacing.clear();
             }
