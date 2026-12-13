@@ -104,11 +104,12 @@ fn team(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> (Value, 
 
 /// A change proposed by `by`, signed by `signers`, placed by `placer` after
 /// the state's last change.
-/// An add made under the team's agreement as it stands, unless it
-/// already names a version.
+/// An add or a role given, made under the team's agreement as it
+/// stands, unless it already names a version.
 fn named(state: &State, act: Act) -> Act {
     match act {
         Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement } if agreement.is_empty() => Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement: state.rules.hash.clone() },
+        Act::GiveRole { member, role, agreement } if agreement.is_empty() => Act::GiveRole { member, role, agreement: state.rules.hash.clone() },
         other => other,
     }
 }
@@ -141,7 +142,7 @@ fn add_team_ai(answers_to_role: &str, role: &str) -> Act {
 }
 
 fn give(member: &[u8; 32], role: &str) -> Act {
-    Act::GiveRole { member: did(member), role: role.into() }
+    Act::GiveRole { member: did(member), role: role.into(), agreement: String::new() }
 }
 
 fn take(member: &[u8; 32], role: &str) -> Act {
@@ -360,7 +361,7 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     // Ned accepts an invite made under the agreement as it stands.
     let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED);
     assert!(go(&start, &invite).is_ok());
-    // Before it is placed, the owner changes the agreement: Erin, a member, may now end the team.
+    // Before it is placed, the owner changes the agreement: a member may now invite people.
     let mut next = document.clone();
     next["replaces"] = json!(start.rules.hash);
     next["made_by"] = json!(did(&SAM));
@@ -378,6 +379,23 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     let mut bare = invite.proposal.to_value();
     bare["change"].as_object_mut().unwrap().remove("agreement");
     assert!(Proposal::from_value(&bare).is_err());
+    // A role given is the role as that version describes it: signed under one version, it is not placed under another.
+    let given = change(&start, give(&ERIN, "owner"), &SAM, &[&SAM], &SAM);
+    assert!(go(&start, &given).is_ok());
+    let late = Entry { previous: changed.head.clone(), number: changed.number + 1, placed: sign(&ERIN, &place_text(&changed.team, &given.proposal.hash(), &changed.head, changed.number + 1, &did(&ERIN), T0 + 20_000), T0 + 20_000), ..given.clone() };
+    assert!(go(&changed, &late).unwrap_err().contains("changed since this was proposed"));
+
+    // A wait to replace an owner was begun under one version: a new version ends it, even with that rule unchanged.
+    let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
+    let waiting = go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)) }, &DANA, &[&DANA], &DANA)).unwrap();
+    assert_eq!(waiting.replacing.len(), 1);
+    let mut next = document.clone();
+    next["replaces"] = json!(waiting.rules.hash);
+    next["made_by"] = json!(did(&DANA));
+    next["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
+    with_says(&mut next);
+    let changed = go(&waiting, &change(&waiting, Act::ChangeAgreement { document: next }, &DANA, &[&DANA, &SAM], &DANA)).expect("both owners change it");
+    assert_eq!((changed.rules.if_an_owner_cannot_act == waiting.rules.if_an_owner_cannot_act, changed.replacing.len()), (true, 0));
 }
 
 #[test]
@@ -2702,7 +2720,7 @@ fn a_count_can_be_a_share_of_the_people_who_may_as_they_are_on_the_day() {
         document["blocks"][1]["custom"]["roles"]["member"] = json!(["give_role", "read", "contribute"]);
         let state = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN, &NED, &MIA]), &NoRecords).unwrap();
         // Five people may give a role, and only the two owners may give the owner's: more than half of those two is both.
-        let make_owner = Act::GiveRole { member: did(&ERIN), role: "owner".into() };
+        let make_owner = Act::GiveRole { member: did(&ERIN), role: "owner".into(), agreement: String::new() };
         assert_eq!((state.progress(&make_owner, &[did(&SAM)]).have, state.progress(&make_owner, &[did(&SAM)]).needed), (1, 2));
         assert!(go(&state, &change(&state, make_owner.clone(), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
         assert!(go(&state, &change(&state, make_owner, &SAM, &[&SAM, &NED, &MIA], &SAM)).unwrap_err().contains("1 of 2 signed"), "a member's signature does not count toward giving a role above their own");

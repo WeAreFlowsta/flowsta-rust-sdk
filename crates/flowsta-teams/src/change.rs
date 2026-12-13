@@ -52,8 +52,10 @@ pub enum Act {
     Remove { member: String },
     /// Whoever proposes it leaves.
     Leave,
-    /// A member is given one more role, beside those they hold.
-    GiveRole { member: String, role: String },
+    /// A member is given one more role, beside those they hold. It names
+    /// the version of the agreement it is made under, as an add does:
+    /// the role is the one that version describes.
+    GiveRole { member: String, role: String, agreement: String },
     /// A role is taken away from a member who holds more than one. Anyone
     /// gives up a role of their own by proposing this about themselves.
     TakeRole { member: String, role: String },
@@ -264,7 +266,12 @@ impl Proposal {
             Act::Remove { member } => {
                 act.insert("member".into(), json!(member));
             }
-            Act::GiveRole { member, role } | Act::TakeRole { member, role } => {
+            Act::GiveRole { member, role, agreement } => {
+                act.insert("member".into(), json!(member));
+                act.insert("role".into(), json!(role));
+                act.insert("agreement".into(), json!(agreement));
+            }
+            Act::TakeRole { member, role } => {
                 act.insert("member".into(), json!(member));
                 act.insert("role".into(), json!(role));
             }
@@ -380,8 +387,8 @@ impl Proposal {
             "remove" => Act::Remove { member: did(fields(&["member"])?, "member", what)? },
             "leave" => fields(&[]).map(|_| Act::Leave)?,
             "give_role" => {
-                let c = fields(&["member", "role"])?;
-                Act::GiveRole { member: did(c, "member", what)?, role: role(c, "role")? }
+                let c = fields(&["member", "role", "agreement"])?;
+                Act::GiveRole { member: did(c, "member", what)?, role: role(c, "role")?, agreement: hash_of(c, "agreement", what)? }
             }
             "take_role" => {
                 let c = fields(&["member", "role"])?;

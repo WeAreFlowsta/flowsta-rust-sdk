@@ -987,7 +987,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("You are the last person able to add members. Hand your role on first.".into());
             }
         }
-        Act::GiveRole { member, role } => {
+        Act::GiveRole { member, role, agreement } => {
+            // The role given is the one this version of the agreement describes.
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
             let target = state.member(member).ok_or("They are not in the team.")?;
             if !rules.has_role(role) {
                 return Err(format!("The team has no role called {role}."));
@@ -1079,9 +1083,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if !missing.is_empty() {
                 return Err(format!("Under this team's agreement every person in it signs a new version. {} of them {} not.", missing.len(), if missing.len() == 1 { "has" } else { "have" }));
             }
-            if new.if_an_owner_cannot_act != rules.if_an_owner_cannot_act {
-                next.replacing.clear();
-            }
+            // A wait to replace an owner was started under the version
+            // before: whoever is to take over, who may not be in the team
+            // yet, agreed to that one. It is started again under this one.
+            next.replacing.clear();
             // A pause of a tool no role holds any more goes with it, so the
             // tool does not come back already paused under a later agreement.
             next.paused_tools.retain(|(tool, _)| new.app_powers.iter().any(|(_, held)| held.iter().any(|power| under(power, tool))));
