@@ -1406,7 +1406,10 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
             Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, When::From(_))),
             _ => false,
         };
-        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
+        // Before it, someone leaving or being removed: whoever is on the
+        // way out does not get a date or a replacement through at the
+        // point where they go.
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
         holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };
