@@ -96,6 +96,9 @@ impl Pause {
 
 /// The longest the words for a power of an app's own.
 pub const MAX_SAYS: usize = 200;
+/// The longest the one sentence of a later stage may be: it can name
+/// several things that change at once.
+pub const MAX_STAGE_SAYS: usize = 500;
 /// The latest moment a stage's date may name: the largest whole number
 /// every reader of JSON keeps exactly.
 pub const MAX_MOMENT: u64 = (1 << 53) - 1;
@@ -1167,7 +1170,7 @@ const WHEN_SHAPE: &str = "{\"from\": a moment in milliseconds since 1970}, {\"pe
 fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, String> {
     let stage = stage.as_object().filter(|stage| stage.keys().all(|key| ["id", "when", "says", "blocks"].contains(&key.as_str()))).ok_or(format!("must be {LATER_SHAPE}, and nothing else."))?;
     let id = stage.get("id").and_then(Value::as_str).filter(|id| (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).ok_or("needs a name: \"id\", 1 to 40 of a to z, 0 to 9 and _.")?.to_string();
-    let says = stage.get("says").and_then(Value::as_str).filter(|text| !text.trim().is_empty() && format::text_problem(text, MAX_SAYS, false).is_none()).ok_or(format!("must say in words what happens and what then holds: \"says\", one line, at most {MAX_SAYS} characters."))?.to_string();
+    let says = stage.get("says").and_then(Value::as_str).filter(|text| !text.trim().is_empty() && format::text_problem(text, MAX_STAGE_SAYS, false).is_none()).ok_or(format!("must say in words what happens and what then holds: \"says\", one line, at most {MAX_STAGE_SAYS} characters."))?.to_string();
     let when = stage.get("when").and_then(Value::as_object).ok_or(format!("must say what brings it into force: \"when\" is {WHEN_SHAPE}."))?;
     let when = match (when.get("from"), when.get("people"), when.get("confirmed_by")) {
         (Some(moment), None, None) if when.len() == 1 => When::From(moment.as_u64().filter(|ms| (1..=MAX_MOMENT).contains(ms)).ok_or("when.from must be a moment in milliseconds since 1970.")?),
