@@ -53,6 +53,18 @@
 //!   longer comes ([`State::to_come`]). A stage is held to what a new
 //!   agreement is held to, and a new version of the agreement starts its
 //!   own stages.
+//! - **What depends on the agreement's words names the version it was
+//!   signed under.** Someone added, a role given, an AI's renewal, the
+//!   start of a wait to replace an owner and a stage said to have come
+//!   each carry the hash of the agreement version, and are refused under
+//!   another. A resume carries where the team stood when it was written
+//!   ([`State::asks_from`]), so it lifts the pause its signer saw and
+//!   nothing later. A later stage of the same version does not change the
+//!   hash: its words were in the document that was signed. Removing
+//!   someone, taking a role away, ending the team and a pause name no
+//!   version: what they do is the same under any, and the signatures
+//!   gathered for them count under the version in force when they are
+//!   placed.
 //! - **Leaving is in the rules from the start,** and the same however
 //!   someone goes: whether the team keeps what they added and whether they
 //!   may keep a copy ([`Added`]), and whether they may keep what they had

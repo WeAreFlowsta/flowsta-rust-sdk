@@ -113,6 +113,7 @@ fn named(state: &State, act: Act) -> Act {
         Act::ResumeAi { ai, since } if since.is_empty() => Act::ResumeAi { ai, since: state.asks_from.clone() },
         Act::ResumeTool { tool, since } if since.is_empty() => Act::ResumeTool { tool, since: state.asks_from.clone() },
         Act::RenewAi { ai, until, agreement } if agreement.is_empty() => Act::RenewAi { ai, until, agreement: state.rules.hash.clone() },
+        Act::ReplaceStart { owner, takes, agreement } if agreement.is_empty() => Act::ReplaceStart { owner, takes, agreement: state.rules.hash.clone() },
         other => other,
     }
 }
@@ -390,7 +391,7 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
 
     // A wait to replace an owner was begun under one version: a new version ends it, even with that rule unchanged.
     let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let waiting = go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)) }, &DANA, &[&DANA], &DANA)).unwrap();
+    let waiting = go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap();
     assert_eq!(waiting.replacing.len(), 1);
     let mut next = document.clone();
     next["replaces"] = json!(waiting.rules.hash);
@@ -399,6 +400,13 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     with_says(&mut next);
     let changed = go(&waiting, &change(&waiting, Act::ChangeAgreement { document: next }, &DANA, &[&DANA, &SAM], &DANA)).expect("both owners change it");
     assert_eq!((changed.rules.if_an_owner_cannot_act == waiting.rules.if_an_owner_cannot_act, changed.replacing.len()), (true, 0));
+    // A wait begins under the version its proposer read: one written under the earlier version does not begin under this one.
+    let begin = |under: &State| change(&changed, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: under.rules.hash.clone() }, &DANA, &[&DANA], &DANA);
+    assert!(go(&changed, &begin(&start)).unwrap_err().contains("changed since this was proposed"));
+    assert_eq!(go(&changed, &begin(&changed)).unwrap().replacing.len(), 1);
+    let mut bare = begin(&changed).proposal.to_value();
+    bare["change"].as_object_mut().unwrap().remove("agreement");
+    assert!(Proposal::from_value(&bare).is_err());
 }
 
 #[test]
@@ -1147,14 +1155,14 @@ fn an_owner_who_cannot_act_is_replaced_by_each_of_the_two_choices() {
 
     // Choice 1: the other owners, after 30 days by the network's time.
     let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)) }, &DANA, &[&DANA], &DANA);
+    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
     assert_eq!(waiting.replacing.len(), 1);
     assert!(waiting.is_owner(&did(&SAM)), "nothing changes while the wait runs");
     // Only another owner begins it, once.
-    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("Another owner"));
-    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("Another owner"));
-    assert!(go(&waiting, &change(&waiting, Act::ReplaceStart { owner: did(&SAM), takes: None }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("already begun"));
+    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("Another owner"));
+    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("Another owner"));
+    assert!(go(&waiting, &change(&waiting, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("already begun"));
 
     let start_hash = begin.proposal.hash();
     let finish = change(&waiting, Act::ReplaceFinish { start: start_hash.clone() }, &DANA, &[&DANA], &DANA);
@@ -1181,8 +1189,8 @@ fn an_owner_who_cannot_act_is_replaced_by_each_of_the_two_choices() {
 
     // Choice 2: a named person, who is not in the team, takes over a team with one owner.
     let (_, _, start) = team(&[&SAM], &[&ERIN], json!({ "if_an_owner_cannot_act": { "named": did(&NED), "after_days": 7 } }));
-    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("names begins this"));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &NED, &[&NED], &NED);
+    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("names begins this"));
+    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &NED, &[&NED], &NED);
     let waiting = go(&start, &begin).unwrap();
     assert_eq!(waiting.replacing[0].takes, Some(did(&NED)));
     let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &NED, &[&NED], &NED);
@@ -1318,7 +1326,7 @@ fn a_change_can_be_taken_back_until_it_is_in_the_history() {
 #[test]
 fn an_owner_saying_they_can_act_is_not_beaten_by_a_change_placed_beside_it() {
     let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &DANA, &[&DANA], &DANA);
+    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
     let cancel = change(&waiting, Act::ReplaceCancel { start: begin.proposal.hash() }, &SAM, &[&SAM], &SAM);
     // Dana, who began the wait, places other changes at the same point,
@@ -1339,7 +1347,7 @@ fn an_owner_saying_they_can_act_is_not_beaten_by_a_change_placed_beside_it() {
 #[test]
 fn a_change_that_rests_on_the_networks_time_is_not_pushed_aside_by_one_made_meanwhile() {
     let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None }, &DANA, &[&DANA], &DANA);
+    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
     let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &DANA, &[&DANA], &DANA);
     let times = [(begin.hash(), T0), (finish.hash(), T0 + 31 * DAY_MS)];
@@ -1399,8 +1407,8 @@ fn a_change_reads_back_as_it_was_written() {
         Act::PauseTool { tool: "app:your-own-ai:gcloud".into() },
         Act::ResumeTool { tool: "app:your-own-ai".into(), since: String::new() },
         Act::RenewAi { ai: did(&BOT), until: T0 + DAY_MS, agreement: String::new() },
-        Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)) },
-        Act::ReplaceStart { owner: did(&SAM), takes: None },
+        Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() },
+        Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() },
         Act::ReplaceCancel { start: "ab".repeat(32) },
         Act::ReplaceFinish { start: "ab".repeat(32) },
         Act::TakeBack { proposal: "ab".repeat(32) },
