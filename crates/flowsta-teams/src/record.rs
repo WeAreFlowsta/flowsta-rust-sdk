@@ -782,6 +782,7 @@ impl State {
 }
 
 const NO_ANSWERER: &str = "An AI is in a team under a person in the team who answers for it, or under a role whose holders do.";
+const RESUME_IS_OLD: &str = "Something in the team changed since this resume was written: a pause, someone or a role taken away, or the agreement. Resume it again as the team stands now.";
 const NOT_A_TOOL: &str = "That names no tool: \"app:<the app's id>\" for everything an app does in the team, or \"app:<the app's id>:<the tool's id>\" for one tool.";
 const NOT_AN_AI: &str = "An AI cannot hold this. No AI can own a team, change or end its agreement, add or remove members, give roles, sign for the team, or decide what is kept or deleted.";
 
@@ -1146,7 +1147,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 paused.paused = Some(Paused { by: by.to_string(), why: proposal.note.clone() });
             }
         }
-        Act::ResumeAi { ai } => {
+        Act::ResumeAi { ai, since } => {
+            // It lifts the pause its signer saw, under the agreement as it stood then.
+            if *since != state.asks_from {
+                return Err(RESUME_IS_OLD.into());
+            }
             let paused = state.member(ai).and_then(|m| m.paused.as_ref()).ok_or("That is not a paused AI in the team.")?;
             let roles = state.member(ai).map(|m| m.roles.clone()).unwrap_or_default();
             if !state.may_resume(paused, by, |held| rules.covered(&roles, held)) {
@@ -1171,7 +1176,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             next.paused_tools.push((tool.clone(), Paused { by: by.to_string(), why: proposal.note.clone() }));
         }
-        Act::ResumeTool { tool } => {
+        Act::ResumeTool { tool, since } => {
+            if *since != state.asks_from {
+                return Err(RESUME_IS_OLD.into());
+            }
             let (_, paused) = state.paused_tools.iter().find(|(have, _)| have == tool).ok_or("That tool is not paused in the team.")?;
             let stopped: Vec<&String> = rules.app_powers.iter().flat_map(|(_, held)| held.iter()).filter(|power| under(power, tool)).collect();
             if !state.may_resume(paused, by, |held| { let theirs = rules.app_may_of(held); stopped.iter().all(|power| theirs.contains(power)) }) {
@@ -1193,7 +1201,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             next.standing.retain(|s| !(s.member == *member && s.power == *power));
         }
-        Act::RenewAi { ai, until } => {
+        Act::RenewAi { ai, until, agreement } => {
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
             let target = state.member(ai).filter(|m| m.kind == Kind::Ai).ok_or("That is not an AI in the team.")?;
             if !state.answerers(target).iter().any(|answerer| answerer.did == by) && !state.is_owner(by) {
                 return Err("An AI's membership is renewed by a person who answers for it, or by an owner.".into());
