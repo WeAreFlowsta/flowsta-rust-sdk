@@ -66,16 +66,16 @@ pub enum Act {
     /// team. Those who answer for the AI, and whoever may change the
     /// agreement, always can.
     PauseAi { ai: String },
-    /// `agreement` is the hash of the version of the agreement it is
-    /// resumed under: what the AI may do is what that version says.
-    ResumeAi { ai: String, agreement: String },
+    /// `since` is [`crate::State::asks_from`] as whoever resumes it reads
+    /// it: a resume lifts the pause they saw, under the agreement as it
+    /// stood then, and nothing that came after.
+    ResumeAi { ai: String, since: String },
     /// The same for a tool: nobody uses it, or any part of it, until it is
     /// resumed. `tool` is everything an app does in the team
     /// (`app:<the app's id>`) or one tool of it.
     PauseTool { tool: String },
-    /// `agreement`: as for an AI, the version whose powers the tool is
-    /// resumed with.
-    ResumeTool { tool: String, agreement: String },
+    /// `since`: as for an AI.
+    ResumeTool { tool: String, since: String },
     /// A yes that stands until `until` in place of a yes each time, for
     /// one member's use of one power held by asking. Signed by as many of
     /// the people who can say yes as an ask takes, where the agreement
@@ -286,16 +286,16 @@ impl Proposal {
             Act::PauseAi { ai } => {
                 act.insert("ai".into(), json!(ai));
             }
-            Act::ResumeAi { ai, agreement } => {
+            Act::ResumeAi { ai, since } => {
                 act.insert("ai".into(), json!(ai));
-                act.insert("agreement".into(), json!(agreement));
+                act.insert("since".into(), json!(since));
             }
             Act::PauseTool { tool } => {
                 act.insert("tool".into(), json!(tool));
             }
-            Act::ResumeTool { tool, agreement } => {
+            Act::ResumeTool { tool, since } => {
                 act.insert("tool".into(), json!(tool));
-                act.insert("agreement".into(), json!(agreement));
+                act.insert("since".into(), json!(since));
             }
             Act::StandingYes { member, power, until, since } => {
                 act.insert("member".into(), json!(member));
@@ -415,13 +415,13 @@ impl Proposal {
             "end_team" => fields(&[]).map(|_| Act::EndTeam)?,
             "pause_ai" => Act::PauseAi { ai: did(fields(&["ai"])?, "ai", what)? },
             "resume_ai" => {
-                let c = fields(&["ai", "agreement"])?;
-                Act::ResumeAi { ai: did(c, "ai", what)?, agreement: hash_of(c, "agreement", what)? }
+                let c = fields(&["ai", "since"])?;
+                Act::ResumeAi { ai: did(c, "ai", what)?, since: hash_of(c, "since", what)? }
             }
             "pause_tool" | "resume_tool" => {
-                let c = fields(if name == "pause_tool" { &["tool"] } else { &["tool", "agreement"] })?;
+                let c = fields(if name == "pause_tool" { &["tool"] } else { &["tool", "since"] })?;
                 let tool = c.get("tool").and_then(Value::as_str).filter(|tool| crate::rules::is_tool(tool)).ok_or(format!("{what} names no tool (\"app:<the app's id>\" or \"app:<the app's id>:<the tool's id>\")"))?.to_string();
-                if name == "pause_tool" { Act::PauseTool { tool } } else { Act::ResumeTool { tool, agreement: hash_of(c, "agreement", what)? } }
+                if name == "pause_tool" { Act::PauseTool { tool } } else { Act::ResumeTool { tool, since: hash_of(c, "since", what)? } }
             }
             "standing_yes" | "end_standing_yes" => {
                 let c = fields(if name == "standing_yes" { &["member", "power", "until", "since"] } else { &["member", "power"] })?;

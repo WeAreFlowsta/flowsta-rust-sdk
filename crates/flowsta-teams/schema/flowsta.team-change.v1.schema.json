@@ -207,7 +207,7 @@
           "required": [
             "act",
             "ai",
-            "agreement"
+            "since"
           ],
           "additionalProperties": false,
           "properties": {
@@ -217,9 +217,9 @@
             "ai": {
               "$ref": "#/$defs/identity"
             },
-            "agreement": {
+            "since": {
               "$ref": "#/$defs/hash",
-              "description": "The version of the team's agreement this is made under. It is refused under any other."
+              "description": "Where the team's asks count from, as whoever resumes it reads it: the hash of the last pause, resume, removal, role taken away or new agreement. It lifts the pause its signer saw and is refused after anything later."
             }
           }
         },
@@ -248,7 +248,7 @@
           "required": [
             "act",
             "tool",
-            "agreement"
+            "since"
           ],
           "additionalProperties": false,
           "properties": {
@@ -260,9 +260,9 @@
               "pattern": "^app:[a-z0-9._-]{1,64}(:[a-z0-9_]{1,40})?$",
               "description": "Everything an app does in the team (app:<the app's id>), or one tool or power of it (app:<the app's id>:<word>)."
             },
-            "agreement": {
+            "since": {
               "$ref": "#/$defs/hash",
-              "description": "The version of the team's agreement this is made under. It is refused under any other."
+              "description": "Where the team's asks count from, as whoever resumes it reads it: the hash of the last pause, resume, removal, role taken away or new agreement. It lifts the pause its signer saw and is refused after anything later."
             }
           }
         },
