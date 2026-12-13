@@ -77,7 +77,7 @@ pub enum Held<'a> {
 pub struct Replacing {
     /// The hash of the proposal that began it.
     pub start: String,
-    /// The hash of that change as placed: what its public seal is found by.
+    /// The hash of that change as placed: what its time from the network is found by.
     pub entry: String,
     pub owner: String,
     pub takes: Option<String>,
@@ -807,14 +807,14 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
 /// apply. Nothing here trusts the Vault that wrote the change: who may do
 /// what, how many must sign and what no AI can hold are all checked here.
 ///
-/// `sealed` gives the public time of the seal of a placed change, by its
-/// hash. It is asked when a wait is being measured (an owner who cannot
-/// act) and when a change says a stage's date has come: a record's own
-/// time is its writer's, so a wait runs between two public seals and a
-/// date is read from one. Every reader must get the same time for the
-/// same change, or they would disagree on the team: give the time of
-/// one seal, chosen the same way everywhere (the earliest), and `None`
-/// until it is found.
+/// `sealed` gives the network's time for a placed change, by its hash: a
+/// time that clocks other than its writer's stand behind. It is asked
+/// when a wait is being measured (an owner who cannot act) and when a
+/// change says a stage's date has come: a record's own time is its
+/// writer's, so a wait runs between two such times and a date is read
+/// from one. Every reader must get the same time for the same change, or
+/// they would disagree on the team: give a time worked out the same way
+/// everywhere from what every reader holds, and `None` until it is found.
 pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<State, String> {
     let proposal = &entry.proposal;
     let hash = proposal.hash();
@@ -1084,7 +1084,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 When::People(_) => return Err("That comes into force by itself, once the team has that many people.".into()),
                 When::From(moment) => {
                     let Some(now) = sealed(&entry.hash()) else {
-                        return Err("A date is read from the public seal of the change that says it has come, and that seal has not been found.".into());
+                        return Err("A date is read from the network's time for the change that says it has come, and that time has not been found.".into());
                     };
                     if now < *moment {
                         return Err("That date has not come.".into());
@@ -1214,7 +1214,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("Whoever began the wait, or another owner, finishes it.".into());
             }
             let (Some(began), Some(now)) = (sealed(&wait.entry), sealed(&entry.hash())) else {
-                return Err("The wait is measured between two public seals, and one of them has not been found.".into());
+                return Err("The wait is measured by the network's time for its changes, and one of those times has not been found.".into());
             };
             if now < began.saturating_add(u64::from(wait.days) * DAY_MS) {
                 return Err(format!("The wait of {} days is not over.", wait.days));
@@ -1395,7 +1395,11 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         }
         // Counted: the people in the team at this point, each once.
         let vouched = |hash: &str| vouchers.iter().find(|(have, _)| have == hash).map_or(0, |(_, people)| people.iter().filter(|did| state.person(did).is_some()).count());
-        holds.sort_by(|a, b| (std::cmp::Reverse(vouched(&a.0)), !a.1.proposal.act.reduces_trust(), &a.0).cmp(&(std::cmp::Reverse(vouched(&b.0)), !b.1.proposal.act.reduces_trust(), &b.0)));
+        // Among those vouched for alike, an owner saying they can act goes
+        // before anything else: whoever began the wait cannot place another
+        // change beside the cancel and have it set aside.
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !entry.proposal.act.reduces_trust(), hash.to_string());
+        holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };
         for (hash, other, _) in holds {

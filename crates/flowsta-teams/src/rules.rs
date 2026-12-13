@@ -282,7 +282,7 @@ pub const COUNTED: [May; 6] = [May::AddMember, May::RemoveMember, May::GiveRole,
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum When {
     /// From this moment, in milliseconds since 1970. A person in the team
-    /// says it has come, and the public seal of that change is the clock:
+    /// says it has come, and the network's time for that change is the clock:
     /// nobody's own.
     From(u64),
     /// Once the team has this many people. It comes into force by itself,

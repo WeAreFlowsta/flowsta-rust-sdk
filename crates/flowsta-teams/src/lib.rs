@@ -42,7 +42,7 @@
 //! - **An agreement may say what changes later, and when.** Stages
 //!   ([`Later`]) are rules everyone signed at the start that come into
 //!   force when something happens ([`When`]): a date, read from the
-//!   public seal of the change that says it has come
+//!   network's time for the change that says it has come
 //!   ([`Act::Happened`]); the team reaching a number of people, which
 //!   takes effect by itself with the change that brings it there (so
 //!   whoever may add a member decides when); or the people the agreement
@@ -126,8 +126,9 @@
 //! - **A team is never left unable to go on.** A change that would leave
 //!   no person able to add members is refused. The last person leaving
 //!   ends the team.
-//! - **A wait is measured between public seals,** never by a record's own
-//!   time (an owner who cannot act: [`Act::ReplaceStart`]).
+//! - **A wait is measured by the network's time for its changes,** never
+//!   by a record's own time (an owner who cannot act:
+//!   [`Act::ReplaceStart`]).
 //!
 //! # What is signed
 //!
