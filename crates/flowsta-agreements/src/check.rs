@@ -94,6 +94,8 @@ pub enum Needed {
 }
 
 /// A share of a group of people: a closed list, each with one meaning.
+/// They are listed from the smallest to the largest, and that order is
+/// relied on: a team's agreement is tightened by moving to a later one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Share {
     /// More than half: 2 of 2, 2 of 3, 3 of 4, 3 of 5.

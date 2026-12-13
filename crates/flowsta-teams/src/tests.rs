@@ -1994,6 +1994,12 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     let to_all = asked(&everyone, &BOT, PROD, at);
     assert!(check_ask(&everyone, &to_all, &[yes(&everyone, &to_all, &DANA, false, at + 1), yes(&everyone, &to_all, &NED, false, at + 1)], now, &NoRecords).is_ok());
     assert!(check_ask(&everyone, &to_all, &[yes(&everyone, &to_all, &DANA, false, at + 1), yes(&everyone, &to_all, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("1 of 2"));
+    // A share is of everyone else too: Erin's yes can be one of those counted and is never required.
+    let most = team_that_asks("at_most_one", &|document| document["blocks"][2]["custom"]["how"]["helper"][PROD]["needed"] = json!("three_quarters")).unwrap();
+    let to_most = asked(&most, &BOT, PROD, at);
+    assert!(check_ask(&most, &to_most, &[yes(&most, &to_most, &DANA, false, at + 1), yes(&most, &to_most, &NED, false, at + 1)], now, &NoRecords).is_ok());
+    assert!(check_ask(&most, &to_most, &[yes(&most, &to_most, &DANA, false, at + 1), yes(&most, &to_most, &ERIN, false, at + 1)], now, &NoRecords).is_ok());
+    assert!(check_ask(&most, &to_most, &[yes(&most, &to_most, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("1 of 2"));
     // An owner who answers for the AI does not say yes alone to its ask, unless their yes counts like anyone's.
     for (choice, alone) in [("may_not", false), ("at_most_one", false), ("may", true)] {
         let team = team_that_asks(choice, &|_| ()).unwrap();
@@ -2518,6 +2524,23 @@ fn a_count_can_be_a_share_of_the_people_who_may_as_they_are_on_the_day() {
     assert!(go(&start, &change(&start, remove(&ERIN), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
     // The one being removed is not among those counted: two thirds of the two others is both.
     assert!(go(&start, &change(&start, remove(&NED), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    // Half of four do not become more than half by removing one of the others first.
+    {
+        let (_, _, four) = team(&[&SAM, &DANA, &NED, &MIA], &[], json!({ "needed": { "remove_member": "more_than_half", "change_agreement": "more_than_half" } }));
+        assert!(go(&four, &change(&four, remove(&MIA), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("2 of 3 signed"), "more than half of four is three, whoever it is about");
+        assert!(go(&four, &change(&four, remove(&MIA), &SAM, &[&SAM, &DANA, &NED], &SAM)).is_ok());
+    }
+    // Where only some holders' signatures count for a change, the share is of those.
+    {
+        let mut document = agreement(&[&SAM, &DANA], &[&ERIN, &NED, &MIA], json!({ "needed": { "give_role": "more_than_half" } }));
+        document["blocks"][1]["custom"]["roles"]["member"] = json!(["give_role", "read", "contribute"]);
+        let state = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN, &NED, &MIA]), &NoRecords).unwrap();
+        // Five people may give a role, and only the two owners may give the owner's: more than half of those two is both.
+        let make_owner = Act::GiveRole { member: did(&ERIN), role: "owner".into() };
+        assert_eq!((state.progress(&make_owner, &[did(&SAM)]).have, state.progress(&make_owner, &[did(&SAM)]).needed), (1, 2));
+        assert!(go(&state, &change(&state, make_owner.clone(), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
+        assert!(go(&state, &change(&state, make_owner, &SAM, &[&SAM, &NED, &MIA], &SAM)).unwrap_err().contains("1 of 2 signed"), "a member's signature does not count toward giving a role above their own");
+    }
     // The share is of the people there are on the day: with a fourth owner, more than half is three.
     let four = go(&start, &change(&start, add(&MIA, "owner"), &SAM, &[&SAM, &MIA], &SAM)).unwrap();
     let again = {

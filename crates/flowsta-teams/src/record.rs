@@ -332,7 +332,13 @@ impl State {
         // yes than the agreement asks for, nobody's yes is enough, and
         // the team changes who can.
         // A share is of the people who can say yes, as they are now.
-        let needed = rule.needed.of(could);
+        // Where at most one yes may come from those who answer for the
+        // AI, the share is of everyone else, as "all" is: their yes can
+        // be one of those counted and is never required.
+        let needed = match (rule.needed, rule.those_who_answer) {
+            (Needed::Share(share), ThoseWhoAnswer::AtMostOne) if !others.is_empty() => share.of(others.len()),
+            (needed, _) => needed.of(could),
+        };
         (counted, needed, all)
     }
 
@@ -687,9 +693,18 @@ impl State {
     }
 
     fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
-        let holders: Vec<&Member> = self.holders(ask.may).into_iter().filter(|m| Some(m.did.as_str()) != ask.except).collect();
-        let needed = ask.needed.of(holders.len()).min(holders.len());
+        let everyone = self.holders(ask.may);
+        let holders: Vec<&Member> = everyone.iter().copied().filter(|m| Some(m.did.as_str()) != ask.except).collect();
         let counts: Vec<&&Member> = holders.iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).collect();
+        let needed = match ask.needed {
+            // A share is of the people whose signature counts for this
+            // change, the one it is about included: leaving them out of
+            // the number would let exactly half remove someone and so
+            // become more than half. They cannot sign it, so it is never
+            // more than the others.
+            Needed::Share(share) => share.of(everyone.iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).count()).min(counts.len()),
+            needed => needed.of(holders.len()).min(holders.len()),
+        };
         let have = counts.iter().filter(|m| agreed.contains(&m.did)).count();
         (have, needed, counts.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect())
     }
