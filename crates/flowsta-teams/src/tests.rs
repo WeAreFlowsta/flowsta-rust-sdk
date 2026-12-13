@@ -1994,12 +1994,14 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     let to_all = asked(&everyone, &BOT, PROD, at);
     assert!(check_ask(&everyone, &to_all, &[yes(&everyone, &to_all, &DANA, false, at + 1), yes(&everyone, &to_all, &NED, false, at + 1)], now, &NoRecords).is_ok());
     assert!(check_ask(&everyone, &to_all, &[yes(&everyone, &to_all, &DANA, false, at + 1), yes(&everyone, &to_all, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("1 of 2"));
-    // A share is of everyone else too: Erin's yes can be one of those counted and is never required.
+    // A share is of everyone else too: Erin's yes is not required, and does not stand in for one of theirs.
     let most = team_that_asks("at_most_one", &|document| document["blocks"][2]["custom"]["how"]["helper"][PROD]["needed"] = json!("three_quarters")).unwrap();
     let to_most = asked(&most, &BOT, PROD, at);
     assert!(check_ask(&most, &to_most, &[yes(&most, &to_most, &DANA, false, at + 1), yes(&most, &to_most, &NED, false, at + 1)], now, &NoRecords).is_ok());
-    assert!(check_ask(&most, &to_most, &[yes(&most, &to_most, &DANA, false, at + 1), yes(&most, &to_most, &ERIN, false, at + 1)], now, &NoRecords).is_ok());
-    assert!(check_ask(&most, &to_most, &[yes(&most, &to_most, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("1 of 2"));
+    assert!(check_ask(&most, &to_most, &[yes(&most, &to_most, &DANA, false, at + 1), yes(&most, &to_most, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("1 of 2"));
+    let half = team_that_asks("at_most_one", &|document| document["blocks"][2]["custom"]["how"]["helper"][PROD]["needed"] = json!("more_than_half")).unwrap();
+    let to_half = asked(&half, &BOT, PROD, at);
+    assert!(check_ask(&half, &to_half, &[yes(&half, &to_half, &DANA, false, at + 1), yes(&half, &to_half, &ERIN, false, at + 1)], now, &NoRecords).unwrap_err().contains("1 of 2"));
     // An owner who answers for the AI does not say yes alone to its ask, unless their yes counts like anyone's.
     for (choice, alone) in [("may_not", false), ("at_most_one", false), ("may", true)] {
         let team = team_that_asks(choice, &|_| ()).unwrap();

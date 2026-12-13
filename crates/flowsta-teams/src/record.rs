@@ -317,10 +317,12 @@ impl State {
                 all.extend(theirs.iter().map(|m| m.did.clone()));
             }
             // One of the yeses may be theirs. Where everyone must say
-            // yes, that is everyone else: theirs is not required, and
-            // counts only when there is nobody else.
+            // yes, or a share of them, that is of everyone else: theirs
+            // is not required, and counts only when there is nobody
+            // else. Counting it toward a share of the others would let
+            // fewer of them decide than the agreement says.
             ThoseWhoAnswer::AtMostOne => {
-                if rule.needed != Needed::All || others.is_empty() {
+                if matches!(rule.needed, Needed::Count(_)) || others.is_empty() {
                     counted.extend(said(&theirs).into_iter().take(1));
                     could += theirs.len().min(1);
                     all.extend(theirs.iter().map(|m| m.did.clone()));
@@ -331,14 +333,8 @@ impl State {
         // A count is never made smaller here: where fewer people can say
         // yes than the agreement asks for, nobody's yes is enough, and
         // the team changes who can.
-        // A share is of the people who can say yes, as they are now.
-        // Where at most one yes may come from those who answer for the
-        // AI, the share is of everyone else, as "all" is: their yes can
-        // be one of those counted and is never required.
-        let needed = match (rule.needed, rule.those_who_answer) {
-            (Needed::Share(share), ThoseWhoAnswer::AtMostOne) if !others.is_empty() => share.of(others.len()),
-            (needed, _) => needed.of(could),
-        };
+        // A share is of the people whose yes can count, as they are now.
+        let needed = rule.needed.of(could);
         (counted, needed, all)
     }
 
