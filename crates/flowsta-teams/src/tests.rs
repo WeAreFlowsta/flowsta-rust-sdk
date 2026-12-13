@@ -1219,6 +1219,17 @@ fn a_change_that_rests_on_the_networks_time_is_not_pushed_aside_by_one_made_mean
     let cancel = change(&waiting, Act::ReplaceCancel { start: begin.proposal.hash() }, &SAM, &[&SAM], &SAM);
     let record = read(&document, &records, &[begin.clone(), finish.clone(), cancel.clone()], &[], &NoRecords, &sealed_at(&times)).unwrap();
     assert!(record.state.replacing.is_empty() && record.state.is_owner(&did(&SAM)));
+    // Someone removed at the same point goes first, even when they vouch
+    // for the end of the wait themselves: Dana, on the way out, does not
+    // get the replacement through.
+    let removal = change(&waiting, Act::Remove { member: did(&DANA) }, &SAM, &[&SAM], &SAM);
+    let at = T0 + 40 * DAY_MS;
+    let note = |by: &[u8; 32], of: &Entry| Head { team: start.team.clone(), number: 2, head: of.hash(), signed: sign(by, &head_text(&start.team, 2, &of.hash(), &did(by), at), at) };
+    for heads in [vec![], vec![note(&DANA, &finish), note(&SAM, &removal)]] {
+        let record = read(&document, &records, &[begin.clone(), finish.clone(), removal.clone()], &heads, &NoRecords, &sealed_at(&times)).unwrap();
+        assert_eq!(record.applied.last().map(|applied| applied.hash.clone()), Some(removal.hash()));
+        assert!(record.state.member(&did(&DANA)).is_none() && record.state.is_owner(&did(&SAM)));
+    }
     // A note for the other change still outweighs it: what people's
     // devices have vouched for is not undone by a time found later.
     let beside = change(&waiting, Act::TakeBack { proposal: "ab".repeat(32) }, &ERIN, &[&ERIN], &ERIN);
