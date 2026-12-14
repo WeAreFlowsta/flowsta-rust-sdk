@@ -230,6 +230,101 @@ pub async fn space(vault: &VaultClient, team: &str) -> Result<Space, TeamsError>
     ask_space(vault, team).await
 }
 
+/// The kind of member someone is in a team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Person,
+    Ai,
+}
+
+/// What the Vault says of one identity your app asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    /// The identity asked about, as its `did:flowsta:` id.
+    pub did: String,
+    /// A person or an AI in the team. `None` for anyone else.
+    pub kind: Option<Kind>,
+    /// The powers the team's agreement lets them act on in this app.
+    pub can: Vec<String>,
+}
+
+/// What the person's Vault says of identities your app met in a team's
+/// space, as it reads the team's history now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    /// The team's id.
+    pub team: String,
+    /// Which of the team's homes this was read from.
+    pub generation: u32,
+    /// The team has ended: nothing new is done in it.
+    pub ended: bool,
+    /// This app's tools that are paused in the team now.
+    pub paused: Vec<String>,
+    /// One for each identity asked about, in the order asked.
+    pub members: Vec<Member>,
+}
+
+impl Checked {
+    /// What the Vault said of `did`, if it was asked about.
+    pub fn member(&self, did: &str) -> Option<&Member> {
+        self.members.iter().find(|one| one.did == did)
+    }
+
+    /// True when `did` is a person in the team.
+    pub fn is_person(&self, did: &str) -> bool {
+        self.member(did).is_some_and(|one| one.kind == Some(Kind::Person))
+    }
+
+    /// True when `did` may do `power` now: they are in the team, its
+    /// agreement gives the power to a role they hold, the team has not
+    /// ended, and the tool the power belongs to is not paused.
+    pub fn can(&self, did: &str, power: &str) -> bool {
+        let tool = power.split(':').take(3).collect::<Vec<_>>().join(":");
+        !self.ended && !self.paused.contains(&tool) && self.member(did).is_some_and(|one| one.kind.is_some() && one.can.iter().any(|may| may == power))
+    }
+}
+
+/// Ask the person's Vault about identities your app met in a team's
+/// space: whether each is in the team, as a person or an AI, and what the
+/// team's agreement lets them do in this app.
+///
+/// A team's space is a network anyone holding its seed can write to, and
+/// your app's network cannot read the team's history. So before your app
+/// shows or counts what someone else wrote there, it asks the Vault of
+/// the person in front of it, which holds the team's signed history and
+/// checks it. Every member's Vault reads the same history, so every
+/// member's copy of your app reaches the same answer.
+///
+/// `team` is the id [`teams`] gives; `who` is 200 identities at most. The
+/// Vault answers only about the identities named: it gives no app the
+/// team's list of members.
+pub async fn check(vault: &VaultClient, team: &str, who: &[String]) -> Result<Checked, TeamsError> {
+    let url = format!("{}/team-check", vault.base_url().await);
+    let resp = vault.post(&url, serde_json::json!({ "team": team, "who": who })).timeout(Duration::from_secs(30)).send().await.map_err(|_| TeamsError::VaultNotFound)?;
+    let status = resp.status();
+    let body = resp.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+    if !status.is_success() {
+        return Err(refusal(status, &body));
+    }
+    let texts = |value: &serde_json::Value| value.as_array().map(|all| all.iter().filter_map(|one| one.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+    let Some(members) = body["members"].as_array() else {
+        return Err(TeamsError::Other("the Vault's answer held no members".into()));
+    };
+    let members = members
+        .iter()
+        .map(|one| Member {
+            did: one["did"].as_str().unwrap_or("").to_string(),
+            kind: match one["kind"].as_str() {
+                Some("person") => Some(Kind::Person),
+                Some("ai") => Some(Kind::Ai),
+                _ => None,
+            },
+            can: texts(&one["can"]),
+        })
+        .collect();
+    Ok(Checked { team: body["team"].as_str().unwrap_or(team).to_string(), generation: body["generation"].as_u64().unwrap_or(0) as u32, ended: body["ended"].as_bool().unwrap_or(false), paused: texts(&body["paused"]), members })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +397,37 @@ mod tests {
         // A POST says which app it is from in its body.
         let seen = &vault.seen_on("/team-space")[0];
         assert_eq!((seen.method.as_str(), &seen.body["team"], &seen.body["client_id"], &seen.body["link_token"]), ("POST", &json!("uhCkkTeam"), &json!("flowsta_app_1"), &json!("tok-1")));
+    }
+
+    #[tokio::test]
+    async fn the_vault_says_who_in_a_team_may_do_what() {
+        let vault = vault_with(|_| {
+            (
+                200,
+                json!({ "team": "uhCkkTeam", "generation": 3, "ended": false, "paused": ["app:polls:notes"], "members": [
+                    { "did": "did:flowsta:sam", "kind": "person", "can": ["app:polls:polls:create", "app:polls:polls:vote", "app:polls:notes:pin"] },
+                    { "did": "did:flowsta:helper", "kind": "ai", "can": ["app:polls:polls:vote"] },
+                    { "did": "did:flowsta:stranger", "kind": null, "can": [] },
+                ] }),
+            )
+        });
+        let client = client_for(&vault);
+        client.set_link_token(Some("tok-1".into()));
+        let who = ["did:flowsta:sam".to_string(), "did:flowsta:helper".to_string(), "did:flowsta:stranger".to_string()];
+        let got = check(&client, "uhCkkTeam", &who).await.unwrap();
+        assert_eq!((got.team.as_str(), got.generation, got.members.len()), ("uhCkkTeam", 3, 3));
+        assert!(got.can("did:flowsta:sam", "app:polls:polls:create") && got.is_person("did:flowsta:sam"));
+        assert!(!got.can("did:flowsta:sam", "app:polls:notes:pin"), "a paused tool is held by nobody");
+        assert!(got.can("did:flowsta:helper", "app:polls:polls:vote") && !got.is_person("did:flowsta:helper"));
+        assert!(!got.can("did:flowsta:helper", "app:polls:polls:create"));
+        assert!(!got.can("did:flowsta:stranger", "app:polls:polls:vote") && !got.is_person("did:flowsta:stranger"));
+        assert!(!got.can("did:flowsta:never-asked", "app:polls:polls:vote"));
+        assert!(!Checked { ended: true, ..got.clone() }.can("did:flowsta:sam", "app:polls:polls:create"), "nothing is done in a team that has ended");
+        let seen = &vault.seen_on("/team-check")[0];
+        assert_eq!((seen.method.as_str(), &seen.body["team"], seen.body["who"].as_array().map(Vec::len), &seen.body["client_id"]), ("POST", &json!("uhCkkTeam"), Some(3), &json!("flowsta_app_1")));
+        // A Vault that refuses says why, as for a space.
+        let refusing = vault_with(|_| (404, json!({ "error": "no_such_team" })));
+        assert_eq!(check(&client_for(&refusing), "uhCkkTeam", &who).await, Err(TeamsError::NoSuchTeam));
     }
 
     #[tokio::test]

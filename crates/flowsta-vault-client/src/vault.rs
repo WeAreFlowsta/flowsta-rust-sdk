@@ -83,7 +83,7 @@ struct Inner {
 
 /// The Vault's routes that read the link token and the client id. `/status`
 /// is among them, and is sent them only when there is a token.
-const IDENTITY_ROUTES: [&str; 16] = [
+const IDENTITY_ROUTES: [&str; 17] = [
     "/status",
     "/authenticate",
     "/sign",
@@ -100,6 +100,7 @@ const IDENTITY_ROUTES: [&str; 16] = [
     "/sign-release-manifest",
     "/teams",
     "/team-space",
+    "/team-check",
 ];
 
 /// What a request to `path` says about the app: its link token and its
