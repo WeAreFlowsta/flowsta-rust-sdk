@@ -441,7 +441,7 @@ cargo install --git https://github.com/WeAreFlowsta/flowsta-rust-sdk flowsta-cli
 | `flowsta agreement propose <file>` | Hands an agreement to your Vault as a draft, marked as written by a program. Nothing is signed or sent: you read it in the Vault and send it from there. Prints a proposal id. Needs Flowsta Vault 2.0. |
 | `flowsta agreement status <id>` | Where the agreement behind a proposal id stands: still a draft, or sent, and who has signed. The tool is told only about agreements it proposed. |
 | `flowsta agreement export <id>` | Writes that agreement as an agreement file, with the signatures on it (`--out <file>`). |
-| `flowsta mcp` | The agreement commands as tools an AI program can call (the Model Context Protocol, over standard input and output): the format, check, propose, status, export. No tool signs or sends. |
+| `flowsta mcp` | Tools an AI program can call (the Model Context Protocol, over standard input and output): the agreement format, check, propose, status and export, and `flowsta_team_secret_ask`, which asks the person to supply a team secret in the Vault's own field. No tool signs or sends, and none is given a secret's value. |
 | `flowsta manifest statement <file>` | Prints the statement a manifest's signatures cover. |
 
 Every command takes `--json`, and exits 0 only when the answer is the good

@@ -364,6 +364,13 @@ async fn mcp_call(options: &Options, name: &str, arguments: &Value) -> Result<An
             Ok(Answer { ok: checked.ok, text: checked.text, json: checked.json })
         }
         PROPOSE_TOOL => propose_text(options, &agreement_argument(arguments)?).await,
+        SECRET_TOOL => {
+            let (team, secret, from) = secret_arguments(arguments)?;
+            let s = open(options, None).await?;
+            s.ready_to_sign()?;
+            let answer = s.ask("/team-secret/set", json!({ "team": team, "secret": secret, "from": from })).await?;
+            Ok(Answer { ok: true, text: flowsta_cli::secret_set_text(&answer), json: answer })
+        }
         STATUS_TOOL => {
             let s = open(options, None).await?;
             s.ready_to_sign()?;
