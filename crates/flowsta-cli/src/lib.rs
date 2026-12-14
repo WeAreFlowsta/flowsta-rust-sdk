@@ -53,6 +53,13 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
                                       you read it in the Vault and send it from there. Prints a proposal id
   flowsta agreement status <id>       Where the agreement behind a proposal id stands
   flowsta agreement export <id>       Write that agreement, with its signatures, as a file (--out <file>)
+  flowsta team list                   The teams you are in, your roles there, and the roles you can give
+  flowsta team invite <who> --team TEAM --role ROLE
+                                      Invite someone by username, identity (did:...) or email address.
+                                      You say yes in the Vault, and they answer in theirs
+  flowsta team role <who> --team TEAM (--give ROLE | --take ROLE)
+                                      Give a member a role or take one away. You say yes in the Vault;
+                                      where the team's agreement asks for more people, it waits for them
   flowsta run --team TEAM --secret NAME [--as VARIABLE] [--env NAME=VALUE]... -- <program> [arguments...]
                                       Run a program with one of your team's secrets. You approve the exact
                                       command in the Vault, the Vault starts it here with the secret under
@@ -88,6 +95,9 @@ pub enum Command {
     AgreementStatus { proposal: String },
     AgreementExport { proposal: String, out: Option<PathBuf> },
     Run { team: String, secret: String, env_name: Option<String>, env: Vec<(String, String)>, program: Vec<String> },
+    TeamList,
+    /// `what` is `invite`, `give_role` or `take_role`, as the Vault names them.
+    TeamChange { team: String, what: String, who: String, role: String },
 }
 
 /// The options every command takes.
@@ -104,7 +114,7 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
     let mut words: Vec<&str> = Vec::new();
     let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut flags: Vec<&str> = Vec::new();
-    const WITH_VALUE: [&str; 11] = ["--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed", "--team", "--secret", "--as", "--env"];
+    const WITH_VALUE: [&str; 14] = ["--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed", "--team", "--secret", "--as", "--env", "--role", "--give", "--take"];
     // Everything after a bare `--` is the program to run and its own arguments.
     let (args, program) = match args.iter().position(|a| a == "--") {
         Some(at) => (&args[..at], Some(args[at + 1..].to_vec())),
@@ -178,6 +188,28 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
             none(rest)?;
             Command::Status
         }
+        ["team", "list", rest @ ..] => {
+            allow(&[])?;
+            none(rest)?;
+            Command::TeamList
+        }
+        ["team", "invite", who] => {
+            allow(&["--team", "--role"])?;
+            let team = one(&named, "--team")?.ok_or("which team? (--team)")?;
+            let role = one(&named, "--role")?.ok_or("as which role? (--role)")?;
+            Command::TeamChange { team, what: "invite".into(), who: who.to_string(), role }
+        }
+        ["team", "role", who] => {
+            allow(&["--team", "--give", "--take"])?;
+            let team = one(&named, "--team")?.ok_or("which team? (--team)")?;
+            let (what, role) = match (one(&named, "--give")?, one(&named, "--take")?) {
+                (Some(role), None) => ("give_role", role),
+                (None, Some(role)) => ("take_role", role),
+                _ => return Err("give a role or take one away: --give ROLE or --take ROLE".into()),
+            };
+            Command::TeamChange { team, what: what.into(), who: who.to_string(), role }
+        }
+        ["team", ..] => return Err("flowsta team list, flowsta team invite <who> --team TEAM --role ROLE, or flowsta team role <who> --team TEAM (--give ROLE | --take ROLE)".into()),
         ["run", rest @ ..] => {
             allow(&["--team", "--secret", "--as", "--env"])?;
             let env = named.get("--env").map(|all| all.iter().map(|one| one.split_once('=').filter(|(name, _)| !name.is_empty()).map(|(name, value)| (name.to_string(), value.to_string())).ok_or(format!("--env takes NAME=VALUE, not {one}"))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
@@ -530,3 +562,40 @@ pub mod agreement;
 pub mod mcp;
 #[cfg(test)]
 mod tests;
+
+/// What `flowsta team list` prints for the Vault's answer.
+pub fn team_list_text(answer: &serde_json::Value) -> String {
+    let words = |value: &serde_json::Value| value.as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect::<Vec<_>>().join(", ");
+    let teams: Vec<String> = answer["teams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|team| {
+            let mut lines = vec![format!("{}  ({})", team["title"].as_str().unwrap_or("Untitled"), team["team"].as_str().unwrap_or(""))];
+            let roles = words(&team["roles"]);
+            lines.push(format!("  Your roles: {}", if roles.is_empty() { "none".to_string() } else { roles }));
+            for (label, key) in [("You can invite as", "can_invite_as"), ("You can give or take", "can_give")] {
+                let list = words(&team[key]);
+                if !list.is_empty() {
+                    lines.push(format!("  {label}: {list}"));
+                }
+            }
+            lines.join("\n")
+        })
+        .collect();
+    if teams.is_empty() {
+        return "You are in no team.".to_string();
+    }
+    teams.join("\n")
+}
+
+/// What a team change prints once the person said yes in the Vault.
+pub fn team_change_text(what: &str, answer: &serde_json::Value) -> String {
+    let sentence = answer["sentence"].as_str().unwrap_or("The change was made.");
+    let then = match (what, answer["done"].as_bool().unwrap_or(false)) {
+        ("invite", _) => "They are invited: it waits for their answer in their own Vault.",
+        (_, true) => "Done: it is in the team's history.",
+        (_, false) => "You signed it. The team's agreement asks for more people: it waits for them in their Vaults.",
+    };
+    format!("{sentence}\n{then}")
+}

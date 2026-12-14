@@ -125,6 +125,19 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
         Command::Mcp => Err("mcp runs by itself".into()),
         Command::Run { .. } => Err("run prints the program's own output".into()),
         Command::AgreementPropose { file } => agreement_propose(options, &file).await,
+        Command::TeamList => {
+            let s = open(options, None).await?;
+            s.ready_to_sign()?;
+            // The first time, the Vault asks its person: wait as long as its window does.
+            let answer = s.ask_get("/team-list").await?;
+            Ok(Answer { ok: true, text: flowsta_cli::team_list_text(&answer), json: answer })
+        }
+        Command::TeamChange { team, what, who, role } => {
+            let s = open(options, None).await?;
+            s.ready_to_sign()?;
+            let answer = s.ask("/team-change", json!({ "team": team, "what": what, "who": who, "role": role })).await?;
+            Ok(Answer { ok: true, text: flowsta_cli::team_change_text(&what, &answer), json: answer })
+        }
         Command::AgreementStatus { proposal } => {
             let s = open(options, None).await?;
             s.ready_to_sign()?;
@@ -262,6 +275,17 @@ impl Session {
     /// GET from the Vault, as this tool.
     async fn read(&self, path: &str) -> Result<Value, Failed> {
         let response = self.vault.get(&format!("{}{path}", self.url)).timeout(Duration::from_secs(15)).send().await.map_err(|e| Failed(format!("Flowsta Vault stopped answering: {e}")))?;
+        let code = response.status();
+        let answer: Value = response.json().await.unwrap_or(Value::Null);
+        if code.is_success() {
+            return Ok(answer);
+        }
+        Err(Failed(refusal(code.as_u16(), &answer)))
+    }
+
+    /// GET from the Vault where it may first ask its person something.
+    async fn ask_get(&self, path: &str) -> Result<Value, Failed> {
+        let response = self.vault.get(&format!("{}{path}", self.url)).timeout(APPROVAL_WAIT).send().await.map_err(|e| Failed(format!("Flowsta Vault stopped answering: {e}")))?;
         let code = response.status();
         let answer: Value = response.json().await.unwrap_or(Value::Null);
         if code.is_success() {
