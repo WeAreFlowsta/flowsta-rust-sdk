@@ -89,6 +89,11 @@ pub enum TeamsError {
     NotAnswered,
     /// The app's registration says nothing of what it lets people do in a team.
     NothingDeclared,
+    /// The person is in no such team that uses this app, or it has ended.
+    NoSuchTeam,
+    /// The team is theirs and its home has not reached this device yet.
+    /// Try again shortly.
+    NotReady,
     /// This Vault has no teams (it is older than 2.0).
     NotAvailable,
     /// Anything else, with the Vault's own words.
@@ -106,6 +111,8 @@ impl std::fmt::Display for TeamsError {
             TeamsError::Denied => write!(f, "You did not let this app see your teams."),
             TeamsError::NotAnswered => write!(f, "Flowsta Vault asked whether this app may see your teams, and got no answer."),
             TeamsError::NothingDeclared => write!(f, "This app's registration says nothing of what it lets people do in a team."),
+            TeamsError::NoSuchTeam => write!(f, "You are in no such team that uses this app."),
+            TeamsError::NotReady => write!(f, "This team has not reached this device yet. Try again shortly."),
             TeamsError::NotAvailable => write!(f, "This Flowsta Vault has no teams. Update it."),
             TeamsError::Other(e) => write!(f, "{e}"),
         }
@@ -126,6 +133,9 @@ fn refusal(status: reqwest::StatusCode, body: &serde_json::Value) -> TeamsError 
         "user_denied" => TeamsError::Denied,
         "timeout" => TeamsError::NotAnswered,
         "no_team_powers" => TeamsError::NothingDeclared,
+        "no_such_team" => TeamsError::NoSuchTeam,
+        "not_ready" => TeamsError::NotReady,
+        "teams_not_allowed" => TeamsError::Denied,
         _ if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED => TeamsError::NotAvailable,
         _ => TeamsError::Other(body["description"].as_str().unwrap_or(if code.is_empty() { "the Vault refused the request" } else { code }).to_string()),
     }
@@ -143,6 +153,81 @@ pub async fn teams(vault: &VaultClient) -> Result<Teams, TeamsError> {
         return Err(refusal(status, &body));
     }
     serde_json::from_value(body).map_err(|_| TeamsError::Other("the Vault's answer was not a list of teams".into()))
+}
+
+/// A team's space for this app: a network seed and a key that every
+/// member's Vault makes the same, and that no one outside the team and no
+/// other app can make.
+///
+/// Install the app's network for the team with `network_seed` and only
+/// the team's members can join it; seal what the app keeps for the team
+/// with `key`. Keep neither outside the device, and ask again when the
+/// app starts: `generation` goes up when the team moves to a new home, as
+/// it does after someone is removed. The removed person still knows the
+/// old space, so move what the team keeps to the new one. For a short
+/// while after a move, members whose Vaults have not caught up are still
+/// given the old space.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Space {
+    /// The team's id.
+    pub team: String,
+    /// The id this app goes by in teams.
+    pub app: String,
+    /// Which of the team's homes the space comes from.
+    pub generation: u32,
+    /// The network seed for the team's own network of this app: 64 hex characters.
+    pub network_seed: String,
+    /// The space's key.
+    pub key: [u8; 32],
+}
+
+// Never printed.
+impl std::fmt::Debug for Space {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Space {{ team: {}, app: {}, generation: {} }}", self.team, self.app, self.generation)
+    }
+}
+
+async fn ask_space(vault: &VaultClient, team: &str) -> Result<Space, TeamsError> {
+    use base64::Engine;
+    let url = format!("{}/team-space", vault.base_url().await);
+    let resp = vault.post(&url, serde_json::json!({ "team": team })).timeout(Duration::from_secs(30)).send().await.map_err(|_| TeamsError::VaultNotFound)?;
+    let status = resp.status();
+    let body = resp.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+    if !status.is_success() {
+        return Err(refusal(status, &body));
+    }
+    let seed = body["network_seed"].as_str().unwrap_or("");
+    let key: Option<[u8; 32]> = base64::engine::general_purpose::STANDARD.decode(body["key"].as_str().unwrap_or("")).ok().and_then(|bytes| bytes.try_into().ok());
+    match key {
+        Some(key) if seed.len() == 64 && seed.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => Ok(Space {
+            team: body["team"].as_str().unwrap_or(team).to_string(),
+            app: body["app"].as_str().unwrap_or("").to_string(),
+            generation: body["generation"].as_u64().unwrap_or(0) as u32,
+            network_seed: seed.to_string(),
+            key,
+        }),
+        _ => Err(TeamsError::Other("the Vault's answer held no space".into())),
+    }
+}
+
+/// The space of one of the person's teams for this app. `team` is the id
+/// [`teams`] gives. The Vault gives a space only for a team the person is
+/// in, that goes on, and whose agreement names the app. If the person has
+/// not yet let the app see their teams, the Vault asks them once, as
+/// [`teams`] does.
+pub async fn space(vault: &VaultClient, team: &str) -> Result<Space, TeamsError> {
+    let url = format!("{}/team-space", vault.base_url().await);
+    // Asked first without the person: the answer says whether they were ever asked.
+    let first = vault.post(&url, serde_json::json!({ "team": team })).timeout(Duration::from_secs(30)).send().await.map_err(|_| TeamsError::VaultNotFound)?;
+    if first.status() == reqwest::StatusCode::FORBIDDEN {
+        let body = first.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+        if body["error"] != "teams_not_allowed" {
+            return Err(refusal(reqwest::StatusCode::FORBIDDEN, &body));
+        }
+        teams(vault).await?;
+    }
+    ask_space(vault, team).await
 }
 
 #[cfg(test)]
@@ -190,6 +275,53 @@ mod tests {
         let seen = vault.seen_on("/teams");
         assert_eq!((seen.len(), seen[0].method.as_str(), seen[0].query("client_id").as_deref(), seen[0].query("link_token").as_deref()), (1, "GET", Some("flowsta_app_1"), Some("tok-1")));
         assert_eq!(seen[0].origin.as_deref(), Some("testapp://app"));
+    }
+
+    #[tokio::test]
+    async fn a_teams_space_is_read_and_the_person_is_asked_first_when_they_were_not() {
+        use base64::Engine;
+        let key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let vault = vault_with(move |seen| {
+            if seen.path() == "/teams" {
+                return (200, json!({ "app": "polls", "teams": [] }));
+            }
+            // The first ask comes before the person's yes.
+            if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                return (403, json!({ "error": "teams_not_allowed" }));
+            }
+            (200, json!({ "team": "uhCkkTeam", "app": "polls", "generation": 2, "network_seed": "ab".repeat(32), "key": key }))
+        });
+        let client = client_for(&vault);
+        client.set_link_token(Some("tok-1".into()));
+        let got = space(&client, "uhCkkTeam").await.unwrap();
+        assert_eq!((got.team.as_str(), got.app.as_str(), got.generation, got.network_seed.as_str(), got.key), ("uhCkkTeam", "polls", 2, "ab".repeat(32).as_str(), [7u8; 32]));
+        assert!(!format!("{got:?}").contains("abab"), "never printed");
+        assert_eq!((vault.seen_on("/teams").len(), vault.seen_on("/team-space").len()), (1, 2));
+        // A POST says which app it is from in its body.
+        let seen = &vault.seen_on("/team-space")[0];
+        assert_eq!((seen.method.as_str(), &seen.body["team"], &seen.body["client_id"], &seen.body["link_token"]), ("POST", &json!("uhCkkTeam"), &json!("flowsta_app_1"), &json!("tok-1")));
+    }
+
+    #[tokio::test]
+    async fn no_space_says_why() {
+        for (status, code, expected) in [
+            (404, "no_such_team", TeamsError::NoSuchTeam),
+            (503, "not_ready", TeamsError::NotReady),
+            (400, "no_team_powers", TeamsError::NothingDeclared),
+            (403, "vault_locked", TeamsError::VaultLocked),
+            (404, "", TeamsError::NotAvailable),
+        ] {
+            let vault = vault_with(move |_| (status, if code.is_empty() { serde_json::Value::Null } else { json!({ "error": code }) }));
+            assert_eq!(space(&client_for(&vault), "uhCkkTeam").await.unwrap_err(), expected, "{code}");
+        }
+        // The person says no when asked.
+        let vault = vault_with(|seen| (403, json!({ "error": if seen.path() == "/teams" { "user_denied" } else { "teams_not_allowed" } })));
+        assert_eq!(space(&client_for(&vault), "uhCkkTeam").await.unwrap_err(), TeamsError::Denied);
+        // An answer without a whole key is no space.
+        let vault = vault_with(|_| (200, json!({ "team": "t", "app": "polls", "generation": 1, "network_seed": "ab".repeat(32), "key": "c2hvcnQ=" })));
+        assert!(matches!(space(&client_for(&vault), "t").await.unwrap_err(), TeamsError::Other(_)));
     }
 
     #[tokio::test]
