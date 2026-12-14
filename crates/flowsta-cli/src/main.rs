@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 /// The Vault keeps a request in front of the person for ten minutes.
 const APPROVAL_WAIT: Duration = Duration::from_secs(11 * 60);
+/// A program run with a secret: the Vault's question, then up to an hour's run.
+const RUN_WAIT: Duration = Duration::from_secs(65 * 60);
 
 /// A run that did not do what was asked: what to tell the person.
 struct Failed(String);
@@ -43,6 +45,34 @@ fn main() {
     if command == Command::Mcp {
         runtime.block_on(mcp(&options));
         return;
+    }
+    if let Command::Run { team, secret, env_name, env, program } = &command {
+        // The program's own output and exit code are this command's.
+        match runtime.block_on(run_with_secret(&options, team, secret, env_name.as_deref(), env, program)) {
+            Ok(ran) => {
+                if options.json {
+                    println!("{}", serde_json::to_string_pretty(&ran).unwrap_or_default());
+                } else {
+                    print!("{}", ran["stdout"].as_str().unwrap_or(""));
+                    eprint!("{}", ran["stderr"].as_str().unwrap_or(""));
+                    if ran["cut_short"].as_bool() == Some(true) {
+                        eprintln!("flowsta: the program printed more than is handed back.");
+                    }
+                    if ran["timed_out"].as_bool() == Some(true) {
+                        eprintln!("flowsta: the program ran past its time and was stopped.");
+                    }
+                }
+                std::process::exit(ran["exit_code"].as_i64().map(|code| code as i32).unwrap_or(1));
+            }
+            Err(Failed(why)) => {
+                if options.json {
+                    println!("{}", json!({ "ok": false, "error": why }));
+                }
+                eprintln!("flowsta: {why}");
+                // Not the program's own failure: the code a shell gives for "could not run".
+                std::process::exit(126);
+            }
+        }
     }
     match runtime.block_on(run(command, &options)) {
         Ok(answer) => {
@@ -93,6 +123,7 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
             Ok(Answer { ok: checked.ok, text: checked.text, json: checked.json })
         }
         Command::Mcp => Err("mcp runs by itself".into()),
+        Command::Run { .. } => Err("run prints the program's own output".into()),
         Command::AgreementPropose { file } => agreement_propose(options, &file).await,
         Command::AgreementStatus { proposal } => {
             let s = open(options, None).await?;
@@ -357,6 +388,35 @@ fn refusal(code: u16, answer: &Value) -> String {
         _ if !error.is_empty() => format!("Flowsta Vault refused: {error}"),
         _ => format!("Flowsta Vault refused (HTTP {code})"),
     }
+}
+
+/// Asks the Vault to run a program with one of a team's secrets. The
+/// Vault shows the person the command and the folder, starts the program
+/// itself, and answers with how it ended and what it printed, the secret
+/// blanked out. The value never comes to this tool.
+async fn run_with_secret(options: &Options, team: &str, secret: &str, env_name: Option<&str>, env: &[(String, String)], program: &[String]) -> Result<Value, Failed> {
+    let s = open(options, None).await?;
+    s.ready_to_sign()?;
+    let cwd = std::env::current_dir().map_err(|e| format!("this folder cannot be read: {e}"))?;
+    // The Vault finds the program and gives it a plain environment of its
+    // own: only the variables named here go along, and the person sees them.
+    let env: serde_json::Map<String, Value> = env.iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect();
+    let mut body = json!({ "team": team, "secret": secret, "command": program, "cwd": cwd, "env": env });
+    if let Some(name) = env_name {
+        body["env_name"] = json!(name);
+    }
+    waiting(&format!("run {} with the secret {secret}.", program[0]));
+    let response = s.vault.post(&format!("{}/team-secret/run", s.url), body).timeout(RUN_WAIT).send().await.map_err(|e| Failed(format!("Flowsta Vault stopped answering: {e}")))?;
+    let code = response.status();
+    let answer: Value = response.json().await.unwrap_or(Value::Null);
+    if code.is_success() {
+        return Ok(answer);
+    }
+    Err(Failed(match answer["error"].as_str().unwrap_or("") {
+        "user_denied" => "Declined in Flowsta Vault. Nothing was run.".to_string(),
+        "timeout" => "Nobody answered in Flowsta Vault in time. Nothing was run.".to_string(),
+        _ => refusal(code.as_u16(), &answer),
+    }))
 }
 
 fn waiting(what: &str) {
