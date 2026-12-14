@@ -406,3 +406,28 @@ fn run_takes_a_team_a_secret_and_the_program_after_two_dashes() {
         assert!(parse(&args(bad)).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn team_commands_name_the_team_the_person_and_the_role() {
+    let args = |all: &[&str]| all.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    assert_eq!(parse(&args(&["team", "list"])).unwrap().0, Command::TeamList);
+    let change = |what: &str, who: &str, role: &str| Command::TeamChange { team: "Acme".into(), what: what.into(), who: who.into(), role: role.into() };
+    assert_eq!(parse(&args(&["team", "invite", "@kim", "--team", "Acme", "--role", "member"])).unwrap().0, change("invite", "@kim", "member"));
+    assert_eq!(parse(&args(&["team", "invite", "--role", "member", "--team", "Acme", "kim@example.com"])).unwrap().0, change("invite", "kim@example.com", "member"));
+    assert_eq!(parse(&args(&["team", "role", "sam", "--team", "Acme", "--give", "editor"])).unwrap().0, change("give_role", "sam", "editor"));
+    assert_eq!(parse(&args(&["team", "role", "sam", "--team", "Acme", "--take", "editor"])).unwrap().0, change("take_role", "sam", "editor"));
+    for bad in [&["team"][..], &["team", "list", "x"], &["team", "invite", "--team", "Acme", "--role", "member"], &["team", "invite", "kim", "--team", "Acme"], &["team", "invite", "kim", "--role", "member"], &["team", "role", "sam", "--team", "Acme"], &["team", "role", "sam", "--team", "Acme", "--give", "a", "--take", "b"], &["team", "remove", "sam", "--team", "Acme"], &["team", "invite", "kim", "sam", "--team", "Acme", "--role", "member"]] {
+        assert!(parse(&args(bad)).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn team_answers_read_as_sentences() {
+    let listed = serde_json::json!({ "teams": [{ "team": "uhCkk1", "title": "Acme", "roles": ["owner"], "can_invite_as": ["editor", "member"], "can_give": ["editor"] }, { "team": "uhCkk2", "title": "Choir", "roles": [], "can_invite_as": [], "can_give": [] }] });
+    assert_eq!(team_list_text(&listed), "Acme  (uhCkk1)\n  Your roles: owner\n  You can invite as: editor, member\n  You can give or take: editor\nChoir  (uhCkk2)\n  Your roles: none");
+    assert_eq!(team_list_text(&serde_json::json!({ "teams": [] })), "You are in no team.");
+    let said = |done: bool| serde_json::json!({ "sentence": "Give @sam the role editor in Acme.", "done": done });
+    assert!(team_change_text("give_role", &said(true)).ends_with("Done: it is in the team's history."));
+    assert!(team_change_text("give_role", &said(false)).contains("waits for them"));
+    assert!(team_change_text("invite", &said(false)).contains("waits for their answer"));
+}
