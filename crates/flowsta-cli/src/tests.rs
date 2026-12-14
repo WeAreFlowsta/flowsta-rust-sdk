@@ -392,3 +392,17 @@ mod mcp {
         assert!(found.ok, "{}", found.text);
     }
 }
+
+#[test]
+fn run_takes_a_team_a_secret_and_the_program_after_two_dashes() {
+    let args = |all: &[&str]| all.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    let (command, options) = parse(&args(&["run", "--team", "uhCkkTeam", "--secret", "deploy_key", "--json", "--", "./deploy.sh", "--json", "--team", "x", "--", "last"])).unwrap();
+    assert_eq!(command, Command::Run { team: "uhCkkTeam".into(), secret: "deploy_key".into(), env_name: None, env: Vec::new(), program: args(&["./deploy.sh", "--json", "--team", "x", "--", "last"]) });
+    assert!(options.json, "options before the dashes are this tool's; after them, the program's");
+    let (named, _) = parse(&args(&["run", "--secret", "k", "--team", "t", "--as", "TOKEN", "--env", "AWS_PROFILE=site", "--env", "X=a=b", "--", "env"])).unwrap();
+    assert_eq!(named, Command::Run { team: "t".into(), secret: "k".into(), env_name: Some("TOKEN".into()), env: vec![("AWS_PROFILE".into(), "site".into()), ("X".into(), "a=b".into())], program: args(&["env"]) });
+    assert!(parse(&args(&["run", "--secret", "k", "--team", "t", "--env", "NOVALUE", "--", "env"])).is_err());
+    for bad in [&["run", "--team", "t", "--secret", "k"][..], &["run", "--team", "t", "--secret", "k", "--"], &["run", "--team", "t", "--", "env"], &["run", "--secret", "k", "--", "env"], &["run", "extra", "--team", "t", "--secret", "k", "--", "env"], &["status", "--", "env"], &["sign", "f", "--team", "t"]] {
+        assert!(parse(&args(bad)).is_err(), "{bad:?}");
+    }
+}

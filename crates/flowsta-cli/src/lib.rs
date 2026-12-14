@@ -53,6 +53,13 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
                                       you read it in the Vault and send it from there. Prints a proposal id
   flowsta agreement status <id>       Where the agreement behind a proposal id stands
   flowsta agreement export <id>       Write that agreement, with its signatures, as a file (--out <file>)
+  flowsta run --team TEAM --secret NAME [--as VARIABLE] [--env NAME=VALUE]... -- <program> [arguments...]
+                                      Run a program with one of your team's secrets. You approve the exact
+                                      command in the Vault, the Vault starts it here with the secret under
+                                      VARIABLE (the secret's name in capitals when not given), and you get
+                                      what it prints with the secret blanked out. This tool never sees it.
+                                      The program gets a plain environment, not this shell's: pass what it
+                                      needs with --env (shown in the Vault with the command)
   flowsta mcp                         The agreement commands as tools an AI program can call (the Model
                                       Context Protocol, on standard input and output). No tool signs or sends
 
@@ -80,6 +87,7 @@ pub enum Command {
     AgreementPropose { file: PathBuf },
     AgreementStatus { proposal: String },
     AgreementExport { proposal: String, out: Option<PathBuf> },
+    Run { team: String, secret: String, env_name: Option<String>, env: Vec<(String, String)>, program: Vec<String> },
 }
 
 /// The options every command takes.
@@ -96,7 +104,12 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
     let mut words: Vec<&str> = Vec::new();
     let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut flags: Vec<&str> = Vec::new();
-    const WITH_VALUE: [&str; 7] = ["--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed"];
+    const WITH_VALUE: [&str; 11] = ["--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed", "--team", "--secret", "--as", "--env"];
+    // Everything after a bare `--` is the program to run and its own arguments.
+    let (args, program) = match args.iter().position(|a| a == "--") {
+        Some(at) => (&args[..at], Some(args[at + 1..].to_vec())),
+        None => (args, None),
+    };
     const ALONE: [&str; 5] = ["--json", "--no-publish", "--later", "--help", "--version"];
     let mut i = 0;
     while i < args.len() {
@@ -155,12 +168,24 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         }
     };
     let none = |rest: &[&str]| if rest.is_empty() { Ok(()) } else { Err(format!("unexpected: {}", rest.join(" "))) };
+    if program.is_some() && words.first() != Some(&"run") {
+        return Err("-- goes with run only".into());
+    }
     let command = match words.as_slice() {
         [] => Command::Help,
         ["status", rest @ ..] | ["whoami", rest @ ..] => {
             allow(&[])?;
             none(rest)?;
             Command::Status
+        }
+        ["run", rest @ ..] => {
+            allow(&["--team", "--secret", "--as", "--env"])?;
+            let env = named.get("--env").map(|all| all.iter().map(|one| one.split_once('=').filter(|(name, _)| !name.is_empty()).map(|(name, value)| (name.to_string(), value.to_string())).ok_or(format!("--env takes NAME=VALUE, not {one}"))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
+            none(rest)?;
+            let team = one(&named, "--team")?.ok_or("which team? (--team)")?;
+            let secret = one(&named, "--secret")?.ok_or("which secret? (--secret)")?;
+            let program = program.clone().filter(|program| !program.is_empty() && !program[0].is_empty()).ok_or("which program? Put it after -- (flowsta run --team T --secret NAME -- ./deploy.sh)")?;
+            Command::Run { team, secret, env_name: one(&named, "--as")?, env, program }
         }
         ["connect", rest @ ..] => {
             allow(&["--client-id"])?;
