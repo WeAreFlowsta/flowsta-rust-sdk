@@ -140,6 +140,12 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
             let answer = s.ask("/team-change", json!({ "team": team, "what": what, "who": who, "role": role })).await?;
             Ok(Answer { ok: true, text: flowsta_cli::team_change_text(&what, &answer), json: answer })
         }
+        Command::SecretSet { team, secret, from } => {
+            let s = open(options, None).await?;
+            s.ready_to_sign()?;
+            let answer = s.ask("/team-secret/set", json!({ "team": team, "secret": secret, "from": from.unwrap_or_default() })).await?;
+            Ok(Answer { ok: true, text: flowsta_cli::secret_set_text(&answer), json: answer })
+        }
         Command::AgreementStatus { proposal } => {
             let s = open(options, None).await?;
             s.ready_to_sign()?;
