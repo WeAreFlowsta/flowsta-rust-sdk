@@ -67,6 +67,10 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
                                       what it prints with the secret blanked out. This tool never sees it.
                                       The program gets a plain environment, not this shell's: pass what it
                                       needs with --env (shown in the Vault with the command)
+  flowsta secret set NAME --team TEAM [--from TEXT]
+                                      Ask the Vault to take the value of one of your team's secrets. You type
+                                      it in the Vault's own field; this tool is told that it was set and never
+                                      sees it. TEXT is one line shown beside the field: where the value is found
   flowsta mcp                         The agreement commands as tools an AI program can call (the Model
                                       Context Protocol, on standard input and output). No tool signs or sends
 
@@ -98,6 +102,8 @@ pub enum Command {
     TeamList,
     /// `what` is `invite`, `give_role` or `take_role`, as the Vault names them.
     TeamChange { team: String, what: String, who: String, role: String },
+    /// Ask the person to supply a team secret's value in the Vault's own field.
+    SecretSet { team: String, secret: String, from: Option<String> },
 }
 
 /// The options every command takes.
@@ -114,7 +120,7 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
     let mut words: Vec<&str> = Vec::new();
     let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut flags: Vec<&str> = Vec::new();
-    const WITH_VALUE: [&str; 14] = ["--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed", "--team", "--secret", "--as", "--env", "--role", "--give", "--take"];
+    const WITH_VALUE: [&str; 15] = ["--from", "--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed", "--team", "--secret", "--as", "--env", "--role", "--give", "--take"];
     // Everything after a bare `--` is the program to run and its own arguments.
     let (args, program) = match args.iter().position(|a| a == "--") {
         Some(at) => (&args[..at], Some(args[at + 1..].to_vec())),
@@ -210,6 +216,12 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
             Command::TeamChange { team, what: what.into(), who: who.to_string(), role }
         }
         ["team", ..] => return Err("flowsta team list, flowsta team invite <who> --team TEAM --role ROLE, or flowsta team role <who> --team TEAM (--give ROLE | --take ROLE)".into()),
+        ["secret", "set", name] => {
+            allow(&["--team", "--from"])?;
+            let team = one(&named, "--team")?.ok_or("which team? (--team)")?;
+            Command::SecretSet { team, secret: name.to_string(), from: one(&named, "--from")? }
+        }
+        ["secret", ..] => return Err("flowsta secret set NAME --team TEAM [--from TEXT]".into()),
         ["run", rest @ ..] => {
             allow(&["--team", "--secret", "--as", "--env"])?;
             let env = named.get("--env").map(|all| all.iter().map(|one| one.split_once('=').filter(|(name, _)| !name.is_empty()).map(|(name, value)| (name.to_string(), value.to_string())).ok_or(format!("--env takes NAME=VALUE, not {one}"))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
@@ -598,4 +610,10 @@ pub fn team_change_text(what: &str, answer: &serde_json::Value) -> String {
         (_, false) => "You signed it. The team's agreement asks for more people: it waits for them in their Vaults.",
     };
     format!("{sentence}\n{then}")
+}
+
+/// What supplying a secret prints once the person typed it in the Vault.
+pub fn secret_set_text(answer: &serde_json::Value) -> String {
+    let (secret, team) = (answer["secret"].as_str().unwrap_or("the secret"), answer["team"].as_str().unwrap_or("the team"));
+    format!("{secret} is set in {team}. Its value went from the Vault's own field into the team's home; this tool never saw it.")
 }

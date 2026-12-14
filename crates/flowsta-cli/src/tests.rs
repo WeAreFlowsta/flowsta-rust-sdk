@@ -431,3 +431,17 @@ fn team_answers_read_as_sentences() {
     assert!(team_change_text("give_role", &said(false)).contains("waits for them"));
     assert!(team_change_text("invite", &said(false)).contains("waits for their answer"));
 }
+
+#[test]
+fn secret_set_names_the_secret_and_the_team_and_takes_one_line_of_where_from() {
+    let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let (command, _) = parse(&args(&["secret", "set", "deploy_key", "--team", "Acme", "--from", "the hosting page"])).unwrap();
+    assert_eq!(command, Command::SecretSet { team: "Acme".into(), secret: "deploy_key".into(), from: Some("the hosting page".into()) });
+    let (command, _) = parse(&args(&["secret", "set", "deploy_key", "--team", "Acme"])).unwrap();
+    assert_eq!(command, Command::SecretSet { team: "Acme".into(), secret: "deploy_key".into(), from: None });
+    assert!(parse(&args(&["secret", "set", "deploy_key"])).unwrap_err().contains("--team"));
+    assert!(parse(&args(&["secret", "set"])).is_err());
+    assert!(parse(&args(&["secret", "set", "deploy_key", "--team", "Acme", "--secret", "x"])).is_err());
+    let said = crate::secret_set_text(&serde_json::json!({ "set": true, "team": "Acme", "secret": "deploy_key" }));
+    assert!(said.starts_with("deploy_key is set in Acme.") && said.contains("never saw it"));
+}
