@@ -410,6 +410,9 @@ impl Proposal {
                 };
                 // A computer that keeps copies holds no role: its list is there and empty.
                 let held = if kind == Kind::Keeper {
+                    if ["answers_to", "answers_to_role", "until"].iter().any(|key| c.contains_key(*key)) {
+                        return Err(format!("{what}: a computer that keeps copies answers to nobody and has no end date"));
+                    }
                     match c.get("roles").and_then(Value::as_array) {
                         Some(list) if list.is_empty() => Vec::new(),
                         _ => return Err(format!("{what}: a computer that keeps copies holds no role, so roles is an empty list")),

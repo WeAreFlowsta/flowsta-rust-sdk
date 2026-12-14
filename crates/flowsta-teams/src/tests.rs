@@ -579,6 +579,17 @@ fn a_computer_that_keeps_copies_is_in_the_team_and_can_do_nothing_in_it() {
     let under_it = Act::Add { member: did(&MIA), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&BOT)), answers_to_role: None, until: Some(T0 + DAY_MS), agreement: String::new() };
     assert!(go(&kept, &change(&kept, under_it, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("answers for it"));
 
+    assert!(matches!(kept.held(keeper, "read"), Held::No));
+    assert!(!kept.membership(&did(&BOT), T0).is_some_and(|m| m.paused || !m.roles.is_empty() || !m.app_may.is_empty()));
+    for key in ["answers_to", "until"] {
+        let mut rides = written.clone();
+        rides["change"][key] = if key == "until" { json!(T0) } else { json!(did(&ERIN)) };
+        assert!(Proposal::from_value(&rides).unwrap_err().contains("answers to nobody"), "{key}");
+    }
+    let mut no_list = written.clone();
+    no_list["change"].as_object_mut().unwrap().remove("roles");
+    assert!(Proposal::from_value(&no_list).is_err());
+
     // Whoever may remove a member removes it; the people stay as they were.
     let gone = go(&kept, &change(&kept, Act::Remove { member: did(&BOT) }, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(gone.member(&did(&BOT)).is_none());
@@ -589,6 +600,26 @@ fn a_computer_that_keeps_copies_is_in_the_team_and_can_do_nothing_in_it() {
     let (_, _, one) = team(&[&SAM], &[], json!({}));
     let one = go(&one, &change(&one, add_keeper(), &SAM, &[&SAM], &SAM)).unwrap();
     assert!(go(&one, &change(&one, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap().ended);
+}
+
+#[test]
+fn only_a_person_takes_over_for_an_owner() {
+    // Others after a wait: Dana begins a wait in which Erin takes Sam's role; Erin is then removed.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
+    let begun = go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap();
+    assert_eq!(begun.replacing.len(), 1);
+    // The wait goes with the person who was to take the role.
+    let removed = go(&begun, &change(&begun, Act::Remove { member: did(&ERIN) }, &DANA, &[&DANA, &SAM], &DANA)).unwrap();
+    assert!(removed.replacing.is_empty());
+    // While the wait stands, the one who is to take over does not join as anything but a person.
+    let as_keeper = Act::Add { member: did(&NED), kind: Kind::Keeper, roles: Vec::new(), answers_to: None, answers_to_role: None, until: None, agreement: String::new() };
+    assert!(go(&start, &change(&start, as_keeper.clone(), &SAM, &[&SAM], &SAM)).is_ok(), "nobody waits on Ned");
+
+    // A named person: they are never added as a computer or an AI.
+    let (_, _, named) = team(&[&SAM], &[&ERIN], json!({ "if_an_owner_cannot_act": { "named": did(&NED), "after_days": 30 } }));
+    assert!(go(&named, &change(&named, as_keeper, &SAM, &[&SAM], &SAM)).unwrap_err().contains("named to take over"));
+    let as_ai = Act::Add { member: did(&NED), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&ERIN)), answers_to_role: None, until: Some(T0 + DAY_MS), agreement: String::new() };
+    assert!(go(&named, &change(&named, as_ai, &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("named to take over"));
 }
 
 #[test]

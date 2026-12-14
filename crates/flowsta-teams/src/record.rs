@@ -246,6 +246,9 @@ impl State {
     /// says nothing of a pause or a standing yes; [`State::membership`]
     /// does.
     pub fn held(&self, member: &Member, power: &str) -> Held<'_> {
+        if member.kind == Kind::Keeper {
+            return Held::No;
+        }
         let own = self.held_by_roles(member, power);
         if member.kind != Kind::Ai {
             return own;
@@ -585,6 +588,10 @@ impl State {
 
     /// What `did` is in the team at `now`, if a member. An AI whose end
     /// date has passed is no longer one.
+    ///
+    /// A computer that keeps copies ([`Kind::Keeper`]) has a membership
+    /// too, with no role and nothing it may do: read `kind` before
+    /// treating an answer as "a member who may read".
     pub fn membership(&self, did: &str, now: u64) -> Option<Membership> {
         let member = self.member(did).filter(|m| !self.ended && m.until.is_none_or(|until| now <= until))?;
         let acting = self.acting(member);
@@ -612,18 +619,20 @@ impl State {
             answers_to: member.answers_to.clone(),
             answers_to_role: member.answers_to_role.clone(),
             until: member.until,
-            paused: !acting,
+            paused: member.kind != Kind::Keeper && !acting,
             since: member.since,
         })
     }
 
     /// The state with `did` gone, and with them every AI of their own (one
-    /// that answers to them) and any wait to replace them. The team's AIs,
+    /// that answers to them) and any wait to replace them or in which they
+    /// were to take the role. The team's AIs,
     /// which answer to a role, stay.
     fn without(&self, did: &str) -> State {
         let mut next = self.clone();
         next.members.retain(|m| m.did != did && m.answers_to.as_deref() != Some(did));
-        next.replacing.retain(|r| r.owner != did && r.by != did);
+        // A wait goes with its owner, with whoever began it, and with whoever was to take the role.
+        next.replacing.retain(|r| r.owner != did && r.by != did && r.takes.as_deref() != Some(did));
         next
     }
 }
@@ -923,6 +932,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             if state.members.len() >= MAX_MEMBERS {
                 return Err(format!("A team holds {MAX_MEMBERS} members at most."));
+            }
+            // Whoever is to take over for an owner joins as a person, by their own signature.
+            let to_take_over = matches!(&rules.if_an_owner_cannot_act, IfAnOwnerCannotAct::Named { who, .. } if who == member) || state.replacing.iter().any(|r| r.takes.as_deref() == Some(member.as_str()));
+            if *kind != Kind::Person && to_take_over {
+                return Err("They are named to take over for an owner, so they join as a person.".into());
             }
             match kind {
                 Kind::Person => {
@@ -1280,6 +1294,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             next.replacing.retain(|r| r.start != *start);
             if let Some(takes) = &wait.takes {
                 match next.members.iter_mut().find(|m| m.did == *takes) {
+                    // Only a person takes an owner's roles, whatever joined under that identity since the wait began.
+                    Some(member) if member.kind != Kind::Person => return Err("Whoever takes the role is a person in the team.".into()),
                     Some(member) => {
                         member.roles.extend(roles);
                         member.roles.sort();

@@ -32,6 +32,17 @@
             "roles",
             "agreement"
           ],
+          "allOf": [
+            {
+              "if": { "properties": { "kind": { "const": "keeper" } } },
+              "then": {
+                "properties": { "roles": { "maxItems": 0 }, "answers_to": false, "answers_to_role": false, "until": false }
+              },
+              "else": {
+                "properties": { "roles": { "minItems": 1 } }
+              }
+            }
+          ],
           "additionalProperties": false,
           "properties": {
             "act": {
