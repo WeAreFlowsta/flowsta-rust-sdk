@@ -135,6 +135,8 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
         Command::TeamChange { team, what, who, role } => {
             let s = open(options, None).await?;
             s.ready_to_sign()?;
+            // The Vault says nothing of a team to a program its person has not let see their teams: ask for the list first (one question, the first time).
+            s.ask_get("/team-list").await?;
             let answer = s.ask("/team-change", json!({ "team": team, "what": what, "who": who, "role": role })).await?;
             Ok(Answer { ok: true, text: flowsta_cli::team_change_text(&what, &answer), json: answer })
         }
