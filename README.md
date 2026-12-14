@@ -24,6 +24,7 @@ folder and name that is the app's own is passed in.
 | `adopt` | Replacing the device key in an order that cannot leave it half done, and the check that stops a backup from overwriting a key the person still needs. |
 | `profiles` | One profile folder per Flowsta identity, so two people (or one person's two identities) on one install never share keys or data. |
 | `app_secret` | A secret the Vault gives this app that is the same on every one of the person's devices and different for every app and every person. Used as a DNA's network seed, it makes a private network that only that person's devices join. |
+| `teams` | The person's teams that use this app, from their Vault: each team's id and name, the roles the person holds, and what the team's agreement lets them do in the app. The Vault asks the person once. Needs Flowsta Vault 2.0. |
 
 ```toml
 [dependencies]
