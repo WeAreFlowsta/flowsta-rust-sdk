@@ -140,6 +140,11 @@ fn add_ai(answers_to: &[u8; 32], role: &str) -> Act {
     Act::Add { member: did(&BOT), kind: Kind::Ai, roles: vec![role.into()], answers_to: Some(did(answers_to)), answers_to_role: None, until: Some(T0 + 90 * DAY_MS), agreement: String::new() }
 }
 
+/// A computer that keeps copies for the team.
+fn add_keeper() -> Act {
+    Act::Add { member: did(&BOT), kind: Kind::Keeper, roles: Vec::new(), answers_to: None, answers_to_role: None, until: None, agreement: String::new() }
+}
+
 /// The team's AI: whoever holds `answers_to_role` answers for it.
 fn add_team_ai(answers_to_role: &str, role: &str) -> Act {
     Act::Add { member: did(&BOT), kind: Kind::Ai, roles: vec![role.into()], answers_to: None, answers_to_role: Some(answers_to_role.into()), until: Some(T0 + 90 * DAY_MS), agreement: String::new() }
@@ -531,6 +536,90 @@ fn two_changes_at_the_same_moment_have_one_outcome() {
     assert!(record.applied.is_empty());
     let why: Vec<&str> = record.set_aside.iter().map(|s| s.why.as_str()).collect();
     assert!(why.iter().any(|w| w.contains("not in the team's history")) && why.iter().any(|w| w.contains("does not hold")), "{why:?}");
+}
+
+#[test]
+fn a_computer_that_keeps_copies_is_in_the_team_and_can_do_nothing_in_it() {
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    // Whoever may add a member adds it. It signs nothing: it is not asked.
+    let kept = go(&start, &change(&start, add_keeper(), &SAM, &[&SAM], &SAM)).unwrap();
+    let keeper = kept.member(&did(&BOT)).unwrap();
+    assert_eq!((keeper.kind, keeper.roles.len(), keeper.until, keeper.answers_to.clone()), (Kind::Keeper, 0, None, None));
+    // It is no person, holds nothing, and is not acting.
+    assert!(kept.person(&did(&BOT)).is_none() && !kept.acting(keeper));
+    assert!(matches!(kept.held(keeper, "app:proofpoll:vote"), Held::No));
+    assert!(kept.membership(&did(&BOT), T0).map_or(true, |m| m.may.is_empty()), "it may do nothing");
+    for may in [May::Read, May::Contribute, May::AddMember, May::RemoveMember] {
+        assert!(kept.holders(may).iter().all(|m| m.kind == Kind::Person));
+    }
+    // The written change reads back as it was written, with an empty list of roles.
+    let entry = change(&start, add_keeper(), &SAM, &[&SAM], &SAM);
+    let written = entry.proposal.to_value();
+    assert_eq!((written["change"]["kind"].clone(), written["change"]["roles"].clone()), (json!("keeper"), json!([])));
+    assert_eq!(Proposal::from_value(&written).unwrap().act, entry.proposal.act);
+
+    // No role, no end date, nobody to answer to, at the start or later.
+    let with = |roles: Vec<String>, answers_to: Option<String>, until: Option<u64>| Act::Add { member: did(&BOT), kind: Kind::Keeper, roles, answers_to, answers_to_role: None, until, agreement: String::new() };
+    for wrong in [with(vec!["member".into()], None, None), with(Vec::new(), Some(did(&ERIN)), None), with(Vec::new(), None, Some(T0 + DAY_MS))] {
+        assert!(go(&start, &change(&start, wrong, &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("keeps copies"));
+    }
+    assert!(go(&kept, &change(&kept, give(&BOT, "member"), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("keeps copies"));
+    let mut with_a_role = written.clone();
+    with_a_role["change"]["roles"] = json!(["owner"]);
+    assert!(Proposal::from_value(&with_a_role).unwrap_err().contains("holds no role"));
+    let mut person_without = written.clone();
+    person_without["change"]["kind"] = json!("person");
+    assert!(Proposal::from_value(&person_without).is_err(), "a person holds a role");
+
+    // It proposes nothing, places nothing, and its signature counts for nothing.
+    assert!(go(&kept, &change(&kept, add(&NED, "member"), &BOT, &[&BOT, &NED], &SAM)).unwrap_err().contains("keeps copies proposed"));
+    assert!(go(&kept, &change(&kept, add(&NED, "member"), &SAM, &[&SAM, &NED], &BOT)).unwrap_err().contains("placed"));
+    assert!(go(&kept, &change(&kept, Act::EndTeam, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    // An AI does not answer to it, and it takes over for nobody.
+    let under_it = Act::Add { member: did(&MIA), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&BOT)), answers_to_role: None, until: Some(T0 + DAY_MS), agreement: String::new() };
+    assert!(go(&kept, &change(&kept, under_it, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("answers for it"));
+
+    assert!(matches!(kept.held(keeper, "read"), Held::No));
+    assert!(!kept.membership(&did(&BOT), T0).is_some_and(|m| m.paused || !m.roles.is_empty() || !m.app_may.is_empty()));
+    for key in ["answers_to", "until"] {
+        let mut rides = written.clone();
+        rides["change"][key] = if key == "until" { json!(T0) } else { json!(did(&ERIN)) };
+        assert!(Proposal::from_value(&rides).unwrap_err().contains("answers to nobody"), "{key}");
+    }
+    let mut no_list = written.clone();
+    no_list["change"].as_object_mut().unwrap().remove("roles");
+    assert!(Proposal::from_value(&no_list).is_err());
+
+    // Whoever may remove a member removes it; the people stay as they were.
+    let gone = go(&kept, &change(&kept, Act::Remove { member: did(&BOT) }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(gone.member(&did(&BOT)).is_none());
+    assert_eq!(gone.members.len(), start.members.len());
+    // A member who may not add members does not add one.
+    assert!(go(&start, &change(&start, add_keeper(), &ERIN, &[&ERIN], &ERIN)).is_err());
+    // When the last person leaves, the team ends: a computer keeps no team going.
+    let (_, _, one) = team(&[&SAM], &[], json!({}));
+    let one = go(&one, &change(&one, add_keeper(), &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(go(&one, &change(&one, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap().ended);
+}
+
+#[test]
+fn only_a_person_takes_over_for_an_owner() {
+    // Others after a wait: Dana begins a wait in which Erin takes Sam's role; Erin is then removed.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
+    let begun = go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap();
+    assert_eq!(begun.replacing.len(), 1);
+    // The wait goes with the person who was to take the role.
+    let removed = go(&begun, &change(&begun, Act::Remove { member: did(&ERIN) }, &DANA, &[&DANA, &SAM], &DANA)).unwrap();
+    assert!(removed.replacing.is_empty());
+    // While the wait stands, the one who is to take over does not join as anything but a person.
+    let as_keeper = Act::Add { member: did(&NED), kind: Kind::Keeper, roles: Vec::new(), answers_to: None, answers_to_role: None, until: None, agreement: String::new() };
+    assert!(go(&start, &change(&start, as_keeper.clone(), &SAM, &[&SAM], &SAM)).is_ok(), "nobody waits on Ned");
+
+    // A named person: they are never added as a computer or an AI.
+    let (_, _, named) = team(&[&SAM], &[&ERIN], json!({ "if_an_owner_cannot_act": { "named": did(&NED), "after_days": 30 } }));
+    assert!(go(&named, &change(&named, as_keeper, &SAM, &[&SAM], &SAM)).unwrap_err().contains("named to take over"));
+    let as_ai = Act::Add { member: did(&NED), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&ERIN)), answers_to_role: None, until: Some(T0 + DAY_MS), agreement: String::new() };
+    assert!(go(&named, &change(&named, as_ai, &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("named to take over"));
 }
 
 #[test]

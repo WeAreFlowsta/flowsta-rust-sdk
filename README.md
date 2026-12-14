@@ -322,6 +322,9 @@ record.set_aside;                    // changes that did not apply, each with wh
   it does not act while nobody holds the role. Either has an end date and
   never a power outside read, contribute, pool and train. Its signature never
   counts. No agreement can switch this off.
+- A computer can keep copies for the team: a third kind of member that stores
+  and passes on what the team writes and is never given a key, so it reads none
+  of it. It holds no role, signs nothing and counts toward nothing.
 - Agreeing to a change and placing it in the history are separate signatures,
   so a change that waits days for its second signer is placed after the
   latest change and nobody signs twice. When two changes are placed at the

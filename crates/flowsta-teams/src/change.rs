@@ -35,6 +35,22 @@ pub const TEAM_ACTS: [format::Act; 4] = [format::Act::Sign, format::Act::Decline
 pub enum Kind {
     Person,
     Ai,
+    /// A computer that keeps copies for the team: it stores and passes on
+    /// what the team writes and is never given a key, so it reads none of
+    /// it. It holds no role, signs nothing, counts toward nothing, and is
+    /// added and removed by whoever may add and remove members.
+    Keeper,
+}
+
+impl Kind {
+    /// The word a change says it with.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Person => "person",
+            Kind::Ai => "ai",
+            Kind::Keeper => "keeper",
+        }
+    }
 }
 
 /// What a change does.
@@ -258,7 +274,7 @@ impl Proposal {
             Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement } => {
                 act.insert("member".into(), json!(member));
                 act.insert("agreement".into(), json!(agreement));
-                act.insert("kind".into(), json!(if *kind == Kind::Ai { "ai" } else { "person" }));
+                act.insert("kind".into(), json!(kind.as_str()));
                 act.insert("roles".into(), json!(roles));
                 if let Some(answers_to) = answers_to {
                     act.insert("answers_to".into(), json!(answers_to));
@@ -389,12 +405,25 @@ impl Proposal {
                 let kind = match text(c, "kind", what)? {
                     "person" => Kind::Person,
                     "ai" => Kind::Ai,
-                    _ => return Err(format!("{what}: kind is \"person\" or \"ai\"")),
+                    "keeper" => Kind::Keeper,
+                    _ => return Err(format!("{what}: kind is \"person\", \"ai\" or \"keeper\"")),
+                };
+                // A computer that keeps copies holds no role: its list is there and empty.
+                let held = if kind == Kind::Keeper {
+                    if ["answers_to", "answers_to_role", "until"].iter().any(|key| c.contains_key(*key)) {
+                        return Err(format!("{what}: a computer that keeps copies answers to nobody and has no end date"));
+                    }
+                    match c.get("roles").and_then(Value::as_array) {
+                        Some(list) if list.is_empty() => Vec::new(),
+                        _ => return Err(format!("{what}: a computer that keeps copies holds no role, so roles is an empty list")),
+                    }
+                } else {
+                    roles(c)?
                 };
                 Act::Add {
                     member: did(c, "member", what)?,
                     kind,
-                    roles: roles(c)?,
+                    roles: held,
                     answers_to: maybe(c, "answers_to", || did(c, "answers_to", what))?,
                     answers_to_role: maybe(c, "answers_to_role", || role(c, "answers_to_role"))?,
                     until: maybe(c, "until", || whole(c, "until", what))?,
