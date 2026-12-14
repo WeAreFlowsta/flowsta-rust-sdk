@@ -46,6 +46,12 @@ pub struct Team {
     /// This app's tools that are paused in the team now (`app:<its id>:<tool>`).
     #[serde(default)]
     pub paused: Vec<String>,
+    /// The team's agreement lets the person read what the team keeps.
+    #[serde(default)]
+    pub read: bool,
+    /// The team's agreement lets the person add to what the team keeps.
+    #[serde(default)]
+    pub contribute: bool,
 }
 
 impl Team {
@@ -350,7 +356,7 @@ mod tests {
     #[tokio::test]
     async fn the_teams_that_use_the_app_are_read_with_what_the_person_may_do() {
         let vault = vault_with(|_| {
-            (200, json!({ "app": "polls", "teams": [{ "team": "uhCkkTeam", "title": "Tool Co", "ended": false, "roles": ["owner"], "can": [{ "power": "app:polls:polls:create", "says": "Create a poll", "how": "do" }, { "power": "app:polls:export", "says": "Export the results", "how": "ask" }], "paused": ["app:polls:export"] }, { "team": "uhCkkOther", "title": "Bare" }] }))
+            (200, json!({ "app": "polls", "teams": [{ "team": "uhCkkTeam", "title": "Tool Co", "ended": false, "roles": ["owner"], "can": [{ "power": "app:polls:polls:create", "says": "Create a poll", "how": "do" }, { "power": "app:polls:export", "says": "Export the results", "how": "ask" }], "paused": ["app:polls:export"], "read": true, "contribute": false }, { "team": "uhCkkOther", "title": "Bare" }] }))
         });
         let client = client_for(&vault);
         client.set_link_token(Some("tok-1".into()));
@@ -364,8 +370,9 @@ mod tests {
         assert!(!team.can("app:polls:polls:close"), "not held");
         assert!(!Team { ended: true, ..team.clone() }.can("app:polls:polls:create"));
         assert!(!Team { paused: vec!["app:polls:polls".into()], ..team.clone() }.can("app:polls:polls:create"));
+        assert_eq!((team.read, team.contribute), (true, false));
         // An answer with parts missing reads as nothing held.
-        assert_eq!((got.teams[1].roles.len(), got.teams[1].can.len(), got.teams[1].ended), (0, 0, false));
+        assert_eq!((got.teams[1].roles.len(), got.teams[1].can.len(), got.teams[1].ended, got.teams[1].read, got.teams[1].contribute), (0, 0, false, false, false));
         // The call says which app it is from.
         let seen = vault.seen_on("/teams");
         assert_eq!((seen.len(), seen[0].method.as_str(), seen[0].query("client_id").as_deref(), seen[0].query("link_token").as_deref()), (1, "GET", Some("flowsta_app_1"), Some("tok-1")));
