@@ -21,6 +21,7 @@ pub mod app_secret;
 pub mod device_seed;
 pub mod identity;
 pub mod profiles;
+pub mod teams;
 pub mod vault;
 
 pub use vault::{VaultClient, VaultConfig, VaultProbe};
