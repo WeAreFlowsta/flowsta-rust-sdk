@@ -25,6 +25,7 @@ folder and name that is the app's own is passed in.
 | `profiles` | One profile folder per Flowsta identity, so two people (or one person's two identities) on one install never share keys or data. |
 | `app_secret` | A secret the Vault gives this app that is the same on every one of the person's devices and different for every app and every person. Used as a DNA's network seed, it makes a private network that only that person's devices join. |
 | `teams` | The person's teams that use this app, from their Vault: each team's id and name, the roles the person holds, and what the team's agreement lets them do in the app. The Vault asks the person once. Needs Flowsta Vault 2.0. | `teams::space` gives a team's space for the app: a network seed and a 32-byte key every member's Vault makes the same, and no one outside the team, and no other app, can make. `teams::check` asks the Vault about identities the app met in that space: whether each is in the team, as a person or an AI, and what they may do in the app.
+| `seals` | A public date for something the app holds: the app hashes it, the person's Vault seals the hash on the identity's daily public record, and any Vault can check the seal later. The public record says nothing of what was sealed or for which app. The Vault asks the person once. |
 
 ```toml
 [dependencies]
