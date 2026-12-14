@@ -355,7 +355,10 @@ mod mcp {
         assert_eq!(step(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })), Step::Nothing);
         let Step::Reply(list) = step(&json!({ "jsonrpc": "2.0", "id": "a", "method": "tools/list" })) else { panic!("no reply") };
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, [FORMAT_TOOL, CHECK_TOOL, PROPOSE_TOOL, STATUS_TOOL, EXPORT_TOOL]);
+        assert_eq!(names, [FORMAT_TOOL, CHECK_TOOL, PROPOSE_TOOL, STATUS_TOOL, EXPORT_TOOL, SECRET_TOOL]);
+        assert_eq!(secret_arguments(&serde_json::json!({ "team": " Acme ", "secret": "deploy_key", "from": "the hosting page" })), Ok(("Acme".into(), "deploy_key".into(), "the hosting page".into())));
+        assert_eq!(secret_arguments(&serde_json::json!({ "team": "Acme", "secret": "deploy_key" })).map(|(_, _, from)| from), Ok(String::new()));
+        assert!(secret_arguments(&serde_json::json!({ "team": "Acme" })).is_err());
         assert!(list["result"]["tools"].as_array().unwrap().iter().all(|t| t["inputSchema"]["type"] == "object"));
         // No tool signs or sends.
         assert!(names.iter().all(|n| !n.contains("sign") && !n.contains("send")));

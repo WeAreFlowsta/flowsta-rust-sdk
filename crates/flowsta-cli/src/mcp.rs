@@ -2,7 +2,9 @@
 //! AI programs use (the Model Context Protocol, over standard input and
 //! output, one JSON message a line). An AI can read the format, check a
 //! draft, and hand it to the person's Vault, where it waits as a draft:
-//! nothing here signs or sends, and no tool can.
+//! nothing here signs or sends, and no tool can. It can also ask the person
+//! to supply one of their team's secrets, which they type in the Vault: the
+//! value never comes back here.
 
 use serde_json::{json, Value};
 
@@ -14,6 +16,7 @@ pub const CHECK_TOOL: &str = "flowsta_agreement_check";
 pub const PROPOSE_TOOL: &str = "flowsta_agreement_propose";
 pub const STATUS_TOOL: &str = "flowsta_agreement_status";
 pub const EXPORT_TOOL: &str = "flowsta_agreement_export";
+pub const SECRET_TOOL: &str = "flowsta_team_secret_ask";
 
 /// What to do with one message that came in.
 #[derive(Debug, PartialEq)]
@@ -68,6 +71,15 @@ pub fn tools() -> Value {
             "name": EXPORT_TOOL,
             "description": "The agreement you proposed as an agreement file: the document as the person sent it, and the signatures on it.",
             "inputSchema": { "type": "object", "properties": { "proposal": proposal }, "required": ["proposal"] }
+        },
+        {
+            "name": SECRET_TOOL,
+            "description": "Ask the person to supply the value of one of their team's secrets (an API key, a deploy key) when it is not set yet. Their Flowsta Vault opens its own field and they type it there. You are told only that it was set: you never receive the value, and must not ask the person for it in the conversation. Use it with `flowsta run`, which runs a program with the secret.",
+            "inputSchema": { "type": "object", "properties": {
+                "team": { "type": "string", "description": "The team's name or id." },
+                "secret": { "type": "string", "description": "The secret's name in the team's agreement, such as deploy_key." },
+                "from": { "type": "string", "description": "One line the person reads beside the field: where the value is found. Shown as your words." }
+            }, "required": ["team", "secret"] }
         }
     ])
 }
@@ -111,7 +123,7 @@ pub fn step(message: &Value) -> Step {
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "flowsta", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": "Draft agreements in the format flowsta.agreement.v1 and hand them to the person's Flowsta Vault. You cannot sign or send: the person does that in the Vault."
+                    "instructions": "Draft agreements in the format flowsta.agreement.v1 and hand them to the person's Flowsta Vault. You cannot sign or send: the person does that in the Vault. When a team's secret is needed and not set, ask for it with flowsta_team_secret_ask: the person types it in the Vault and you never see it."
                 }),
             ))
         }
@@ -119,7 +131,7 @@ pub fn step(message: &Value) -> Step {
         "tools/list" => Step::Reply(result(id, json!({ "tools": tools() }))),
         "tools/call" => {
             let name = message["params"]["name"].as_str().unwrap_or("").to_string();
-            if ![FORMAT_TOOL, CHECK_TOOL, PROPOSE_TOOL, STATUS_TOOL, EXPORT_TOOL].contains(&name.as_str()) {
+            if ![FORMAT_TOOL, CHECK_TOOL, PROPOSE_TOOL, STATUS_TOOL, EXPORT_TOOL, SECRET_TOOL].contains(&name.as_str()) {
                 return Step::Reply(error(id, -32602, &format!("Unknown tool: {name}")));
             }
             Step::Call { id: id.clone(), name, arguments: message["params"]["arguments"].clone() }
@@ -143,4 +155,14 @@ pub fn proposal_argument(arguments: &Value) -> Result<String, String> {
         Some(id) if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(id.to_string()),
         _ => Err("Give the proposal id flowsta_agreement_propose answered with, in \"proposal\".".into()),
     }
+}
+
+/// The team, the secret and the line of where from that a tool call carries.
+pub fn secret_arguments(arguments: &Value) -> Result<(String, String, String), String> {
+    let text = |key: &str| arguments[key].as_str().map(str::trim).unwrap_or("").to_string();
+    let (team, secret) = (text("team"), text("secret"));
+    if team.is_empty() || secret.is_empty() {
+        return Err("Name the team in \"team\" and the secret in \"secret\".".into());
+    }
+    Ok((team, secret, text("from")))
 }

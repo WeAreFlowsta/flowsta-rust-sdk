@@ -71,8 +71,9 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
                                       Ask the Vault to take the value of one of your team's secrets. You type
                                       it in the Vault's own field; this tool is told that it was set and never
                                       sees it. TEXT is one line shown beside the field: where the value is found
-  flowsta mcp                         The agreement commands as tools an AI program can call (the Model
-                                      Context Protocol, on standard input and output). No tool signs or sends
+  flowsta mcp                         The agreement commands, and asking for a team secret, as tools an AI
+                                      program can call (the Model Context Protocol, on standard input and
+                                      output). No tool signs or sends, and none is given a secret's value
 
 Options for every command:
   --json            Print the answer as JSON
