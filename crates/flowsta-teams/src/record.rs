@@ -781,6 +781,7 @@ impl State {
     }
 }
 
+const KEEPS_COPIES_ONLY: &str = "A computer that keeps copies for the team holds no role, answers to nobody and has no end date.";
 const NO_ANSWERER: &str = "An AI is in a team under a person in the team who answers for it, or under a role whose holders do.";
 const RESUME_IS_OLD: &str = "Something in the team changed since this resume was written: a pause, someone or a role taken away, or the agreement. Resume it again as the team stands now.";
 const NOT_A_TOOL: &str = "That names no tool: \"app:<the app's id>\" for everything an app does in the team, or \"app:<the app's id>:<the tool's id>\" for one tool.";
@@ -884,6 +885,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     let replacing = matches!(proposal.act, Act::ReplaceStart { .. } | Act::ReplaceFinish { .. });
     if state.person(by).is_none() && !(replacing && named == Some(by)) {
         return Err(match state.member(by) {
+            Some(member) if member.kind == Kind::Keeper => "A computer that keeps copies proposed this change. Only a person proposes one.".into(),
             Some(_) => "An AI proposed this change. An AI can draft one; a person proposes it.".into(),
             None => "This change is proposed by someone who is not in the team.".to_string(),
         });
@@ -929,6 +931,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     }
                     if !agreed.contains(member) {
                         return Err("They have not accepted: a person joins a team by signing the change that adds them.".into());
+                    }
+                }
+                Kind::Keeper => {
+                    if !roles.is_empty() || answers_to.is_some() || answers_to_role.is_some() || until.is_some() {
+                        return Err(KEEPS_COPIES_ONLY.into());
                     }
                 }
                 Kind::Ai => {
@@ -1003,6 +1010,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             let mut held = target.roles.clone();
             held.push(role.clone());
             held.sort();
+            if target.kind == Kind::Keeper {
+                return Err(KEEPS_COPIES_ONLY.into());
+            }
             if target.kind == Kind::Ai {
                 if !rules.open_to_an_ai(role) {
                     return Err(NOT_AN_AI.into());

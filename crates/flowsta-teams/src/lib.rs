@@ -84,6 +84,12 @@
 //!   end the team, add or remove members, give roles or sign for the team;
 //!   its signature never counts toward "k of n"; it never proposes a
 //!   change. None of this is a setting: no agreement can switch it off.
+//! - **A computer can keep copies for the team and read none of it.**
+//!   A third kind of member ([`Kind::Keeper`]) stores and passes on what
+//!   the team writes and is never given a key. It holds no role, has no
+//!   end date, signs nothing, proposes nothing and counts toward nothing.
+//!   Whoever may add a member adds it, and whoever may remove one removes
+//!   it. No agreement gives it more.
 //! - **The agreement says who may pause.** An AI, or a tool the team
 //!   uses, is paused by the people the agreement names: roles, people by
 //!   name, or every person ([`Pause`]). Whoever answers for an AI can
