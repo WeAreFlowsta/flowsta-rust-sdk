@@ -731,8 +731,9 @@ impl PromiseStanding {
 ///
 /// Every time here is its signer's own clock: this says what each party
 /// said and in what order they dated it. Whether something was done by
-/// the date promised is for whoever reads this to decide from a time that
-/// is not the signer's own (a public seal of the record).
+/// the date promised is for whoever reads this to decide, from a time that
+/// is not the signer's own. A proof file does not carry one for these
+/// records: the seals it checks are of signatures on the agreement.
 pub fn promises(agreement: &Agreement, checked: &[Checked], complete_at: Option<u64>, now: u64) -> Vec<PromiseStanding> {
     let latest = now.saturating_add(CLOCK_ALLOWANCE_MS);
     agreement

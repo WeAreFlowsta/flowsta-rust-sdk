@@ -1059,3 +1059,21 @@ fn nobody_receives_their_own_promise_or_speaks_for_a_team_in_one() {
     for_team.signature = SigningKey::from_bytes(&SAM).sign(for_team.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     assert!(check_signed(&agreement, &for_team.to_value(), &NoRecords).unwrap_err().contains("its signer's own"));
 }
+
+#[test]
+fn a_proof_says_which_hand_over_an_answer_is_to() {
+    let document = with_promise();
+    let agreement = check(&document).unwrap();
+    let t = agreement.made_at.as_ref().unwrap().ms + 10_000;
+    let file = Handed { name: "logo.svg".into(), sha256: "ab".repeat(32), perceptual: None };
+    let done = about(&agreement, Act::Done, &DANA, t + 100, "logo", None, Some(file), None);
+    let received = about(&agreement, Act::Received, &ACME, t + 200, "logo", None, None, Some(&done));
+    let records = [record(&agreement, Act::Sign, &ACME, t), record(&agreement, Act::Sign, &DANA, t + 1), done.clone(), received];
+    let proof = read_proof(&write_proof(&document, &records, &[])).unwrap();
+    let says = check_proof(&proof, &NoRecords, None).says(&|did| did.to_string());
+    let mark = done_mark(&Signed::from_value(&done).unwrap());
+    let said_done = says.iter().find(|line| line.contains("was done")).expect("the done record is said");
+    assert!(said_done.contains(&format!("(hand-over {})", &mark[..8])) && said_done.contains(&format!("\"logo.svg\" (SHA-256 {})", "ab".repeat(32))), "{said_done}");
+    let said_received = says.iter().find(|line| line.contains("was received")).expect("the answer is said");
+    assert!(said_received.contains(&format!("hand-over {} for the promise \"logo\"", &mark[..8])), "{said_received}");
+}
