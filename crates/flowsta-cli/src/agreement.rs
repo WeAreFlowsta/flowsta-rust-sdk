@@ -60,6 +60,10 @@ pub fn check_text(text: &str, now: u64) -> Checked {
         lines.push("AIs named in it:".into());
         lines.extend(summary.ais.iter().map(|line| format!("  {line}")));
     }
+    if !summary.promised.is_empty() {
+        lines.push("What is promised:".into());
+        lines.extend(summary.promised.iter().map(|line| format!("  {line}")));
+    }
     lines.push(format!("How public: {}", summary.public));
     if !summary.notes.is_empty() {
         lines.extend(summary.notes.iter().map(|line| format!("Note: {line}")));
@@ -76,6 +80,7 @@ pub fn check_text(text: &str, now: u64) -> Checked {
         "which_wins": summary.which_wins,
         "enforced": summary.enforced,
         "ais": summary.ais,
+        "promised": summary.promised,
         "public": summary.public,
         "notes": summary.notes,
         "before_sending": problems_json(&before_sending),

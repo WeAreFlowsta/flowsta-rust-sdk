@@ -21,7 +21,7 @@
       "type": "array",
       "minItems": 1,
       "maxItems": 200,
-      "description": "Exactly one parties block. At most one of each other block, except clause.",
+      "description": "Exactly one parties block. At most one of each other block, except clause and promise.",
       "items": {
         "oneOf": [
           { "$ref": "#/$defs/parties" },
@@ -31,6 +31,7 @@
           { "$ref": "#/$defs/witnesses" },
           { "$ref": "#/$defs/ending" },
           { "$ref": "#/$defs/changing" },
+          { "$ref": "#/$defs/promise" },
           { "$ref": "#/$defs/clause" },
           { "$ref": "#/$defs/reserved" }
         ]
@@ -161,6 +162,20 @@
           "additionalProperties": false,
           "properties": { "who": { "$ref": "#/$defs/roles_list" }, "needed": { "$ref": "#/$defs/needed", "default": 1 } }
         }
+      }
+    },
+    "promise": {
+      "type": "object",
+      "description": "One thing a party is to do for another. Recorded, not enforced: signed records say when it was done, with the fingerprint of what was handed over, and when it was received.",
+      "required": ["block", "id", "who", "what"],
+      "additionalProperties": false,
+      "properties": {
+        "block": { "const": "promise" },
+        "id": { "type": "string", "pattern": "^[a-z0-9_]{1,40}$", "description": "This promise's name in the agreement. Each promise has its own." },
+        "who": { "$ref": "#/$defs/role", "description": "The role that is to do it." },
+        "to": { "$ref": "#/$defs/role", "description": "The role it is done for. Left out: every other party." },
+        "what": { "type": "string", "minLength": 1, "maxLength": 200, "description": "What is to be done, in one line." },
+        "by": { "$ref": "#/$defs/moment", "description": "When it is to be done by." }
       }
     },
     "clause": {

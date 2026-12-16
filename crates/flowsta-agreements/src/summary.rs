@@ -48,6 +48,9 @@ pub struct Summary {
     pub ais: Vec<String>,
     /// How public the agreement is.
     pub public: String,
+    /// What each party is to do for another, one sentence a promise.
+    /// Recorded, and never enforced.
+    pub promised: Vec<String>,
     /// The author's clauses, in the order of the document.
     pub written: Vec<Written>,
     /// Attached files, by name and hash.
@@ -91,7 +94,7 @@ fn who(who: &Who, agreement: &Agreement) -> String {
 
 /// Writes the summary of an agreement.
 pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
-    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), written: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
+    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
     match agreement.if_words_and_rules_disagree {
         Some(Wins::Words) => s.which_wins.push("If the written clauses and the rules disagree, the written clauses win.".into()),
         Some(Wins::Rules) => s.which_wins.push("If the written clauses and the rules disagree, the rules win.".into()),
@@ -145,6 +148,18 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
                     s.ais.push(format!("{} is an AI. Until {} it may: {} {} answers for it. An AI never signs.", ai.name, show.when(&ai.until), ai.may.trim(), show.person(&ai.answers_to)));
                 }
             }
+            Block::Promise { who, to, what, by, .. } => {
+                let role = |role: &str| format!("the {}", role.replace('_', " "));
+                let doer = role(who);
+                let mut said = format!("{}{} is to: {}", doer[..1].to_uppercase(), &doer[1..], what.trim().trim_end_matches('.'));
+                if let Some(to) = to {
+                    said.push_str(&format!(", for {}", role(to)));
+                }
+                if let Some(by) = by {
+                    said.push_str(&format!(", by {}", show.when(by)));
+                }
+                s.promised.push(format!("{said}."));
+            }
             Block::Clause { heading, text } => s.written.push(Written { heading: heading.clone(), text: text.clone() }),
             Block::Reserved { kind, text } => {
                 s.written.push(Written { heading: None, text: text.clone() });
@@ -161,6 +176,9 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
     if let Some(cover) = &agreement.cover {
         let maker = agreement.made_by.as_deref().map(|did| show.person(did)).unwrap_or_else(|| "The maker".into());
         s.enforced.push(if cover.everyone { format!("{maker} covers everyone's signatures on this agreement.") } else { format!("{maker} covers the signature of a party who has none left this month.") });
+    }
+    if !s.promised.is_empty() {
+        s.notes.push("What is promised is recorded, with who said it was done and who said it was received. Nothing makes anyone do it.".into());
     }
     s.attachments = agreement.attachments.iter().map(|a| (a.name.clone(), a.sha256.clone())).collect();
     if agreement.written_by_program {

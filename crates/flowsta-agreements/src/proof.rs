@@ -196,6 +196,17 @@ impl Proven {
                 Act::Withdraw => format!("{who} withdrew it ({when}, by their own clock)."),
                 Act::End => format!("{who} ended it ({when}, by their own clock)."),
                 Act::Review => format!("{who} looked at it again ({when}, by their own clock)."),
+                // Each hand-over is named by the start of its mark, and an
+                // answer says which one it answers: a "received" is never
+                // read as being about a later hand-over.
+                Act::Done => format!(
+                    "{who} said the promise \"{}\" was done (hand-over {}){} ({when}, by their own clock).",
+                    record.signed.promise.as_deref().unwrap_or_default(),
+                    &crate::signed::done_mark(&record.signed)[..8],
+                    record.signed.handed.as_ref().map(|handed| format!(", handing over \"{}\" (SHA-256 {})", handed.name, handed.sha256)).unwrap_or_default()
+                ),
+                Act::Received => format!("{who} said hand-over {} for the promise \"{}\" was received ({when}, by their own clock).", short_mark(&record.signed), record.signed.promise.as_deref().unwrap_or_default()),
+                Act::Problem => format!("{who} said something is wrong with hand-over {} for the promise \"{}\" ({when}, by their own clock).", short_mark(&record.signed), record.signed.promise.as_deref().unwrap_or_default()),
             });
         }
         if self.refused > 0 {
@@ -215,4 +226,9 @@ impl Proven {
         says.push("This does not prove the agreement is still in force: a later ending or change would be its own record.".into());
         says
     }
+}
+
+/// The start of the mark of the hand-over an answer names.
+fn short_mark(answer: &crate::signed::Signed) -> String {
+    answer.answers.as_deref().map(|mark| mark.chars().take(8).collect()).unwrap_or_default()
 }
