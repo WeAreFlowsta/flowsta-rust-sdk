@@ -213,7 +213,9 @@ flowsta-names = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev 
 
 The agreement format, `flowsta.agreement.v1`, and its one checker. An
 agreement is a JSON document made of blocks: who is agreeing and as what,
-dates, how it ends, how it changes, and written clauses. It carries no code.
+dates, how it ends, how it changes, promises (one thing a party is to do
+for another, with signed records of when it was done and received), and
+written clauses. It carries no code.
 Any program can write one; the schema is in
 [`crates/flowsta-agreements/schema`](crates/flowsta-agreements/schema/flowsta.agreement.v1.schema.json).
 

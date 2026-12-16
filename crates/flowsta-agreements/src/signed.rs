@@ -1,7 +1,7 @@
 //! What is signed, the record of a signature, and where an agreement stands
 //! once its signatures are counted.
 
-use crate::check::{canonical_json, did_key, text_problem, Agreement, Block, Party};
+use crate::check::{canonical_json, did_key, promise_id_ok, text_problem, Agreement, Block, Party};
 use base64::Engine as _;
 use flowsta_certificates::{verify, Capability, Claim, DeviceCertificate, Records, Verified, CLOCK_ALLOWANCE_MS};
 use serde_json::{json, Map, Value};
@@ -25,6 +25,54 @@ pub enum Act {
     /// A party has looked at it again (the review block). It changes
     /// nothing about where the agreement stands.
     Review,
+    /// The party who made a promise says it is done, with the fingerprint
+    /// of what was handed over if there is something to hand over.
+    Done,
+    /// The party it was promised to says it was received.
+    Received,
+    /// The party it was promised to says what is wrong with what was done.
+    Problem,
+}
+
+/// What was handed over for a promise: a file, by its name and
+/// fingerprints. The file itself travels however the parties like.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handed {
+    pub name: String,
+    /// SHA-256 of the file, in hex.
+    pub sha256: String,
+    /// A fingerprint of how a picture looks, in hex, so the same picture
+    /// resized or saved again can still be matched. Whoever compares
+    /// decides how close is close enough.
+    pub perceptual: Option<String>,
+}
+
+impl Handed {
+    pub fn to_value(&self) -> Value {
+        let mut v = json!({ "name": self.name, "sha256": self.sha256 });
+        if let Some(perceptual) = &self.perceptual {
+            v["perceptual"] = json!(perceptual);
+        }
+        v
+    }
+
+    fn from_value(v: &Value) -> Result<Handed, String> {
+        let map = v.as_object().ok_or("\"handed\" must be an object: {\"name\", \"sha256\"}")?;
+        if let Some(key) = map.keys().find(|key| !["name", "sha256", "perceptual"].contains(&key.as_str())) {
+            return Err(format!("\"{key}\" is not part of \"handed\""));
+        }
+        let hex_of = |key: &str, lengths: std::ops::RangeInclusive<usize>| map.get(key).and_then(Value::as_str).filter(|text| lengths.contains(&text.len()) && text.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))).map(str::to_string);
+        let name = map.get("name").and_then(Value::as_str).ok_or("\"handed.name\" must be the file's name")?;
+        if let Some(why) = text_problem(name, 200, false) {
+            return Err(format!("\"handed.name\" {why}"));
+        }
+        let sha256 = hex_of("sha256", 64..=64).ok_or("\"handed.sha256\" must be the file's SHA-256 in hex")?;
+        let perceptual = match map.get("perceptual") {
+            None => None,
+            Some(_) => Some(hex_of("perceptual", 8..=128).ok_or("\"handed.perceptual\" must be hex")?),
+        };
+        Ok(Handed { name: name.to_string(), sha256, perceptual })
+    }
 }
 
 impl Act {
@@ -36,11 +84,14 @@ impl Act {
             Act::Withdraw => "withdraw",
             Act::End => "end",
             Act::Review => "review",
+            Act::Done => "done",
+            Act::Received => "received",
+            Act::Problem => "problem",
         }
     }
 
     pub fn parse(text: &str) -> Option<Act> {
-        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End, Act::Review].into_iter().find(|act| act.as_str() == text)
+        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End, Act::Review, Act::Done, Act::Received, Act::Problem].into_iter().find(|act| act.as_str() == text)
     }
 }
 
@@ -63,6 +114,10 @@ pub struct Signed {
     /// On a signature: it draws on the maker's cover, because the signer
     /// had none of their own signatures left (the agreement's `cover`).
     pub covered: bool,
+    /// On `done`, `received` and `problem`: the promise it is about.
+    pub promise: Option<String>,
+    /// On `done`: what was handed over, if anything was.
+    pub handed: Option<Handed>,
     /// The key that signed, when it is a device's and not the identity's own.
     pub device_key: Option<[u8; 32]>,
     pub certificate: Option<DeviceCertificate>,
@@ -78,9 +133,25 @@ pub struct Signed {
 /// The last part is SHA-256, in hex, of the canonical JSON of an object
 /// holding `username`, `stated_name` and `note`, each only when present,
 /// and `"covered": true` when the signature draws on the maker's cover.
+/// A record about a promise adds `promise` and, when something was handed
+/// over, `handed` ([`statement_about`]).
 #[allow(clippy::too_many_arguments)]
 pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool) -> String {
+    statement_about(act, agreement_hash, party, signer, at, username, stated_name, note, covered, None, None)
+}
+
+/// [`statement`], for a record about a promise: the promise's name and
+/// what was handed over are in the hashed part, so neither can be changed
+/// under the signature.
+#[allow(clippy::too_many_arguments)]
+pub fn statement_about(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>) -> String {
     let mut rest = Map::new();
+    if let Some(promise) = promise {
+        rest.insert("promise".into(), Value::String(promise.to_string()));
+    }
+    if let Some(handed) = handed {
+        rest.insert("handed".into(), handed.to_value());
+    }
     for (key, value) in [("username", username), ("stated_name", stated_name), ("note", note)] {
         if let Some(value) = value {
             rest.insert(key.to_string(), Value::String(value.to_string()));
@@ -96,7 +167,7 @@ pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: 
 impl Signed {
     /// The text this record's signature is over, for the given agreement.
     pub fn statement(&self, agreement_hash: &str) -> String {
-        statement(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered)
+        statement_about(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered, self.promise.as_deref(), self.handed.as_ref())
     }
 
     /// The record as JSON, as a file carries it.
@@ -115,6 +186,12 @@ impl Signed {
         if self.covered {
             map.insert("covered".into(), json!(true));
         }
+        if let Some(promise) = &self.promise {
+            map.insert("promise".into(), json!(promise));
+        }
+        if let Some(handed) = &self.handed {
+            map.insert("handed".into(), handed.to_value());
+        }
         if let Some(key) = &self.device_key {
             map.insert("device_key".into(), json!(b64.encode(key)));
         }
@@ -129,11 +206,11 @@ impl Signed {
     pub fn from_value(v: &Value) -> Result<Signed, String> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let map = v.as_object().ok_or("a signed record is an object")?;
-        const KNOWN: [&str; 11] = ["act", "party", "signer", "at", "username", "stated_name", "note", "covered", "device_key", "certificate", "signature"];
+        const KNOWN: [&str; 13] = ["act", "party", "signer", "at", "username", "stated_name", "note", "covered", "promise", "handed", "device_key", "certificate", "signature"];
         if let Some(key) = map.keys().find(|key| !KNOWN.contains(&key.as_str())) {
             return Err(format!("\"{key}\" is not part of a signed record"));
         }
-        let act = map.get("act").and_then(Value::as_str).and_then(Act::parse).ok_or("\"act\" must be made, sign, decline, withdraw or end")?;
+        let act = map.get("act").and_then(Value::as_str).and_then(Act::parse).ok_or("\"act\" must be made, sign, decline, withdraw, end, review, done, received or problem")?;
         let signer = map.get("signer").and_then(Value::as_str).filter(|did| did_key(did).is_some()).ok_or("\"signer\" must be a Flowsta identity")?.to_string();
         let party = match map.get("party") {
             None => signer.clone(),
@@ -163,6 +240,21 @@ impl Signed {
             Some(Value::Bool(true)) if act == Act::Sign => true,
             Some(_) => return Err("\"covered\" can only be true, on a signature".into()),
         };
+        let about_promise = matches!(act, Act::Done | Act::Received | Act::Problem);
+        let promise = match map.get("promise").map(Value::as_str) {
+            None if !about_promise => None,
+            Some(Some(id)) if about_promise && promise_id_ok(id) => Some(id.to_string()),
+            _ if about_promise => return Err("\"promise\" must name the promise this record is about".into()),
+            _ => return Err("\"promise\" belongs only on a record that a promise is done, received, or has a problem".into()),
+        };
+        let handed = match map.get("handed") {
+            None => None,
+            Some(value) if act == Act::Done => Some(Handed::from_value(value)?),
+            Some(_) => return Err("\"handed\" belongs only on a record that a promise is done".into()),
+        };
+        if act == Act::Problem && note.is_none() {
+            return Err("a record of a problem says what is wrong, in \"note\"".into());
+        }
         let device_key = match map.get("device_key") {
             None => None,
             Some(value) => Some(value.as_str().and_then(|text| b64.decode(text).ok()).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()).ok_or("\"device_key\" must be the 32 key bytes in base64")?),
@@ -172,7 +264,7 @@ impl Signed {
             Some(value) => Some(serde_json::from_value::<DeviceCertificate>(value.clone()).map_err(|_| "\"certificate\" is not a device certificate")?),
         };
         let signature = map.get("signature").and_then(Value::as_str).and_then(|text| b64.decode(text).ok()).filter(|bytes| bytes.len() == 64).ok_or("\"signature\" must be the 64 signature bytes in base64")?;
-        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, device_key, certificate, signature })
+        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, promise, handed, device_key, certificate, signature })
     }
 
     /// The team this record is for, when it is for one.
@@ -228,6 +320,38 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
         Act::Sign | Act::Decline | Act::End | Act::Review => {
             if !is_party {
                 return Err("This record is signed by someone who is not a party to the agreement.".into());
+            }
+        }
+        Act::Done | Act::Received | Act::Problem => {
+            if !is_party {
+                return Err("This record is signed by someone who is not a party to the agreement.".into());
+            }
+            let about = signed.promise.as_deref().unwrap_or_default();
+            let Some((who, to)) = agreement.blocks.iter().find_map(|block| match block {
+                Block::Promise { id, who, to, .. } if id == about => Some((who, to)),
+                _ => None,
+            }) else {
+                return Err("This record is about a promise the agreement does not have.".into());
+            };
+            let me = match signed.team() {
+                Some(team) => Party::Team(team.to_string()),
+                None => Party::Person(signed.signer.clone()),
+            };
+            let made_it = agreement.holders(std::slice::from_ref(who)).contains(&&me);
+            // It is for the role named, or for every other party.
+            let for_me = match to {
+                Some(to) => agreement.holders(std::slice::from_ref(to)).contains(&&me),
+                None => !made_it,
+            };
+            if signed.act == Act::Done && !made_it {
+                return Err("Only the party who made this promise can say it is done.".into());
+            }
+            if signed.act != Act::Done && !for_me {
+                return Err("Only a party this promise was made to can say it was received, or what is wrong.".into());
+            }
+            let made_at = agreement.made_at.as_ref().map(|m| m.ms).unwrap_or(0);
+            if signed.at.saturating_add(CLOCK_ALLOWANCE_MS) < made_at {
+                return Err("This record is dated before the agreement was made.".into());
             }
         }
     }
@@ -512,6 +636,61 @@ pub fn counted(agreement: &Agreement, checked: &[Checked], team: &dyn Fn(&str, A
                 _ => None,
             };
             Counted { party: c.signed.party.clone(), signer: c.signed.signer.clone(), payer: by_maker.unwrap_or_else(|| c.signed.signer.clone()) }
+        })
+        .collect()
+}
+
+/// Where one promise stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromiseStanding {
+    pub id: String,
+    /// The role that is to do it, and the role it is for (`None`: every other party).
+    pub who: String,
+    pub to: Option<String>,
+    pub what: String,
+    /// When it is to be done by, Unix milliseconds.
+    pub by: Option<u64>,
+    /// The latest time its maker said it was done: who, when by their own
+    /// clock, and what was handed over.
+    pub done: Option<(String, u64, Option<Handed>)>,
+    /// Since then, someone it was for said it was received: who, and when.
+    pub received: Option<(String, u64)>,
+    /// Since then, someone it was for said what is wrong: who, when, and what.
+    pub problem: Option<(String, u64, String)>,
+}
+
+/// Where each promise of an agreement stands, from records that passed
+/// [`check_signed`], in the order of the document.
+///
+/// Only records dated from when the agreement was complete count
+/// (`complete_at`, from [`standing`]); with `None` nothing has been done
+/// under it yet. The latest `done` is the one that stands. An answer
+/// counts when it is dated at or after that `done`: the later of
+/// `received` and `problem` is the answer, and saying it is done again
+/// asks for a new one. Every time here is its signer's own clock.
+pub fn promises(agreement: &Agreement, checked: &[Checked], complete_at: Option<u64>) -> Vec<PromiseStanding> {
+    agreement
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Promise { id, who, to, what, by } => Some((id, who, to, what, by)),
+            _ => None,
+        })
+        .map(|(id, who, to, what, by)| {
+            let mut standing = PromiseStanding { id: id.clone(), who: who.clone(), to: to.clone(), what: what.clone(), by: by.as_ref().map(|m| m.ms), done: None, received: None, problem: None };
+            let Some(complete) = complete_at else { return standing };
+            let about = |act: Act| checked.iter().map(|c| &c.signed).filter(move |s| s.act == act && s.promise.as_deref() == Some(id.as_str()) && s.at >= complete);
+            let Some(done) = about(Act::Done).max_by_key(|s| s.at) else { return standing };
+            standing.done = Some((done.signer.clone(), done.at, done.handed.clone()));
+            let received = about(Act::Received).filter(|s| s.at >= done.at).max_by_key(|s| s.at);
+            let problem = about(Act::Problem).filter(|s| s.at >= done.at).max_by_key(|s| s.at);
+            match (received, problem) {
+                (Some(yes), Some(no)) if no.at > yes.at => standing.problem = Some((no.signer.clone(), no.at, no.note.clone().unwrap_or_default())),
+                (Some(yes), _) => standing.received = Some((yes.signer.clone(), yes.at)),
+                (None, Some(no)) => standing.problem = Some((no.signer.clone(), no.at, no.note.clone().unwrap_or_default())),
+                (None, None) => {}
+            }
+            standing
         })
         .collect()
 }

@@ -53,6 +53,7 @@ fn summary(agreement: &format::Agreement) -> Value {
     json!({
         "which_wins": s.which_wins,
         "enforced": s.enforced,
+        "promised": s.promised,
         "ais": s.ais,
         "public": s.public,
         "written": s.written.iter().map(|w| json!({ "heading": w.heading, "text": w.text })).collect::<Vec<_>>(),
@@ -284,7 +285,7 @@ mod tests {
 
     fn record_of(agreement: &format::Agreement, act: format::Act, seed: &[u8; 32], at: u64) -> Value {
         let signer = did(seed);
-        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: Some(if *seed == DANA { "dana" } else { "acme" }.into()), stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party: signer.clone(), signer, at, username: Some(if *seed == DANA { "dana" } else { "acme" }.into()), stated_name: None, note: None, covered: false, promise: None, handed: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
         signed.to_value()
     }

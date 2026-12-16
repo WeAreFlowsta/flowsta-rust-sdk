@@ -77,7 +77,7 @@ fn signed(document: &Value, seeds: &[&[u8; 32]]) -> Vec<Value> {
     let hash = format::check(document).expect("the agreement reads").hash;
     let record = |seed: &[u8; 32], act: format::Act, at: u64| {
         let signer = did(seed);
-        let mut record = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        let mut record = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, device_key: None, certificate: None, signature: Vec::new() };
         record.signature = SigningKey::from_bytes(seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
         record.to_value()
     };
@@ -1338,7 +1338,7 @@ fn a_team_signs_an_agreement_by_its_own_rule() {
     let record_of = |seed: &[u8; 32], act: format::Act, for_team: bool, at: u64| {
         let signer = did(seed);
         let party = if for_team { format!("team:{}", start.team) } else { signer.clone() };
-        let mut signed = format::Signed { act, party, signer, at, username: None, stated_name: None, note: None, covered: false, device_key: None, certificate: None, signature: Vec::new() };
+        let mut signed = format::Signed { act, party, signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, device_key: None, certificate: None, signature: Vec::new() };
         signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&lease.hash).as_bytes()).to_bytes().to_vec();
         format::check_signed(&lease, &signed.to_value(), &NoRecords).expect("the record holds")
     };

@@ -196,6 +196,9 @@ impl Proven {
                 Act::Withdraw => format!("{who} withdrew it ({when}, by their own clock)."),
                 Act::End => format!("{who} ended it ({when}, by their own clock)."),
                 Act::Review => format!("{who} looked at it again ({when}, by their own clock)."),
+                Act::Done => format!("{who} said a promise was done{} ({when}, by their own clock).", record.signed.handed.as_ref().map(|handed| format!(", handing over \"{}\"", handed.name)).unwrap_or_default()),
+                Act::Received => format!("{who} said what was promised was received ({when}, by their own clock)."),
+                Act::Problem => format!("{who} said something is wrong with what was done ({when}, by their own clock)."),
             });
         }
         if self.refused > 0 {

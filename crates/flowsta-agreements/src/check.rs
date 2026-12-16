@@ -24,6 +24,11 @@ pub const MAX_COVER: u64 = 1000;
 /// Each carries its sentence in `text`; nothing in it is enforced yet.
 pub const RESERVED_BLOCKS: [&str; 5] = ["roles", "who_may", "keeping", "payment", "shares"];
 
+/// A promise's name, as the records about it carry it.
+pub fn promise_id_ok(id: &str) -> bool {
+    (1..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
 /// One thing wrong with a document: where, and what to do about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
@@ -171,6 +176,11 @@ pub enum Block {
     Ending { who: Who, notice_days: u32 },
     Changing { who: Who, to_tighten: Option<Who> },
     Clause { heading: Option<String>, text: String },
+    /// One thing a party is to do for another: who does it, for whom, what
+    /// in one line, and by when. Recorded, not enforced: the one who
+    /// promised says when it is done and the other says it was received
+    /// (see `signed::promises`).
+    Promise { id: String, who: String, to: Option<String>, what: String, by: Option<Moment> },
     /// A block this version keeps a place for and does not enforce.
     Reserved { kind: String, text: String },
 }
@@ -587,7 +597,7 @@ impl Reader<'_> {
         let kind = match map.get("block").and_then(Value::as_str) {
             Some(kind) => kind,
             None => {
-                self.say(here(at, "block"), "is missing. It says which block this is: parties, dates, ending, changing, review, witnesses, ais or clause.");
+                self.say(here(at, "block"), "is missing. It says which block this is: parties, dates, ending, changing, review, witnesses, ais, promise or clause.");
                 return None;
             }
         };
@@ -653,6 +663,29 @@ impl Reader<'_> {
                 };
                 Block::Changing { who, to_tighten }
             }
+            "promise" => {
+                self.unknown(map, at, &["block", "id", "who", "to", "what", "by"]);
+                let id = match map.get("id").and_then(Value::as_str) {
+                    Some(id) if promise_id_ok(id) => id.to_string(),
+                    _ => {
+                        self.say(here(at, "id"), "must be a short name for this promise: 1 to 40 of a to z, 0 to 9 and _. The records that say it was done name it.");
+                        String::new()
+                    }
+                };
+                let role = |reader: &mut Self, key: &str, required: bool| match map.get(key) {
+                    None if !required => None,
+                    Some(Value::String(role)) if !role.is_empty() => Some(role.clone()),
+                    _ => {
+                        reader.say(here(at, key), "must be one of the roles in the parties block.");
+                        None
+                    }
+                };
+                let who = role(self, "who", true).unwrap_or_default();
+                let to = role(self, "to", false);
+                let what = self.text(map, at, "what", MAX_TITLE, false, true).unwrap_or_default();
+                let by = if map.contains_key("by") { self.moment(map, at, "by") } else { None };
+                Block::Promise { id, who, to, what, by }
+            }
             "clause" => {
                 self.unknown(map, at, &["block", "heading", "text"]);
                 let heading = self.text(map, at, "heading", MAX_TITLE, false, false);
@@ -667,7 +700,7 @@ impl Reader<'_> {
                 Block::Reserved { kind: reserved.to_string(), text }
             }
             other => {
-                self.say(here(at, "block"), format!("\"{other}\" is not a block of this format. The blocks are: parties, dates, ending, changing, review, witnesses, ais, clause. Anything written goes in a clause."));
+                self.say(here(at, "block"), format!("\"{other}\" is not a block of this format. The blocks are: parties, dates, ending, changing, review, witnesses, ais, promise, clause. Anything written goes in a clause."));
                 return None;
             }
         })
@@ -768,7 +801,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
                 let at = format!("blocks[{i}]");
                 if let Some(block) = r.block(item, &at) {
                     let once = match &block {
-                        Block::Clause { .. } => None,
+                        Block::Clause { .. } | Block::Promise { .. } => None,
                         Block::Reserved { kind, .. } => Some(kind.clone()),
                         Block::Parties { .. } => Some("parties".into()),
                         Block::Ais { .. } => Some("ais".into()),
@@ -830,11 +863,13 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
         }
     };
     let (mut has_words, mut has_rules) = (false, false);
+    let mut promise_ids: Vec<String> = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         // The place of this block in the document as written: blocks that
         // were refused are not in the list, so count by kind instead.
         let at = match block {
             Block::Clause { .. } => format!("blocks[{i}]"),
+            Block::Promise { id, .. } => format!("the promise \"{id}\""),
             Block::Parties { .. } => "the parties block".into(),
             Block::Ais { .. } => "the ais block".into(),
             Block::Dates { .. } => "the dates block".into(),
@@ -885,6 +920,24 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
                 }
             }
             Block::Dates { .. } | Block::Review { .. } => has_rules = true,
+            // A promise is neither words to interpret against the rules
+            // nor a rule: its fields are fixed and the Vault only records.
+            Block::Promise { id, who, to, .. } => {
+                if !id.is_empty() && promise_ids.contains(id) {
+                    r.say(at.clone(), "has the name of another promise. Each promise has its own.");
+                }
+                promise_ids.push(id.clone());
+                for (key, role) in [("who", Some(who)), ("to", to.as_ref())] {
+                    if let Some(role) = role.filter(|role| !role.is_empty()) {
+                        if !parties.iter().any(|(have, _)| have == role) {
+                            r.say(format!("{at}.{key}"), format!("names the role \"{role}\", which the parties block does not have."));
+                        }
+                    }
+                }
+                if to.as_ref() == Some(who) {
+                    r.say(format!("{at}.to"), "is the role that makes the promise. A promise is made to someone else.");
+                }
+            }
         }
     }
     let ai_identities: Vec<&String> = blocks.iter().filter_map(|b| if let Block::Ais { named } = b { Some(named) } else { None }).flatten().filter_map(|ai| ai.ai.as_ref()).collect();
