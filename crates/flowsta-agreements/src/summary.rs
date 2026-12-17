@@ -53,10 +53,154 @@ pub struct Summary {
     pub promised: Vec<String>,
     /// The author's clauses, in the order of the document.
     pub written: Vec<Written>,
+    /// The whole agreement as numbered clauses, in the order its author
+    /// put the blocks ([`Section`]). The same sentences and words as
+    /// `enforced`, `ais`, `promised` and `written`, arranged to be read
+    /// and referred to as a contract is.
+    pub in_order: Vec<Section>,
     /// Attached files, by name and hash.
     pub attachments: Vec<(String, String)>,
     /// Things a reader should know about the document itself.
     pub notes: Vec<String>,
+}
+
+/// One block as a numbered clause. Numbers are never written by an
+/// author: a block's number is its place among the blocks (the parties
+/// block, which says who is agreeing, is not a clause and takes none), so
+/// moving a block renumbers everything after it. The order of the blocks
+/// is part of the signed document, so the numbers of a signed agreement
+/// never change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    /// 1 for the first clause.
+    pub number: u32,
+    /// The block's kind as the file spells it: "clause", "dates", "ending".
+    pub kind: String,
+    /// The author's heading for written words; the kind's own for a rule.
+    pub heading: Option<String>,
+    /// True when the words are the author's, false when they are this
+    /// library's sentence for a rule it reads from the block.
+    pub written: bool,
+    pub lines: Vec<Line>,
+}
+
+/// One numbered part of a clause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// 1: a paragraph ("3.2"). 2: an item under it ("(a)"). 3: an item
+    /// under that ("(i)").
+    pub level: u8,
+    /// As it is read: "3.2", "(a)", "(i)". Empty for the only paragraph
+    /// of a clause, which is referred to by the clause's own number.
+    pub number: String,
+    /// The whole reference: "3.2(a)(i)". For the only paragraph, "3".
+    pub reference: String,
+    pub text: String,
+}
+
+impl Section {
+    /// The clause as JSON, the same for every program that shows it.
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "number": self.number, "kind": self.kind, "heading": self.heading, "written": self.written,
+            "lines": self.lines.iter().map(|l| serde_json::json!({ "level": l.level, "number": l.number, "reference": l.reference, "text": l.text })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+fn letters(mut n: usize) -> String {
+    // 1 is a, 26 is z, 27 is aa.
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push(b'a' + (n % 26) as u8);
+        n /= 26;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn roman(mut n: usize) -> String {
+    let mut out = String::new();
+    for (value, mark) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+        while n >= value {
+            out.push_str(mark);
+            n -= value;
+        }
+    }
+    out
+}
+
+/// The numbered parts of a clause's text, for clause `number`.
+///
+/// - Paragraphs are set apart by an empty line and are numbered 3.1, 3.2.
+///   A clause with one paragraph has no such number.
+/// - A line that starts with "- " is an item under the paragraph before
+///   it: (a), (b).
+/// - A line that starts with two or more spaces, or a tab, and then "- "
+///   is an item under the item before it: (i), (ii).
+///
+/// An item with nothing above it to sit under is read one level up, so
+/// no text is ever left out or shown without a place.
+pub fn clause_lines(number: u32, text: &str) -> Vec<Line> {
+    // (level, text), before numbering.
+    let mut parts: Vec<(u8, String)> = Vec::new();
+    let mut joins = false;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        if line.trim().is_empty() {
+            joins = false;
+            continue;
+        }
+        let indented = line.starts_with("  ") || line.starts_with('\t');
+        let item = line.trim_start().strip_prefix("- ").map(str::trim);
+        match item {
+            Some(item) if !item.is_empty() => {
+                let above = parts.last().map_or(0, |(level, _)| *level);
+                let level = if indented { 3 } else { 2 }.min(above + 1);
+                parts.push((level, item.to_string()));
+                joins = false;
+            }
+            _ => match parts.last_mut() {
+                Some((1, said)) if joins => {
+                    said.push('\n');
+                    said.push_str(line.trim());
+                }
+                _ => {
+                    parts.push((1, line.trim().to_string()));
+                    joins = true;
+                }
+            },
+        }
+    }
+    let paragraphs = parts.iter().filter(|(level, _)| *level == 1).count();
+    let (mut paragraph, mut item, mut sub) = (0, 0, 0);
+    let mut within = number.to_string();
+    let mut under = String::new();
+    parts
+        .into_iter()
+        .map(|(level, text)| match level {
+            1 => {
+                paragraph += 1;
+                item = 0;
+                let shown = if paragraphs > 1 { format!("{number}.{paragraph}") } else { String::new() };
+                within = if paragraphs > 1 { shown.clone() } else { number.to_string() };
+                Line { level, number: shown, reference: within.clone(), text }
+            }
+            2 => {
+                item += 1;
+                sub = 0;
+                let shown = format!("({})", letters(item));
+                under = format!("{within}{shown}");
+                Line { level, number: shown, reference: under.clone(), text }
+            }
+            _ => {
+                sub += 1;
+                let shown = format!("({})", roman(sub));
+                Line { level, reference: format!("{under}{shown}"), number: shown, text }
+            }
+        })
+        .collect()
 }
 
 fn list(items: &[String]) -> String {
@@ -94,7 +238,7 @@ fn who(who: &Who, agreement: &Agreement) -> String {
 
 /// Writes the summary of an agreement.
 pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
-    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
+    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), in_order: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
     match agreement.if_words_and_rules_disagree {
         Some(Wins::Words) => s.which_wins.push("If the written clauses and the rules disagree, the written clauses win.".into()),
         Some(Wins::Rules) => s.which_wins.push("If the written clauses and the rules disagree, the rules win.".into()),
@@ -118,6 +262,8 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
         s.enforced.push(format!("It can be signed until {}. After that no signature can complete it.", show.when(until)));
     }
     for block in &agreement.blocks {
+        // Where each list stood before this block: what it adds is the block's own clause.
+        let before = (s.enforced.len(), s.ais.len(), s.promised.len());
         match block {
             Block::Parties { signing_order, .. } => {
                 if !signing_order.is_empty() {
@@ -170,6 +316,26 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
                 s.notes.push(format!("The section about {} is written only: nothing in it is enforced.", kind.replace('_', " ")));
             }
         }
+        let number = s.in_order.len() as u32 + 1;
+        let said = |sentences: &[String]| sentences.join("\n\n");
+        let (kind, heading, written, text) = match block {
+            // Who is agreeing is not a clause.
+            Block::Parties { .. } => continue,
+            Block::Clause { heading, text } => ("clause".to_string(), heading.clone(), true, text.clone()),
+            Block::Reserved { kind, text } => (kind.clone(), None, true, text.clone()),
+            Block::Dates { .. } => ("dates".into(), Some("Dates".into()), false, said(&s.enforced[before.0..])),
+            Block::Review { .. } => ("review".into(), Some("Review".into()), false, said(&s.enforced[before.0..])),
+            Block::Witnesses { .. } => ("witnesses".into(), Some("Who else can read it".into()), false, said(&s.enforced[before.0..])),
+            Block::Ending { .. } => ("ending".into(), Some("Ending".into()), false, said(&s.enforced[before.0..])),
+            Block::Changing { .. } => ("changing".into(), Some("Changes".into()), false, said(&s.enforced[before.0..])),
+            Block::Ais { .. } => ("ais".into(), Some("AIs".into()), false, said(&s.ais[before.1..])),
+            Block::Promise { .. } => ("promise".into(), Some("Promise".into()), false, said(&s.promised[before.2..])),
+        };
+        let lines = clause_lines(number, &text);
+        if lines.is_empty() {
+            continue;
+        }
+        s.in_order.push(Section { number, kind, heading, written, lines });
     }
     s.public = match agreement.public {
         Public::Sealed => "Private, with public proof of the date. The public can see that each party sealed something, and when. Not what, and not with whom.",
