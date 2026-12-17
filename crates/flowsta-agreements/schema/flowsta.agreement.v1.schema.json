@@ -91,6 +91,7 @@
       "oneOf": [
         { "$ref": "#/$defs/identity" },
         { "type": "object", "required": ["person"], "additionalProperties": false, "properties": { "person": { "$ref": "#/$defs/identity" } } },
+        { "type": "object", "required": ["person", "for"], "additionalProperties": false, "description": "A person who signs for someone else: a company, a trust, another person. It is the document's own statement, read by everyone who signs; nothing checks that it is true.", "properties": { "person": { "$ref": "#/$defs/identity" }, "for": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\s\"\u201c\u201d]([^\"\u201c\u201d\\n\\r]*[^\\s\"\u201c\u201d])?$", "description": "Who they sign for: \"Acme Pty Ltd\"." }, "as": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[^\\s\"\u201c\u201d]([^\"\u201c\u201d\\n\\r]*[^\\s\"\u201c\u201d])?$", "description": "In what capacity: \"Director\"." } } },
         { "type": "object", "required": ["team"], "additionalProperties": false, "properties": { "team": { "$ref": "#/$defs/hash" } } },
         { "type": "object", "required": ["open"], "additionalProperties": false, "properties": { "open": { "type": "string", "minLength": 1, "maxLength": 100 } }, "description": "A place held open for someone who has no identity yet." }
       ]

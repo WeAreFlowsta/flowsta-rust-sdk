@@ -60,6 +60,7 @@ fn summary(agreement: &format::Agreement) -> Value {
         "in_order": s.in_order.iter().map(|section| section.to_value()).collect::<Vec<_>>(),
         "references": s.references.iter().map(|referred| referred.to_value()).collect::<Vec<_>>(),
         "terms": s.terms.iter().map(|term| term.to_value()).collect::<Vec<_>>(),
+        "signs_for": s.signs_for.iter().map(|f| serde_json::json!({ "role": f.role, "person": f.person, "for": f.for_whom, "as": f.as_what })).collect::<Vec<_>>(),
         "attachments": s.attachments.iter().map(|(name, hash)| json!({ "name": name, "hash": hash })).collect::<Vec<_>>(),
         "notes": s.notes,
     })

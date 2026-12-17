@@ -1729,3 +1729,60 @@ fn a_number_typed_after_a_reference_and_a_comma_is_refused() {
     assert!(said("As in [[fee]]:a.").contains("written against other letters or numbers"));
     assert_eq!(said("As in [[fee]], 5 days. And [[fee]]; so. And [[fee]]:"), "");
 }
+
+#[test]
+fn a_person_can_sign_for_a_company_and_everyone_reads_that_before_signing() {
+    let mut document = design();
+    document["blocks"][0]["roles"]["client"] = json!([{ "person": did(&ACME), "for": "Acme Pty Ltd", "as": "Director" }]);
+    document["blocks"][0]["roles"]["contractor"] = json!([{ "person": did(&DANA), "for": "Dana Kovacs Design" }]);
+    let agreement = check(&document).expect("a person may sign for someone else");
+    let s = summary(&agreement, &Plain);
+    assert!(s.enforced.iter().any(|line| line == &format!("Client: {}, signing for \"Acme Pty Ltd\" as \"Director\".", Plain.person(&did(&ACME)))), "{:?}", s.enforced);
+    assert!(s.enforced.iter().any(|line| line.ends_with("signing for \"Dana Kovacs Design\".")));
+    assert_eq!(s.signs_for.len(), 2);
+    assert_eq!((s.signs_for[0].role.as_str(), s.signs_for[0].for_whom.as_str(), s.signs_for[0].as_what.as_deref()), ("client", "Acme Pty Ltd", Some("Director")));
+    // It is part of what is signed: another company is another agreement.
+    let mut other = document.clone();
+    other["blocks"][0]["roles"]["client"][0]["for"] = json!("Acme Holdings");
+    assert_ne!(check(&other).unwrap().hash, agreement.hash);
+    // The person signs as they always do: who they sign for changes nothing about whose signature it takes.
+    let made = agreement.made_at.as_ref().unwrap().ms;
+    let signed = checked(&agreement, &[record(&agreement, Act::Sign, &ACME, made + 1000), record(&agreement, Act::Sign, &DANA, made + 2000)]);
+    assert_eq!(signed.len(), 3);
+    // The same person in two roles may sign for two different companies.
+    let mut two = document.clone();
+    two["blocks"][0]["roles"]["contractor"] = json!([{ "person": did(&ACME), "for": "Acme Works" }]);
+    let s = summary(&check(&two).unwrap(), &Plain);
+    assert!(s.enforced.iter().any(|line| line.starts_with("Contractor:") && line.ends_with("signing for \"Acme Works\".")));
+    assert!(s.enforced.iter().any(|line| line.starts_with("Client:") && line.ends_with("as \"Director\".")));
+}
+
+#[test]
+fn who_a_person_signs_for_is_plain_words_and_nothing_else_rides_along() {
+    let said = |holder: Value| {
+        let mut document = design();
+        document["blocks"][0]["roles"]["client"] = json!([holder]);
+        problems(&document).join(" | ")
+    };
+    let me = did(&ACME);
+    assert!(said(json!({ "person": me, "for": "Acme \"the best\" Ltd" })).contains("no quotation marks"));
+    assert!(said(json!({ "person": me, "for": "Acme\u{201d}. Client: someone else" })).contains("no quotation marks"));
+    assert!(said(json!({ "person": me, "for": "Acme", "as": "Director\" and owner of \"everything" })).contains("no quotation marks"));
+    assert!(!said(json!({ "person": me, "for": "Acme\nLtd" })).is_empty());
+    assert!(!said(json!({ "person": me, "for": "Acme\u{2028}Ltd" })).is_empty());
+    assert!(said(json!({ "person": me, "for": " Acme" })).contains("plain words"));
+    assert!(said(json!({ "person": me, "for": "..." })).contains("plain words"));
+    assert!(!said(json!({ "person": me, "for": "" })).is_empty());
+    assert!(!said(json!({ "person": me, "for": "x".repeat(201) })).is_empty());
+    assert!(!said(json!({ "person": me, "for": "Acme", "as": "x".repeat(101) })).is_empty());
+    assert!(!said(json!({ "person": me, "for": 7 })).is_empty());
+    assert!(said(json!({ "person": me, "for": "Acme", "title": "CEO" })).contains("title"));
+    // A capacity with nobody to sign for, and one on a team or a held place, is not a form of party.
+    assert!(said(json!({ "person": me, "as": "Director" })).contains("must be one of"));
+    assert!(said(json!({ "open": "Their lawyer", "for": "Acme" })).contains("must be one of"));
+    assert!(said(json!({ "team": "a".repeat(64), "for": "Acme" })).contains("must be one of"));
+    assert!(!said(json!({ "person": "did:flowsta:nobody", "for": "Acme" })).is_empty());
+    // As before: the plain forms.
+    assert_eq!(said(json!({ "person": me })), "");
+    assert_eq!(said(json!(me)), "");
+}
