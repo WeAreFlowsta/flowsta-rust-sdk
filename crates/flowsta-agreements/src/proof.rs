@@ -77,10 +77,18 @@ pub struct ProofFile {
 
 /// Writes a proof file.
 pub fn write_proof(document: &Value, signed: &[Value], seals: &[ShownSeal]) -> String {
+    let signed: Vec<&Value> = signed.iter().filter(|record| !beside(record)).collect();
     let seals: Vec<Value> = seals.iter().map(ShownSeal::to_value).collect();
     let body = json!({ "file": PROOF_FORMAT, "agreement": document, "signed": signed, "seals": seals });
     let body = serde_json::to_string_pretty(&body).unwrap_or_default();
     format!("{{\n  \"needs\": {},{}", serde_json::to_string(PROOF_NEEDS).unwrap_or_default(), &body[1..])
+}
+
+/// True for a record that stands beside an agreement and proves nothing
+/// about it: an ask for a name, or a comment. A proof neither carries nor
+/// counts one: they are what was said while it was being agreed.
+fn beside(record: &Value) -> bool {
+    record.get("act").and_then(Value::as_str).is_some_and(|act| act == Act::AskName.as_str() || act == Act::Comment.as_str())
 }
 
 /// Reads a proof file.
@@ -149,8 +157,9 @@ pub struct Proven {
 /// network holds for a root; `None` when the checker has no way to look
 /// (the findings then say so, and prove no date).
 pub fn check_proof(file: &ProofFile, records: &impl Records, public: Option<&dyn Fn(&[u8; 32]) -> Vec<PublicSeal>>) -> Proven {
-    let checked: Vec<Checked> = file.signed.iter().filter_map(|record| check_signed(&file.agreement, record, records).ok()).collect();
-    let refused = file.signed.len() - checked.len();
+    let speaking: Vec<&Value> = file.signed.iter().filter(|record| !beside(record)).collect();
+    let checked: Vec<Checked> = speaking.iter().filter_map(|record| check_signed(&file.agreement, record, records).ok()).collect();
+    let refused = speaking.len() - checked.len();
     let seals = file
         .seals
         .iter()
@@ -212,6 +221,9 @@ impl Proven {
                 // and is not said: the only names a proof speaks of are
                 // the ones people put their own signatures to.
                 Act::AskName => continue,
+                // A comment is its writer's words about the agreement and
+                // proves nothing about it: a proof does not say them.
+                Act::Comment => continue,
                 Act::Problem => format!("{who} said something is wrong with hand-over {} for the promise \"{}\" ({when}, by their own clock).", short_mark(&record.signed), record.signed.promise.as_deref().unwrap_or_default()),
             });
         }

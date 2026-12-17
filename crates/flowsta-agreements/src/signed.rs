@@ -37,6 +37,77 @@ pub enum Act {
     /// stands, and nothing about the name the other signs with: that is
     /// theirs to state.
     AskName,
+    /// A party says something about the agreement, or about one clause of
+    /// it, to the others while it is open for signing ([`Comment`]). It is
+    /// that party's own words: no part of the agreement, nothing anyone
+    /// signs, and it changes nothing about where the agreement stands.
+    Comment,
+}
+
+/// The most a comment says.
+pub const MAX_COMMENT: usize = 500;
+
+/// What a `comment` record says, and about which clause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    /// The number of the clause it is about, as the summary numbers them;
+    /// 0 for the agreement as a whole.
+    pub on: u32,
+    /// What is said. One line.
+    pub text: String,
+}
+
+impl Comment {
+    pub fn to_value(&self) -> Value {
+        json!({ "on": self.on, "text": self.text })
+    }
+
+    fn from_value(v: &Value) -> Result<Comment, String> {
+        let map = v.as_object().ok_or("\"comment\" must be an object: {\"on\", \"text\"}")?;
+        if let Some(key) = map.keys().find(|key| !["on", "text"].contains(&key.as_str())) {
+            return Err(format!("\"{key}\" is not part of \"comment\""));
+        }
+        let on = map.get("on").and_then(Value::as_u64).and_then(|on| u32::try_from(on).ok()).ok_or("\"comment.on\" must be the number of the clause it is about, or 0 for the whole agreement")?;
+        let text = map.get("text").and_then(Value::as_str).ok_or("\"comment.text\" must be what is said")?;
+        if let Some(why) = text_problem(text, MAX_COMMENT, false) {
+            return Err(format!("\"comment.text\" {why}"));
+        }
+        if let Some(why) = comment_problem(text) {
+            return Err(format!("\"comment.text\" {why}"));
+        }
+        Ok(Comment { on, text: text.to_string() })
+    }
+}
+
+/// Why words cannot be a comment, beyond what any text is held to. A
+/// comment is shown beside the clauses on the screen a person signs from,
+/// so it must read as one run of visible words: nothing that shows as
+/// nothing, no gap wide enough to look like a second line, no pile of
+/// marks over one letter.
+fn comment_problem(text: &str) -> Option<&'static str> {
+    let unseen = |c: char| matches!(c, '\u{00AD}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}');
+    let mark = |c: char| matches!(c, '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}');
+    if text.chars().any(unseen) {
+        return Some("holds a character that cannot be seen; remove it");
+    }
+    if !text.chars().any(char::is_alphanumeric) {
+        return Some("must say something: it holds no letter or number");
+    }
+    let (mut spaces, mut marks) = (0, 0);
+    for c in text.chars() {
+        spaces = if c.is_whitespace() { spaces + 1 } else { 0 };
+        marks = if mark(c) { marks + 1 } else { 0 };
+        if spaces > 1 {
+            return Some("holds more than one space in a row; keep one");
+        }
+        if marks > 4 {
+            return Some("holds too many marks over one letter");
+        }
+    }
+    if text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace) {
+        return Some("starts or ends with a space; remove it");
+    }
+    None
 }
 
 /// What an `ask_name` record asks: that one party sign with this name.
@@ -126,11 +197,12 @@ impl Act {
             Act::Received => "received",
             Act::Problem => "problem",
             Act::AskName => "ask_name",
+            Act::Comment => "comment",
         }
     }
 
     pub fn parse(text: &str) -> Option<Act> {
-        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End, Act::Review, Act::Done, Act::Received, Act::Problem, Act::AskName].into_iter().find(|act| act.as_str() == text)
+        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End, Act::Review, Act::Done, Act::Received, Act::Problem, Act::AskName, Act::Comment].into_iter().find(|act| act.as_str() == text)
     }
 }
 
@@ -162,6 +234,8 @@ pub struct Signed {
     pub answers: Option<String>,
     /// On `ask_name`: who is asked, and the name asked for.
     pub asks: Option<Ask>,
+    /// On `comment`: the clause it is about, and what is said.
+    pub comment: Option<Comment>,
     /// The key that signed, when it is a device's and not the identity's own.
     pub device_key: Option<[u8; 32]>,
     pub certificate: Option<DeviceCertificate>,
@@ -190,12 +264,15 @@ pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: 
 /// part, so none can be changed under the signature.
 #[allow(clippy::too_many_arguments)]
 pub fn statement_about(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>, answers: Option<&str>) -> String {
-    statement_with(act, agreement_hash, party, signer, at, username, stated_name, note, covered, promise, handed, answers, None)
+    statement_with(act, agreement_hash, party, signer, at, username, stated_name, note, covered, promise, handed, answers, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn statement_with(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>, answers: Option<&str>, asks: Option<&Ask>) -> String {
+fn statement_with(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>, answers: Option<&str>, asks: Option<&Ask>, comment: Option<&Comment>) -> String {
     let mut rest = Map::new();
+    if let Some(comment) = comment {
+        rest.insert("comment".into(), comment.to_value());
+    }
     if let Some(asks) = asks {
         rest.insert("asks".into(), asks.to_value());
     }
@@ -223,7 +300,7 @@ fn statement_with(act: Act, agreement_hash: &str, party: &str, signer: &str, at:
 impl Signed {
     /// The text this record's signature is over, for the given agreement.
     pub fn statement(&self, agreement_hash: &str) -> String {
-        statement_with(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered, self.promise.as_deref(), self.handed.as_ref(), self.answers.as_deref(), self.asks.as_ref())
+        statement_with(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered, self.promise.as_deref(), self.handed.as_ref(), self.answers.as_deref(), self.asks.as_ref(), self.comment.as_ref())
     }
 
     /// The record as JSON, as a file carries it.
@@ -254,6 +331,9 @@ impl Signed {
         if let Some(asks) = &self.asks {
             map.insert("asks".into(), asks.to_value());
         }
+        if let Some(comment) = &self.comment {
+            map.insert("comment".into(), comment.to_value());
+        }
         if let Some(key) = &self.device_key {
             map.insert("device_key".into(), json!(b64.encode(key)));
         }
@@ -268,11 +348,11 @@ impl Signed {
     pub fn from_value(v: &Value) -> Result<Signed, String> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let map = v.as_object().ok_or("a signed record is an object")?;
-        const KNOWN: [&str; 15] = ["act", "party", "signer", "at", "username", "stated_name", "note", "covered", "promise", "handed", "answers", "asks", "device_key", "certificate", "signature"];
+        const KNOWN: [&str; 16] = ["act", "party", "signer", "at", "username", "stated_name", "note", "covered", "promise", "handed", "answers", "asks", "comment", "device_key", "certificate", "signature"];
         if let Some(key) = map.keys().find(|key| !KNOWN.contains(&key.as_str())) {
             return Err(format!("\"{key}\" is not part of a signed record"));
         }
-        let act = map.get("act").and_then(Value::as_str).and_then(Act::parse).ok_or("\"act\" must be made, sign, decline, withdraw, end, review, done, received, problem or ask_name")?;
+        let act = map.get("act").and_then(Value::as_str).and_then(Act::parse).ok_or("\"act\" must be made, sign, decline, withdraw, end, review, done, received, problem, ask_name or comment")?;
         let signer = map.get("signer").and_then(Value::as_str).filter(|did| did_key(did).is_some()).ok_or("\"signer\" must be a Flowsta identity")?.to_string();
         let party = match map.get("party") {
             None => signer.clone(),
@@ -344,6 +424,24 @@ impl Signed {
                 return Err("a record that asks for a name carries no \"stated_name\" and no \"note\"".into());
             }
         }
+        let comment = match map.get("comment") {
+            None if act != Act::Comment => None,
+            Some(value) if act == Act::Comment => Some(Comment::from_value(value)?),
+            None => return Err("a comment says what it is about and what is said, in \"comment\"".into()),
+            Some(_) => return Err("\"comment\" belongs only on a record that is a comment".into()),
+        };
+        if comment.is_some() {
+            // A comment is one person's own words and nothing else: no
+            // name to be mistaken for a signature's, no second text.
+            if party != signer {
+                return Err("a comment is its signer's own: a team does not comment".into());
+            }
+            // Nor a name its writer gives themselves: a reader names the
+            // writer of a comment from what it knows of the identity.
+            if username.is_some() || stated_name.is_some() || note.is_some() || covered {
+                return Err("a comment carries no \"username\", no \"stated_name\", no \"note\" and no \"covered\"".into());
+            }
+        }
         if act == Act::Problem && note.is_none() {
             return Err("a record of a problem says what is wrong, in \"note\"".into());
         }
@@ -356,7 +454,7 @@ impl Signed {
             Some(value) => Some(serde_json::from_value::<DeviceCertificate>(value.clone()).map_err(|_| "\"certificate\" is not a device certificate")?),
         };
         let signature = map.get("signature").and_then(Value::as_str).and_then(|text| b64.decode(text).ok()).filter(|bytes| bytes.len() == 64).ok_or("\"signature\" must be the 64 signature bytes in base64")?;
-        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, promise, handed, answers, asks, device_key, certificate, signature })
+        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, promise, handed, answers, asks, comment, device_key, certificate, signature })
     }
 
     /// The team this record is for, when it is for one.
@@ -412,6 +510,28 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
         Act::Sign | Act::Decline | Act::End | Act::Review => {
             if !is_party {
                 return Err("This record is signed by someone who is not a party to the agreement.".into());
+            }
+        }
+        Act::Comment => {
+            // Only a person who is a party comments, about a clause the
+            // agreement has, while it is open for signing.
+            let comment = signed.comment.as_ref().ok_or("a comment says what is said")?;
+            if !is_party || signed.team().is_some() {
+                return Err("This record is signed by someone who is not a party to the agreement.".into());
+            }
+            if comment.on as usize > agreement.clause_count() {
+                return Err("This comment is about a clause the agreement does not have.".into());
+            }
+            if !agreement.before_signing().is_empty() {
+                return Err("The agreement cannot be signed yet: it is not complete.".into());
+            }
+            let made_at = agreement.made_at.as_ref().map(|m| m.ms).unwrap_or(0);
+            let open_until = agreement.open_until.as_ref().map(|m| m.ms).unwrap_or(0);
+            if signed.at.saturating_add(CLOCK_ALLOWANCE_MS) < made_at {
+                return Err("This record is dated before the agreement was made.".into());
+            }
+            if signed.at > open_until {
+                return Err("This record is dated after the agreement stopped being open for signing.".into());
             }
         }
         Act::AskName => {
@@ -862,6 +982,39 @@ pub fn promises(agreement: &Agreement, checked: &[Checked], complete_at: Option<
             standing
         })
         .collect()
+}
+
+/// Something one party said about the agreement to the others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commented {
+    /// The party who said it.
+    pub by: String,
+    /// The clause it is about; 0 for the agreement as a whole.
+    pub on: u32,
+    pub text: String,
+    /// When its writer says they wrote it: their own clock, checked only
+    /// against the time the agreement was open.
+    pub at: u64,
+}
+
+/// The comments among the records, oldest first by their writers' own
+/// clocks, so every holder of the same records shows them in the same
+/// order. One said twice (the same writer, time, clause and words) is
+/// given once, and one dated later than `now` is left out until then, so
+/// nobody pins theirs as the last word. They are their writers' words: no
+/// part of the agreement, and no proof says them. A reader shows a comment
+/// whose clause it cannot find as about the whole agreement, and sets its
+/// own limit on how many it keeps from one writer.
+pub fn comments(checked: &[Checked], now: u64) -> Vec<Commented> {
+    let mut found: Vec<Commented> = checked
+        .iter()
+        .map(|c| &c.signed)
+        .filter(|s| s.act == Act::Comment && s.at <= now.saturating_add(CLOCK_ALLOWANCE_MS))
+        .filter_map(|s| s.comment.as_ref().map(|comment| Commented { by: s.signer.clone(), on: comment.on, text: comment.text.clone(), at: s.at }))
+        .collect();
+    found.sort_by(|a, b| (a.at, &a.by, a.on, &a.text).cmp(&(b.at, &b.by, b.on, &b.text)));
+    found.dedup();
+    found
 }
 
 /// A name one party asked another to sign with.
