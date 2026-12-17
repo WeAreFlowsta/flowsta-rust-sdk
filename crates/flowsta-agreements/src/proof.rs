@@ -206,6 +206,10 @@ impl Proven {
                     record.signed.handed.as_ref().map(|handed| format!(", handing over \"{}\" (SHA-256 {})", handed.name, handed.sha256)).unwrap_or_default()
                 ),
                 Act::Received => format!("{who} said hand-over {} for the promise \"{}\" was received ({when}, by their own clock).", short_mark(&record.signed), record.signed.promise.as_deref().unwrap_or_default()),
+                // An ask for a name proves nothing about the agreement,
+                // and is not said: the only names a proof speaks of are
+                // the ones people put their own signatures to.
+                Act::AskName => continue,
                 Act::Problem => format!("{who} said something is wrong with hand-over {} for the promise \"{}\" ({when}, by their own clock).", short_mark(&record.signed), record.signed.promise.as_deref().unwrap_or_default()),
             });
         }

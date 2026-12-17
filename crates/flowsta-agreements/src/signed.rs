@@ -32,6 +32,44 @@ pub enum Act {
     Received,
     /// The party it was promised to says what is wrong with what was done.
     Problem,
+    /// A party asks another, before that one signs, to sign with a certain
+    /// name ([`Ask`]). It changes nothing about where the agreement
+    /// stands, and nothing about the name the other signs with: that is
+    /// theirs to state.
+    AskName,
+}
+
+/// What an `ask_name` record asks: that one party sign with this name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// The party asked: a person's identity.
+    pub whom: String,
+    /// The name the asker would like them to sign with. One line.
+    pub name: String,
+}
+
+impl Ask {
+    pub fn to_value(&self) -> Value {
+        json!({ "whom": self.whom, "name": self.name })
+    }
+
+    fn from_value(v: &Value) -> Result<Ask, String> {
+        let map = v.as_object().ok_or("\"asks\" must be an object: {\"whom\", \"name\"}")?;
+        if let Some(key) = map.keys().find(|key| !["whom", "name"].contains(&key.as_str())) {
+            return Err(format!("\"{key}\" is not part of \"asks\""));
+        }
+        let whom = map.get("whom").and_then(Value::as_str).filter(|did| did_key(did).is_some()).ok_or("\"asks.whom\" must be the Flowsta identity of the party asked")?;
+        let name = map.get("name").and_then(Value::as_str).ok_or("\"asks.name\" must be the name asked for")?;
+        if let Some(why) = text_problem(name, 200, false) {
+            return Err(format!("\"asks.name\" {why}"));
+        }
+        // It is shown inside quotation marks, in a sentence about someone
+        // else: a name that could close them and go on is refused.
+        if name.contains(['"', '\u{201C}', '\u{201D}', '\u{2028}', '\u{2029}']) {
+            return Err("\"asks.name\" holds a quotation mark or a line break; remove it".into());
+        }
+        Ok(Ask { whom: whom.to_string(), name: name.to_string() })
+    }
 }
 
 /// What was handed over for a promise: a file, by its name and
@@ -87,11 +125,12 @@ impl Act {
             Act::Done => "done",
             Act::Received => "received",
             Act::Problem => "problem",
+            Act::AskName => "ask_name",
         }
     }
 
     pub fn parse(text: &str) -> Option<Act> {
-        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End, Act::Review, Act::Done, Act::Received, Act::Problem].into_iter().find(|act| act.as_str() == text)
+        [Act::Made, Act::Sign, Act::Decline, Act::Withdraw, Act::End, Act::Review, Act::Done, Act::Received, Act::Problem, Act::AskName].into_iter().find(|act| act.as_str() == text)
     }
 }
 
@@ -121,6 +160,8 @@ pub struct Signed {
     /// On `received` and `problem`: the `done` record this answers
     /// ([`done_mark`]), so an answer never moves to another hand-over.
     pub answers: Option<String>,
+    /// On `ask_name`: who is asked, and the name asked for.
+    pub asks: Option<Ask>,
     /// The key that signed, when it is a device's and not the identity's own.
     pub device_key: Option<[u8; 32]>,
     pub certificate: Option<DeviceCertificate>,
@@ -137,7 +178,8 @@ pub struct Signed {
 /// holding `username`, `stated_name` and `note`, each only when present,
 /// and `"covered": true` when the signature draws on the maker's cover.
 /// A record about a promise adds `promise` and, when something was handed
-/// over, `handed` ([`statement_about`]).
+/// over, `handed` ([`statement_about`]). A record that asks for a name adds
+/// `asks` ([`Signed::statement`]).
 #[allow(clippy::too_many_arguments)]
 pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool) -> String {
     statement_about(act, agreement_hash, party, signer, at, username, stated_name, note, covered, None, None, None)
@@ -148,7 +190,15 @@ pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: 
 /// part, so none can be changed under the signature.
 #[allow(clippy::too_many_arguments)]
 pub fn statement_about(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>, answers: Option<&str>) -> String {
+    statement_with(act, agreement_hash, party, signer, at, username, stated_name, note, covered, promise, handed, answers, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn statement_with(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>, answers: Option<&str>, asks: Option<&Ask>) -> String {
     let mut rest = Map::new();
+    if let Some(asks) = asks {
+        rest.insert("asks".into(), asks.to_value());
+    }
     if let Some(answers) = answers {
         rest.insert("answers".into(), Value::String(answers.to_string()));
     }
@@ -173,7 +223,7 @@ pub fn statement_about(act: Act, agreement_hash: &str, party: &str, signer: &str
 impl Signed {
     /// The text this record's signature is over, for the given agreement.
     pub fn statement(&self, agreement_hash: &str) -> String {
-        statement_about(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered, self.promise.as_deref(), self.handed.as_ref(), self.answers.as_deref())
+        statement_with(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered, self.promise.as_deref(), self.handed.as_ref(), self.answers.as_deref(), self.asks.as_ref())
     }
 
     /// The record as JSON, as a file carries it.
@@ -201,6 +251,9 @@ impl Signed {
         if let Some(answers) = &self.answers {
             map.insert("answers".into(), json!(answers));
         }
+        if let Some(asks) = &self.asks {
+            map.insert("asks".into(), asks.to_value());
+        }
         if let Some(key) = &self.device_key {
             map.insert("device_key".into(), json!(b64.encode(key)));
         }
@@ -215,11 +268,11 @@ impl Signed {
     pub fn from_value(v: &Value) -> Result<Signed, String> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let map = v.as_object().ok_or("a signed record is an object")?;
-        const KNOWN: [&str; 14] = ["act", "party", "signer", "at", "username", "stated_name", "note", "covered", "promise", "handed", "answers", "device_key", "certificate", "signature"];
+        const KNOWN: [&str; 15] = ["act", "party", "signer", "at", "username", "stated_name", "note", "covered", "promise", "handed", "answers", "asks", "device_key", "certificate", "signature"];
         if let Some(key) = map.keys().find(|key| !KNOWN.contains(&key.as_str())) {
             return Err(format!("\"{key}\" is not part of a signed record"));
         }
-        let act = map.get("act").and_then(Value::as_str).and_then(Act::parse).ok_or("\"act\" must be made, sign, decline, withdraw, end, review, done, received or problem")?;
+        let act = map.get("act").and_then(Value::as_str).and_then(Act::parse).ok_or("\"act\" must be made, sign, decline, withdraw, end, review, done, received, problem or ask_name")?;
         let signer = map.get("signer").and_then(Value::as_str).filter(|did| did_key(did).is_some()).ok_or("\"signer\" must be a Flowsta identity")?.to_string();
         let party = match map.get("party") {
             None => signer.clone(),
@@ -271,6 +324,26 @@ impl Signed {
         if about_promise && party != signer {
             return Err("a record about a promise is its signer's own: a team's part in a promise is not in this version of the format".into());
         }
+        let asks = match map.get("asks") {
+            None if act != Act::AskName => None,
+            Some(value) if act == Act::AskName => Some(Ask::from_value(value)?),
+            None => return Err("a record that asks for a name says who is asked and the name, in \"asks\"".into()),
+            Some(_) => return Err("\"asks\" belongs only on a record that asks a party to sign with a name".into()),
+        };
+        if let Some(asks) = &asks {
+            // One party asks another, in their own name, and says nothing
+            // else: no name of their own to be mistaken for a signature's,
+            // and no free text.
+            if party != signer {
+                return Err("a record that asks for a name is its signer's own: a team does not ask".into());
+            }
+            if asks.whom == signer {
+                return Err("a record that asks for a name asks another party, not its own signer".into());
+            }
+            if stated_name.is_some() || note.is_some() {
+                return Err("a record that asks for a name carries no \"stated_name\" and no \"note\"".into());
+            }
+        }
         if act == Act::Problem && note.is_none() {
             return Err("a record of a problem says what is wrong, in \"note\"".into());
         }
@@ -283,7 +356,7 @@ impl Signed {
             Some(value) => Some(serde_json::from_value::<DeviceCertificate>(value.clone()).map_err(|_| "\"certificate\" is not a device certificate")?),
         };
         let signature = map.get("signature").and_then(Value::as_str).and_then(|text| b64.decode(text).ok()).filter(|bytes| bytes.len() == 64).ok_or("\"signature\" must be the 64 signature bytes in base64")?;
-        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, promise, handed, answers, device_key, certificate, signature })
+        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, promise, handed, answers, asks, device_key, certificate, signature })
     }
 
     /// The team this record is for, when it is for one.
@@ -339,6 +412,29 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
         Act::Sign | Act::Decline | Act::End | Act::Review => {
             if !is_party {
                 return Err("This record is signed by someone who is not a party to the agreement.".into());
+            }
+        }
+        Act::AskName => {
+            // The asker and the asked are both people who are parties:
+            // nobody outside the agreement can put a name in front of a
+            // signer, and nobody is asked on a team's behalf.
+            let asks = signed.asks.as_ref().ok_or("a record that asks for a name says who is asked")?;
+            if !is_party || signed.team().is_some() {
+                return Err("This record is signed by someone who is not a party to the agreement.".into());
+            }
+            if !parties.iter().any(|p| matches!(p, Party::Person(did) if *did == asks.whom)) {
+                return Err("This record asks for the name of someone who is not a party to the agreement.".into());
+            }
+            if !agreement.before_signing().is_empty() {
+                return Err("The agreement cannot be signed yet: it is not complete.".into());
+            }
+            let made_at = agreement.made_at.as_ref().map(|m| m.ms).unwrap_or(0);
+            let open_until = agreement.open_until.as_ref().map(|m| m.ms).unwrap_or(0);
+            if signed.at.saturating_add(CLOCK_ALLOWANCE_MS) < made_at {
+                return Err("This record is dated before the agreement was made.".into());
+            }
+            if signed.at > open_until {
+                return Err("This record is dated after the agreement stopped being open for signing.".into());
             }
         }
         Act::Done | Act::Received | Act::Problem => {
@@ -766,4 +862,41 @@ pub fn promises(agreement: &Agreement, checked: &[Checked], complete_at: Option<
             standing
         })
         .collect()
+}
+
+/// A name one party asked another to sign with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameAsked {
+    /// The party who asked.
+    pub by: String,
+    pub name: String,
+    pub at: u64,
+}
+
+/// The names `whom` is being asked to sign with: each asker's latest ask,
+/// oldest first. Empty once `whom` has signed or declined, because an ask
+/// is about a signature not yet made; an ask dated after that is left out
+/// the same way. Asks are shown to the person asked and bind nobody: the
+/// name a party signs with is the one in their own signature.
+///
+/// It reads the records only. Whether the agreement is still open is
+/// [`standing`]'s to say, and a caller asks that first. "Latest" is among
+/// the records given, by the askers' own clocks; two asks of one asker
+/// with the same time are ordered by their signatures, so every holder of
+/// the same records shows the same name.
+pub fn names_asked(checked: &[Checked], whom: &str) -> Vec<NameAsked> {
+    let own = |c: &&Checked| c.signed.team().is_none() && c.signed.signer == whom;
+    if checked.iter().filter(own).any(|c| matches!(c.signed.act, Act::Sign | Act::Decline)) {
+        return Vec::new();
+    }
+    let mut latest: Vec<&Signed> = Vec::new();
+    for record in checked.iter().map(|c| &c.signed).filter(|s| s.act == Act::AskName && s.asks.as_ref().is_some_and(|asks| asks.whom == whom)) {
+        match latest.iter_mut().find(|known| known.signer == record.signer) {
+            Some(known) if (known.at, &known.signature) >= (record.at, &record.signature) => {}
+            Some(known) => *known = record,
+            None => latest.push(record),
+        }
+    }
+    latest.sort_by(|a, b| (a.at, &a.signer).cmp(&(b.at, &b.signer)));
+    latest.into_iter().map(|record| NameAsked { by: record.signer.clone(), name: record.asks.as_ref().map(|asks| asks.name.clone()).unwrap_or_default(), at: record.at }).collect()
 }

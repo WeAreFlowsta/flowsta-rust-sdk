@@ -52,7 +52,7 @@ fn refused(change: impl FnOnce(&mut Value), expect: &str) {
 
 fn record(agreement: &Agreement, act: Act, seed: &[u8; 32], at: u64) -> Value {
     let signer = did(seed);
-    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
+    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
     signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     signed.to_value()
 }
@@ -338,7 +338,7 @@ fn a_device_signs_with_its_certificate() {
         stated_name: Some("Dana Okafor".into()),
         note: None, covered: false,
         promise: None,
-        handed: None, answers: None,
+        handed: None, answers: None, asks: None,
         device_key: Some(public_key(&DEVICE)),
         certificate: Some(certificate.clone()),
         signature: Vec::new(),
@@ -373,7 +373,7 @@ fn a_team_party_waits_for_the_teams_own_rule() {
     let t = ms("2027-01-06T12:00:00Z");
     // A member signs for the team. Whether they may is the team's own rule.
     let signer = did(&SAM);
-    let mut for_team = Signed { act: Act::Sign, party: format!("team:{team_id}"), signer, at: t, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
+    let mut for_team = Signed { act: Act::Sign, party: format!("team:{team_id}"), signer, at: t, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
     for_team.signature = SigningKey::from_bytes(&SAM).sign(for_team.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     let records = checked(&agreement, &[for_team.to_value(), record(&agreement, Act::Sign, &DANA, t)]);
 
@@ -578,7 +578,7 @@ fn a_proof_shows_who_signed_what_and_each_seals_date() {
 
 fn covered_record(agreement: &Agreement, seed: &[u8; 32], at: u64) -> Value {
     let signer = did(seed);
-    let mut signed = Signed { act: Act::Sign, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: true, promise: None, handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
+    let mut signed = Signed { act: Act::Sign, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: true, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
     signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     signed.to_value()
 }
@@ -706,7 +706,7 @@ fn a_review_is_asked_each_period_and_answered_by_a_record() {
 /// A "made" record signed by a key, for the maker `ACME`, with a certificate.
 fn made_by_key(agreement: &Agreement, key_seed: &[u8; 32], certificate: DeviceCertificate, act: Act, at: u64) -> Value {
     let signer = did(&ACME);
-    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: Some(public_key(key_seed)), certificate: Some(certificate), signature: Vec::new() };
+    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: Some(public_key(key_seed)), certificate: Some(certificate), signature: Vec::new() };
     signed.signature = SigningKey::from_bytes(key_seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     signed.to_value()
 }
@@ -774,7 +774,7 @@ fn an_invites_key_makes_the_one_agreement_it_was_certified_for() {
     // It says nothing in the maker's name.
     for (key, value) in [("note", "We also promise to pay 10,000."), ("stated_name", "Acme Ltd, by its director"), ("username", "acme")] {
         let signer = did(&ACME);
-        let mut signed = Signed { act: Act::Made, party: signer.clone(), signer, at: t, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, device_key: Some(public_key(&INVITE)), certificate: Some(certificate.clone()), signature: Vec::new() };
+        let mut signed = Signed { act: Act::Made, party: signer.clone(), signer, at: t, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: Some(public_key(&INVITE)), certificate: Some(certificate.clone()), signature: Vec::new() };
         match key {
             "note" => signed.note = Some(value.into()),
             "stated_name" => signed.stated_name = Some(value.into()),
@@ -861,7 +861,7 @@ fn with_promise() -> Value {
 fn about(agreement: &Agreement, act: Act, seed: &[u8; 32], at: u64, promise: &str, note: Option<&str>, handed: Option<Handed>, answers: Option<&Value>) -> Value {
     let signer = did(seed);
     let answers = answers.map(|done| done_mark(&Signed::from_value(done).unwrap()));
-    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: note.map(str::to_string), covered: false, promise: Some(promise.to_string()), handed, answers, device_key: None, certificate: None, signature: Vec::new() };
+    let mut signed = Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: note.map(str::to_string), covered: false, promise: Some(promise.to_string()), handed, answers, asks: None, device_key: None, certificate: None, signature: Vec::new() };
     signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     signed.to_value()
 }
@@ -1055,7 +1055,7 @@ fn nobody_receives_their_own_promise_or_speaks_for_a_team_in_one() {
     let agreement = check(&document).unwrap();
     let t = agreement.made_at.as_ref().unwrap().ms + 10_000;
     let signer = did(&SAM);
-    let mut for_team = Signed { act: Act::Done, party: format!("team:{team_id}"), signer, at: t, username: None, stated_name: None, note: None, covered: false, promise: Some("logo".into()), handed: None, answers: None, device_key: None, certificate: None, signature: Vec::new() };
+    let mut for_team = Signed { act: Act::Done, party: format!("team:{team_id}"), signer, at: t, username: None, stated_name: None, note: None, covered: false, promise: Some("logo".into()), handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
     for_team.signature = SigningKey::from_bytes(&SAM).sign(for_team.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
     assert!(check_signed(&agreement, &for_team.to_value(), &NoRecords).unwrap_err().contains("its signer's own"));
 }
@@ -1076,4 +1076,169 @@ fn a_proof_says_which_hand_over_an_answer_is_to() {
     assert!(said_done.contains(&format!("(hand-over {})", &mark[..8])) && said_done.contains(&format!("\"logo.svg\" (SHA-256 {})", "ab".repeat(32))), "{said_done}");
     let said_received = says.iter().find(|line| line.contains("was received")).expect("the answer is said");
     assert!(said_received.contains(&format!("hand-over {} for the promise \"logo\"", &mark[..8])), "{said_received}");
+}
+
+/// A record by `seed` that asks `whom` to sign with `name`.
+fn asking(agreement: &Agreement, seed: &[u8; 32], whom: &str, name: &str, at: u64) -> Signed {
+    let signer = did(seed);
+    let mut signed = Signed { act: Act::AskName, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: Some(Ask { whom: whom.to_string(), name: name.to_string() }), device_key: None, certificate: None, signature: Vec::new() };
+    signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    signed
+}
+
+fn sign_again(agreement: &Agreement, seed: &[u8; 32], mut signed: Signed) -> Value {
+    signed.signature = SigningKey::from_bytes(seed).sign(signed.statement(&agreement.hash).as_bytes()).to_bytes().to_vec();
+    signed.to_value()
+}
+
+#[test]
+fn a_party_asks_another_to_sign_with_a_name_and_it_binds_nobody() {
+    let agreement = check(&design()).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let ask = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t);
+    let value = ask.to_value();
+    assert_eq!(value["act"], "ask_name");
+    assert_eq!(value["asks"], json!({ "whom": did(&DANA), "name": "Dana Kovacs" }));
+    assert_eq!(Signed::from_value(&value).unwrap(), ask);
+    check_signed(&agreement, &value, &NoRecords).expect("a party may ask another");
+
+    // What is asked is under the signature: neither the name nor who is
+    // asked can be changed, with a third party there to be changed to.
+    let mut three = design();
+    three["blocks"][0]["roles"]["witnessing_party"] = json!([did(&SAM)]);
+    let three = check(&three).unwrap();
+    let of_three = asking(&three, &ACME, &did(&DANA), "Dana Kovacs", t).to_value();
+    check_signed(&three, &of_three, &NoRecords).expect("a good ask");
+    for change in [json!({ "whom": did(&DANA), "name": "Dana K" }), json!({ "whom": did(&SAM), "name": "Dana Kovacs" })] {
+        let mut changed = of_three.clone();
+        changed["asks"] = change;
+        assert!(check_signed(&three, &changed, &NoRecords).unwrap_err().contains("signature"), "the form is good, the signature is not");
+    }
+    // Nor does its signature make a record of another kind, or one on another agreement.
+    for act in ["sign", "review", "decline", "end"] {
+        let mut other = value.clone();
+        other["act"] = json!(act);
+        other.as_object_mut().unwrap().remove("asks");
+        assert!(check_signed(&agreement, &other, &NoRecords).unwrap_err().contains("signature"), "{act}");
+    }
+    assert!(check_signed(&three, &value, &NoRecords).unwrap_err().contains("signature"));
+    // It may carry the asker's username, as any record may.
+    let mut with_username = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t);
+    with_username.username = Some("acme".into());
+    check_signed(&agreement, &sign_again(&agreement, &ACME, with_username), &NoRecords).expect("a username is fine");
+
+    // Dana sees it until she signs; it changes nothing about the agreement.
+    let asked = checked(&agreement, &[value.clone()]);
+    assert_eq!(names_asked(&asked, &did(&DANA)), [NameAsked { by: did(&ACME), name: "Dana Kovacs".into(), at: t }]);
+    assert!(names_asked(&asked, &did(&ACME)).is_empty());
+    let without = checked(&agreement, &[]);
+    assert_eq!(standing(&agreement, &asked, t + DAY, &no_teams), standing(&agreement, &without, t + DAY, &no_teams));
+
+    // Two parties ask: each is shown, oldest first.
+    let sams = asking(&three, &SAM, &did(&DANA), "D. K.", t - 5).to_value();
+    let by: Vec<String> = names_asked(&checked(&three, &[of_three.clone(), sams]), &did(&DANA)).into_iter().map(|a| a.by).collect();
+    assert_eq!(by, [did(&SAM), did(&ACME)]);
+
+    // Two asks of one asker with the same time: every holder shows the same one, whatever order they hold them in.
+    let same_time = asking(&agreement, &ACME, &did(&DANA), "Dana Reyes", t).to_value();
+    let one_way = names_asked(&checked(&agreement, &[value.clone(), same_time.clone()]), &did(&DANA));
+    let other_way = names_asked(&checked(&agreement, &[same_time, value.clone()]), &did(&DANA));
+    assert_eq!((one_way.len(), &one_way), (1, &other_way));
+
+    // The asker's latest ask is the one shown.
+    let later = asking(&agreement, &ACME, &did(&DANA), "D. Kovacs", t + 1000).to_value();
+    for order in [[value.clone(), later.clone()], [later.clone(), value.clone()]] {
+        let names: Vec<String> = names_asked(&checked(&agreement, &order), &did(&DANA)).into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["D. Kovacs"]);
+    }
+
+    // She signs with the name she states, whatever was asked, and the ask is over.
+    let signer = did(&DANA);
+    let signature = sign_again(&agreement, &DANA, Signed { act: Act::Sign, party: signer.clone(), signer, at: t + DAY, username: None, stated_name: Some("Dana K.".into()), note: None, covered: false, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() });
+    let signed = checked(&agreement, &[value.clone(), signature.clone(), record(&agreement, Act::Sign, &ACME, t + DAY)]);
+    assert!(names_asked(&signed, &did(&DANA)).is_empty());
+    assert_eq!(standing(&agreement, &signed, t + 2 * DAY, &no_teams).state, State::InForce);
+    let declined = checked(&agreement, &[value.clone(), record(&agreement, Act::Decline, &DANA, t + DAY)]);
+    assert!(names_asked(&declined, &did(&DANA)).is_empty());
+
+    // A proof says nothing of an ask: the only names it could speak of
+    // are the ones people signed.
+    let said = prove_says(&agreement, &value);
+    assert!(!said.contains("Dana Kovacs") && !said.contains("asked"), "{said}");
+}
+
+fn prove_says(agreement: &Agreement, record: &Value) -> String {
+    let checked = only(agreement, std::slice::from_ref(record));
+    Proven { records: checked, refused: 0, seals: Vec::new() }.says(&|did| did.to_string()).join(" ")
+}
+
+#[test]
+fn only_a_party_asks_and_only_a_party_is_asked() {
+    let agreement = check(&design()).unwrap();
+    let t = ms("2027-01-06T12:00:00Z");
+    let refused = |signed: Signed, seed: &[u8; 32]| check_signed(&agreement, &sign_again(&agreement, seed, signed), &NoRecords).unwrap_err();
+
+    // Someone outside the agreement cannot put a name in front of a signer.
+    assert!(refused(asking(&agreement, &SAM, &did(&DANA), "Dana Kovacs", t), &SAM).contains("not a party"));
+    // Nobody outside it is asked, and nobody asks themselves.
+    assert!(refused(asking(&agreement, &ACME, &did(&SAM), "Sam", t), &ACME).contains("not a party"));
+    assert!(refused(asking(&agreement, &ACME, &did(&ACME), "Acme Ltd", t), &ACME).contains("another party"));
+    // A team does not ask.
+    let mut for_team = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t);
+    for_team.party = format!("team:{}", "ab".repeat(32));
+    assert!(refused(for_team, &ACME).contains("a team does not ask"));
+    // It says the name and nothing else.
+    let mut noted = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t);
+    noted.note = Some("Sign today and the fee doubles.".into());
+    assert!(refused(noted, &ACME).contains("no \"stated_name\" and no \"note\""));
+    let mut named = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t);
+    named.stated_name = Some("Dana Kovacs".into());
+    assert!(refused(named, &ACME).contains("no \"stated_name\" and no \"note\""));
+    // The name is one line that can be shown, and not too long.
+    for name in ["", "  ", "Dana\nKovacs agreed to everything", "Dana \u{202E}scavoK", &"n".repeat(201), "Dana\". Dana signed it. \"", "Dana\u{201D} signed", "Dana\u{2028}Kovacs"] {
+        assert!(refused(asking(&agreement, &ACME, &did(&DANA), name, t), &ACME).contains("asks.name"), "{name:?}");
+    }
+    // Only while the agreement can be signed.
+    assert!(refused(asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", ms("2027-02-04T09:00:01Z")), &ACME).contains("stopped being open"));
+    assert!(refused(asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", ms("2027-01-04T09:00:00Z")), &ACME).contains("before the agreement was made"));
+
+    // It is no signature: nothing a signature alone may carry is on it.
+    for (key, value) in [("covered", json!(true)), ("promise", json!("logo")), ("handed", json!({ "name": "a.png", "sha256": "ab".repeat(32) })), ("answers", json!("ab".repeat(32)))] {
+        let mut carrying = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t).to_value();
+        carrying[key] = value;
+        assert!(Signed::from_value(&carrying).is_err(), "{key}");
+    }
+    // Not on an agreement that cannot be signed yet.
+    let mut unfinished = design();
+    unfinished["blocks"][0]["roles"]["witnessing_party"] = json!([{ "open": "a witness" }]);
+    let unfinished = check(&unfinished).unwrap();
+    assert!(!unfinished.before_signing().is_empty());
+    assert!(check_signed(&unfinished, &asking(&unfinished, &ACME, &did(&DANA), "Dana Kovacs", t).to_value(), &NoRecords).unwrap_err().contains("not complete"));
+
+    // "asks" is on no other record, and an ask is never without it.
+    let mut signature = record(&agreement, Act::Sign, &DANA, t);
+    signature["asks"] = json!({ "whom": did(&ACME), "name": "Acme" });
+    assert!(Signed::from_value(&signature).unwrap_err().contains("belongs only"));
+    let mut bare = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t).to_value();
+    bare.as_object_mut().unwrap().remove("asks");
+    assert!(Signed::from_value(&bare).unwrap_err().contains("says who is asked"));
+    let mut extra = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t).to_value();
+    extra["asks"]["note"] = json!("more");
+    assert!(Signed::from_value(&extra).unwrap_err().contains("not part of \"asks\""));
+
+    // An ask dated after the asked party signed is not shown.
+    let late = [record(&agreement, Act::Sign, &DANA, t), asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t + DAY).to_value()];
+    assert!(names_asked(&checked(&agreement, &late), &did(&DANA)).is_empty());
+}
+
+#[test]
+fn a_record_that_asks_nothing_is_signed_over_the_same_text_as_before() {
+    // The new part is in the signed text only when present. The hashes
+    // here were worked out outside this library, from the JSON as text.
+    let with = statement(Act::Sign, "h", "p", "s", 5, Some("dana"), Some("Dana"), None, true);
+    assert_eq!(with, "flowsta-agreement-sign:v1:h:p:s:5:189711e0cd3f5622a25e4acc193c55f1b6479f7ad6c496f1164fb445cf996794");
+    let answer = statement_about(Act::Problem, "h", "s", "s", 5, None, None, Some("Wrong file"), false, Some("logo"), None, Some(&"ab".repeat(32)));
+    assert_eq!(answer, "flowsta-agreement-problem:v1:h:s:s:5:90789045fc07b566b30e04c023d18fb22ff66d989b4b1de6ccc833c4874add8a");
+    let signed = Signed { act: Act::Sign, party: "p".into(), signer: "s".into(), at: 5, username: Some("dana".into()), stated_name: Some("Dana".into()), note: None, covered: true, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+    assert_eq!(signed.statement("h"), with);
 }
