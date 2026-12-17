@@ -232,13 +232,23 @@ fn target<'a>(names: &[(String, usize)], sections: &'a [Section], name: &str, ta
 /// no partner, a star between letters or numbers ("2*3*4"), a star with a
 /// space on each side, a star among punctuation ("*.*", "(*)"), and a run
 /// of four or more.
+///
+/// A backslash straight before a star makes that star a plain star: it is
+/// never a mark, and the backslash is not shown. It is given back as a
+/// mark of length 0 at the backslash's place.
 fn emphasis(raw: &str, refs: &[std::ops::Range<usize>]) -> Vec<(usize, usize)> {
     let bytes = raw.as_bytes();
     // (place, length, can open, can close)
     let mut marks: Vec<(usize, usize, bool, bool)> = Vec::new();
+    let mut escapes: Vec<(usize, usize)> = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at] != b'*' || refs.iter().any(|r| r.contains(&at)) {
+            at += 1;
+            continue;
+        }
+        if at > 0 && bytes[at - 1] == b'\\' {
+            escapes.push((at - 1, 0));
             at += 1;
             continue;
         }
@@ -272,6 +282,7 @@ fn emphasis(raw: &str, refs: &[std::ops::Range<usize>]) -> Vec<(usize, usize)> {
             }
         }
     }
+    paired.extend(escapes);
     paired.sort();
     paired
 }
@@ -334,6 +345,11 @@ fn pieces_of(raw: &str, names: &[(String, usize)], sections: &[Section], terms: 
                 pieces.push(Piece { bold, italic, refers_to: Some(to.clone()), ..Piece::plain(format!("clause {to}")) });
                 at = place.end;
                 next_ref += 1;
+            }
+            // The backslash before a plain star is passed over; the star is words.
+            (_, Some((mark_at, 0))) if *mark_at == stop => {
+                at = mark_at + 1;
+                next_mark += 1;
             }
             (_, Some((mark_at, length))) if *mark_at == stop => {
                 if *length >= 2 {

@@ -1527,6 +1527,31 @@ fn with_blocks(more: Vec<Value>) -> Value {
 }
 
 #[test]
+fn a_backslash_before_a_star_makes_it_a_plain_star() {
+    let shown = |text: &str| {
+        let document = with_blocks(vec![json!({ "block": "clause", "text": text })]);
+        let s = summary(&check(&document).expect("a backslash is words"), &Plain);
+        let line = s.in_order.last().unwrap().lines[0].clone();
+        assert_eq!(line.pieces.iter().map(|p| p.text.as_str()).collect::<String>(), line.text);
+        (line.text.clone(), line.pieces.iter().any(|p| p.bold || p.italic))
+    };
+    // Without it these are italic and bold; with it they are stars.
+    assert_eq!(shown("Due in *2026* and **paid**."), ("Due in 2026 and paid.".to_string(), true));
+    assert_eq!(shown(r"Due in \*2026\* and \*\*paid\*\*."), ("Due in *2026* and **paid**.".to_string(), false));
+    // A plain star is no part of a mark beside it; a backslash anywhere else is a backslash.
+    assert_eq!(shown(r"\**Fee** costs C:\temp and a\\*b"), (r"**Fee** costs C:\temp and a\*b".to_string(), false));
+    assert_eq!(shown(r"\***Fee** is due"), ("*Fee is due".to_string(), true));
+    // A plain star is not the edge of a word: a mark does not close against it.
+    assert_eq!(shown(r"*Fee\** is *due*"), ("*Fee** is due".to_string(), true));
+    // A term is still found beside a plain star.
+    let mut document = with_blocks(vec![json!({ "block": "clause", "name": "fee", "text": r"The Fee\* is 4,000." })]);
+    document["terms"] = json!([{ "term": "Fee", "defined_in": "fee" }]);
+    let s = summary(&check(&document).expect("the term is held"), &Plain);
+    assert_eq!(s.in_order.last().unwrap().lines[0].text, "The Fee* is 4,000.");
+    assert!(s.in_order.last().unwrap().lines[0].pieces.iter().any(|p| p.term.as_deref() == Some("Fee")));
+}
+
+#[test]
 fn bold_and_italic_are_shown_and_every_other_star_stays_as_typed() {
     let text = "The **Fee** is *due* on ***day one***. 2*3*4 stays, a * b stays, **open only, ****four****.";
     let document = with_blocks(vec![json!({ "block": "clause", "heading": "Payment", "text": text })]);
