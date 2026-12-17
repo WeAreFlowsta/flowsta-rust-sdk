@@ -196,7 +196,14 @@ pub enum Block {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
     pub name: String,
+    /// What binds: the file's SHA-256. A party's copy is the attached
+    /// file when it has this hash, and only then.
     pub sha256: String,
+    /// For a picture: a fingerprint of how it looks, in hex. A hint and
+    /// nothing more: it lets a program say "this looks like the same
+    /// picture, resized or saved again" about a copy whose SHA-256 is not
+    /// the one above. It never makes a copy the attached file.
+    pub perceptual: Option<String>,
 }
 
 /// The maker's offer to pay for other parties' signatures.
@@ -984,7 +991,15 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
                     r.say(at, "must be an object: {\"name\": the file's name, \"sha256\": its hash}.");
                     continue;
                 };
-                r.unknown(file, &at, &["name", "sha256"]);
+                r.unknown(file, &at, &["name", "sha256", "perceptual"]);
+                let perceptual = match file.get("perceptual") {
+                    None => None,
+                    Some(Value::String(look)) if (8..=128).contains(&look.len()) && look.len() % 2 == 0 && look.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) => Some(look.clone()),
+                    Some(_) => {
+                        r.say(here(&at, "perceptual"), "must be a fingerprint of how the picture looks, in hex: 8 to 128 characters, 0-9 and a-f. It is a hint for a copy that was resized or saved again; the SHA-256 is what binds.");
+                        None
+                    }
+                };
                 let name = r.text(file, &at, "name", 255, false, true);
                 let sha256 = file.get("sha256").and_then(Value::as_str).filter(|h| is_hash(h));
                 if sha256.is_none() {
@@ -994,7 +1009,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
                     if attachments.iter().any(|a| a.name == name) {
                         r.say(at, "has the same name as another attachment.");
                     } else {
-                        attachments.push(Attachment { name, sha256: sha256.to_string() });
+                        attachments.push(Attachment { name, sha256: sha256.to_string(), perceptual });
                     }
                 }
             }

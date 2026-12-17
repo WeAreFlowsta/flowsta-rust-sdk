@@ -1486,3 +1486,28 @@ fn a_reference_cannot_be_made_to_read_as_another_number_or_cost_much() {
     // A document with no name and no reference has the hash it always had.
     assert_eq!(check(&design()).unwrap().hash, "6f4f816ee8acc620eefecad7d6464343b8b36618f3bd0fe5a4ef0ad90db7ae8e");
 }
+
+#[test]
+fn an_attached_picture_may_carry_how_it_looks_as_a_hint_and_its_hash_is_what_binds() {
+    let attached = |file: Value| {
+        let mut document = design();
+        document["attachments"] = json!([file]);
+        document
+    };
+    let plain = attached(json!({ "name": "plan.png", "sha256": "ab".repeat(32) }));
+    let with_look = attached(json!({ "name": "plan.png", "sha256": "ab".repeat(32), "perceptual": "0f".repeat(8) }));
+    let agreement = check(&with_look).expect("a look is allowed");
+    assert_eq!(agreement.attachments[0].perceptual.as_deref(), Some("0f0f0f0f0f0f0f0f"));
+    assert_eq!(check(&plain).unwrap().attachments[0].perceptual, None);
+    // It is part of what is signed, like everything in the document.
+    assert_ne!(agreement.hash, check(&plain).unwrap().hash);
+    // The summary names a file by its name and hash, as before.
+    assert_eq!(summary(&agreement, &Plain).attachments, [("plan.png".to_string(), "ab".repeat(32))]);
+    // Hex of whole bytes, 4 to 64 of them, and nothing else.
+    for bad in [json!("0f"), json!("0F".repeat(8)), json!("0f".repeat(65)), json!("0f0f0f0f0"), json!("zz".repeat(8)), json!(7), json!(null), json!("")] {
+        let found = problems(&attached(json!({ "name": "plan.png", "sha256": "ab".repeat(32), "perceptual": bad }))).join(" ");
+        assert!(found.contains("how the picture looks"), "{bad}: {found}");
+    }
+    // Never in place of the hash.
+    assert!(problems(&attached(json!({ "name": "plan.png", "perceptual": "0f".repeat(8) }))).join(" ").contains("SHA-256"));
+}
