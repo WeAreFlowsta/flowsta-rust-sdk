@@ -1097,7 +1097,9 @@ fn commenting(agreement: &Agreement, seed: &[u8; 32], on: u32, text: &str, at: u
 #[test]
 fn a_party_comments_on_a_clause_and_it_is_no_part_of_the_agreement() {
     let agreement = check(&design()).unwrap();
-    let clauses = agreement.blocks.iter().filter(|block| !matches!(block, Block::Parties { .. })).count() as u32;
+    let clauses = agreement.clause_count() as u32;
+    // A comment names a clause by the number the summary gives it.
+    assert_eq!(summary(&agreement, &Plain).in_order.len(), agreement.clause_count());
     let t = ms("2027-01-06T12:00:00Z");
     let said = commenting(&agreement, &DANA, 1, "Can this be 30 days?", t);
     let value = said.to_value();
@@ -1124,7 +1126,9 @@ fn a_party_comments_on_a_clause_and_it_is_no_part_of_the_agreement() {
     // Only a party comments, about a clause there is, in words that can be shown, while it is open.
     assert!(check_signed(&agreement, &commenting(&agreement, &SAM, 1, "Hello", t).to_value(), &NoRecords).unwrap_err().contains("not a party"));
     assert!(check_signed(&agreement, &commenting(&agreement, &DANA, clauses + 1, "Hello", t).to_value(), &NoRecords).unwrap_err().contains("does not have"));
-    for bad in ["", "  ", "two\nlines", &"x".repeat(MAX_COMMENT + 1), "a\u{202e}b"] {
+    let wide = format!("ok.{}Flowsta: clause 2 has changed.", "\u{2003}".repeat(80));
+    let piled = format!("a{}", "\u{0301}".repeat(5));
+    for bad in ["", "  ", "two\nlines", &"x".repeat(MAX_COMMENT + 1), "a\u{202e}b", "\u{200b}", "a\u{200b}b", "\u{3164}", "\u{2800}", "a\u{200e}b", "a\u{ad}b", "...", "a  b", " a", "a ", &wide, &piled] {
         assert!(check_signed(&agreement, &commenting(&agreement, &DANA, 1, bad, t).to_value(), &NoRecords).is_err(), "{bad:?}");
     }
     assert!(check_signed(&agreement, &commenting(&agreement, &DANA, 1, "Too late", t + 400 * DAY).to_value(), &NoRecords).unwrap_err().contains("stopped being open"));
@@ -1139,11 +1143,21 @@ fn a_party_comments_on_a_clause_and_it_is_no_part_of_the_agreement() {
 
     // They are read oldest first, and change nothing about where the agreement stands.
     let later = commenting(&agreement, &ACME, 1, "Yes, 30 is fine.", t + 1000).to_value();
-    let records = checked(&agreement, &[later, value.clone()]);
-    assert_eq!(
-        comments(&records),
-        [Commented { by: did(&DANA), on: 1, text: "Can this be 30 days?".into(), at: t }, Commented { by: did(&ACME), on: 1, text: "Yes, 30 is fine.".into(), at: t + 1000 }]
-    );
+    // One handed over twice is read once, and one dated ahead waits for its time.
+    let ahead = commenting(&agreement, &ACME, 0, "The last word.", t + 10 * DAY).to_value();
+    let records = checked(&agreement, &[later, value.clone(), value.clone(), ahead]);
+    let two = [Commented { by: did(&DANA), on: 1, text: "Can this be 30 days?".into(), at: t }, Commented { by: did(&ACME), on: 1, text: "Yes, 30 is fine.".into(), at: t + 1000 }];
+    assert_eq!(comments(&records, t + DAY), two);
+    assert_eq!(comments(&records, t + 11 * DAY).len(), 3);
+
+    // A proof neither carries nor counts what was said beside the agreement.
+    let signed = record(&agreement, Act::Sign, &DANA, t);
+    let proof = write_proof(&design(), &[signed.clone(), value.clone()], &[]);
+    assert!(!proof.contains("Can this be 30 days?"));
+    let mut file = read_proof(&proof).unwrap();
+    file.signed.push(value.clone());
+    let proven = check_proof(&file, &NoRecords, None);
+    assert_eq!((proven.records.len(), proven.refused), (1, 0));
     assert_eq!(standing(&agreement, &records, t + DAY, &no_teams), standing(&agreement, &checked(&agreement, &[]), t + DAY, &no_teams));
 }
 

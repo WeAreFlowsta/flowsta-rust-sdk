@@ -1327,6 +1327,12 @@ fn blocks_people(document: &Value) -> Vec<String> {
 
 impl Agreement {
     /// Each person the document says signs for someone else.
+    /// How many clauses the summary numbers: every block but the parties.
+    /// A comment is about one of them, by this number.
+    pub fn clause_count(&self) -> usize {
+        self.blocks.iter().filter(|block| !matches!(block, Block::Parties { .. })).count()
+    }
+
     pub fn signs_for(&self) -> &[SignsFor] {
         self.blocks.iter().find_map(|block| if let Block::Parties { signs_for, .. } = block { Some(signs_for.as_slice()) } else { None }).unwrap_or(&[])
     }

@@ -72,11 +72,42 @@ impl Comment {
         if let Some(why) = text_problem(text, MAX_COMMENT, false) {
             return Err(format!("\"comment.text\" {why}"));
         }
-        if text.contains(['\u{2028}', '\u{2029}']) {
-            return Err("\"comment.text\" holds a line break; remove it".into());
+        if let Some(why) = comment_problem(text) {
+            return Err(format!("\"comment.text\" {why}"));
         }
         Ok(Comment { on, text: text.to_string() })
     }
+}
+
+/// Why words cannot be a comment, beyond what any text is held to. A
+/// comment is shown beside the clauses on the screen a person signs from,
+/// so it must read as one run of visible words: nothing that shows as
+/// nothing, no gap wide enough to look like a second line, no pile of
+/// marks over one letter.
+fn comment_problem(text: &str) -> Option<&'static str> {
+    let unseen = |c: char| matches!(c, '\u{00AD}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}');
+    let mark = |c: char| matches!(c, '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}');
+    if text.chars().any(unseen) {
+        return Some("holds a character that cannot be seen; remove it");
+    }
+    if !text.chars().any(char::is_alphanumeric) {
+        return Some("must say something: it holds no letter or number");
+    }
+    let (mut spaces, mut marks) = (0, 0);
+    for c in text.chars() {
+        spaces = if c.is_whitespace() { spaces + 1 } else { 0 };
+        marks = if mark(c) { marks + 1 } else { 0 };
+        if spaces > 1 {
+            return Some("holds more than one space in a row; keep one");
+        }
+        if marks > 4 {
+            return Some("holds too many marks over one letter");
+        }
+    }
+    if text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace) {
+        return Some("starts or ends with a space; remove it");
+    }
+    None
 }
 
 /// What an `ask_name` record asks: that one party sign with this name.
@@ -486,8 +517,7 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
             if !is_party || signed.team().is_some() {
                 return Err("This record is signed by someone who is not a party to the agreement.".into());
             }
-            let clauses = agreement.blocks.iter().filter(|block| !matches!(block, Block::Parties { .. })).count();
-            if comment.on as usize > clauses {
+            if comment.on as usize > agreement.clause_count() {
                 return Err("This comment is about a clause the agreement does not have.".into());
             }
             if !agreement.before_signing().is_empty() {
@@ -960,20 +990,29 @@ pub struct Commented {
     /// The clause it is about; 0 for the agreement as a whole.
     pub on: u32,
     pub text: String,
+    /// When its writer says they wrote it: their own clock, checked only
+    /// against the time the agreement was open.
     pub at: u64,
 }
 
 /// The comments among the records, oldest first by their writers' own
-/// clocks; two at one time are ordered by writer and signature, so every
-/// holder of the same records shows them in the same order. They are
-/// their writers' words: no part of the agreement, and no proof says them.
-pub fn comments(checked: &[Checked]) -> Vec<Commented> {
-    let mut found: Vec<&Signed> = checked.iter().map(|c| &c.signed).filter(|s| s.act == Act::Comment && s.comment.is_some()).collect();
-    found.sort_by(|a, b| (a.at, &a.signer, &a.signature).cmp(&(b.at, &b.signer, &b.signature)));
-    found.into_iter().map(|record| {
-        let comment = record.comment.as_ref().expect("filtered above");
-        Commented { by: record.signer.clone(), on: comment.on, text: comment.text.clone(), at: record.at }
-    }).collect()
+/// clocks, so every holder of the same records shows them in the same
+/// order. One said twice (the same writer, time, clause and words) is
+/// given once, and one dated later than `now` is left out until then, so
+/// nobody pins theirs as the last word. They are their writers' words: no
+/// part of the agreement, and no proof says them. A reader shows a comment
+/// whose clause it cannot find as about the whole agreement, and sets its
+/// own limit on how many it keeps from one writer.
+pub fn comments(checked: &[Checked], now: u64) -> Vec<Commented> {
+    let mut found: Vec<Commented> = checked
+        .iter()
+        .map(|c| &c.signed)
+        .filter(|s| s.act == Act::Comment && s.at <= now.saturating_add(CLOCK_ALLOWANCE_MS))
+        .filter_map(|s| s.comment.as_ref().map(|comment| Commented { by: s.signer.clone(), on: comment.on, text: comment.text.clone(), at: s.at }))
+        .collect();
+    found.sort_by(|a, b| (a.at, &a.by, a.on, &a.text).cmp(&(b.at, &b.by, b.on, &b.text)));
+    found.dedup();
+    found
 }
 
 /// A name one party asked another to sign with.
