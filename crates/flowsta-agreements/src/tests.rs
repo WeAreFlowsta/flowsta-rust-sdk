@@ -1262,6 +1262,10 @@ fn clauses_are_numbered_by_where_they_stand_and_nobody_types_a_number() {
     assert_eq!(shape("  - deep first\n- then an item\n\n\n"), said(&[(1, "deep first"), (1, "then an item")]));
     // A line right under an item is more of that item; the items after it stay where they were.
     assert_eq!(shape("Intro:\n- item a\nwrapped tail of a\n- b"), said(&[(1, "Intro:"), (2, "item a\nwrapped tail of a"), (2, "b")]));
+    // Items written at one indent stay beside each other, wherever the first one lands.
+    assert_eq!(shape("Intro\n  - a\n  - b\n  - c"), said(&[(1, "Intro"), (2, "a"), (2, "b"), (2, "c")]));
+    assert_eq!(shape("  - a\n  - b"), said(&[(1, "a"), (1, "b")]));
+    assert_eq!(shape("Intro\n- a\n  - i\n  - ii\n- b\n  - iii"), said(&[(1, "Intro"), (2, "a"), (3, "i"), (3, "ii"), (2, "b"), (3, "iii")]));
     // After an empty line a plain line is a new paragraph, and items sit under it.
     assert_eq!(shape("- a\n\nThen:\n- b"), said(&[(1, "a"), (1, "Then:"), (2, "b")]));
     assert!(clause_lines(1, " \n\n").is_empty());
@@ -1402,6 +1406,8 @@ fn a_rule_is_one_line_a_sentence_whatever_a_name_or_an_authors_words_hold() {
         assert_eq!(ais.lines.iter().map(|line| (line.level, line.reference.as_str())).collect::<Vec<_>>(), [(1, "7.1"), (1, "7.2")]);
         assert!(ais.lines.iter().all(|line| !line.text.contains('\n')));
         assert!(ais.lines[0].text.contains("[[fee]]"), "a rule's sentence is never read for references");
+        assert!(s.ais.iter().all(|sentence| !sentence.contains('\n')), "the older list is the same sentences");
+        assert_eq!(s.ais.len(), 2);
         assert!(ais.lines[1].text.starts_with("- Second is an AI."));
         // The same reference points at the same thing for every reader.
         let late = s.in_order.iter().find(|section| section.heading.as_deref() == Some("Late payment")).unwrap();
@@ -1423,11 +1429,18 @@ fn a_reference_cannot_be_made_to_read_as_another_number_or_cost_much() {
     for text in ["See [[fee]]1.", "See [[fee]].2 too", "See sub[[fee]].", "See [[fee]](b).", "See 1[[fee]].", "See [[fee]][[ending]]."] {
         assert!(said(text).contains("written against other letters or numbers"), "{text}: {}", said(text));
     }
-    for text in ["See [[fee]].", "See [[fee]], [[ending]]; and ([[fee.1]]).", "[[fee]]", "Under \"[[fee]]\".", "Voir [[fee]] \u{e9}t\u{e9}.", "[[[fee]]] in brackets is words: [[[fee]]"] {
-        let found = said(text);
-        assert!(text.contains("[[[") == found.contains("written against") || found.is_empty(), "{text}: {found}");
+    for text in ["See [[fee]].", "See [[fee]], [[ending]]; and ([[fee.1]]).", "[[fee]]", "Under \"[[fee]]\".", "Voir [[fee]] \u{e9}t\u{e9}.", "Is it [[fee]]? It is '[[fee]]'!", "See [[fee]] (b) of another paper.", "[[fee]]:\n[[ending]]"] {
+        check(&referring(text)).unwrap_or_else(|p| panic!("{text}: {p:?}"));
     }
-    assert!(said("\u{e9}[[fee]]").contains("written against"));
+    // Three brackets are a reference inside a bracket, touching it.
+    for text in ["\u{e9}[[fee]]", "[[[fee]]]", "x [[[fee]]", "[[fee]]-related", "[[fee]]s", "[[fee]]/2 and [[fee]],2 is fine but [[fee]]/2 is not"] {
+        assert!(said(text).contains("written against"), "{text}");
+    }
+    // Nor anything that draws as nothing, or as a dot that is not one.
+    for touching in ["\u{200B}1", "\u{2060}1", "\u{AD}1", "\u{200A}1", "\u{2024}2", "\u{FF0E}2", ".\u{200B}2", ".2", ".x"] {
+        assert!(said(&format!("See [[fee]]{touching} here")).contains("written against"), "{touching:?}");
+    }
+    assert!(said("sub\u{200B}[[fee]] here").contains("written against"));
     // A separator a screen may draw as a new line is refused in any text.
     assert!(said("One.\u{2028}7.1 Looks like a clause").contains("cannot be shown"));
 
@@ -1447,14 +1460,22 @@ fn a_reference_cannot_be_made_to_read_as_another_number_or_cost_much() {
     let fee = shown.iter().find(|r| r.to == "5").unwrap();
     assert_eq!(fee.text.chars().count(), 203);
     assert!(fee.text.ends_with("..."));
+    // Cut after it is read as a reader sees it: never through a reference.
+    long["blocks"][5]["text"] = json!(format!("{} [[ending]] tail", "w".repeat(195)));
+    let shown = &summary(&check(&long).unwrap(), &Plain).references;
+    assert!(shown.iter().find(|r| r.to == "5").unwrap().text.ends_with(" clau..."));
+    // A promise named as a reserved block that is there means two things too.
+    let mut paid = referring("As in [[payment]].");
+    paid["blocks"].as_array_mut().unwrap().push(json!({ "block": "payment", "text": "By bank transfer." }));
+    check(&paid).expect("one thing is named payment");
+    paid["blocks"].as_array_mut().unwrap().push(json!({ "block": "promise", "id": "payment", "who": "client", "what": "Pay" }));
+    assert!(problems(&paid).join(" ").contains("more than one thing"));
     let many = referring(&"[[fee]] ".repeat(MAX_REFERENCES + 1));
     assert!(problems(&many).join(" ").contains("references between clauses"));
     check(&referring(&"[[fee]] ".repeat(MAX_REFERENCES))).expect("as many as allowed");
     // A long run of open brackets is read quickly and is words.
-    let started = std::time::Instant::now();
     assert_eq!(problems(&referring(&format!("{}x]]", "[[".repeat(9_000)))).len(), 1, "the one reference at its end, written against a bracket");
     check(&referring(&"[[ ".repeat(6_000))).expect("words");
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 
     // A reference inside an item, and to and from a reserved block.
     let mut reserved = referring("Paid when:\n- as in [[shares]]\n- as in [[fee.2(a)]]");

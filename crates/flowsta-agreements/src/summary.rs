@@ -195,14 +195,24 @@ pub(crate) fn reference_problems(agreement: &Agreement) -> Vec<Problem> {
         let (Block::Clause { text, .. } | Block::Reserved { text, .. }) = block else { continue };
         for (place, name, tail) in references_in(text) {
             count += 1;
+            if count > MAX_REFERENCES {
+                break;
+            }
             let at = format!("blocks[{i}].text");
             // What a reader sees is a number: nothing typed against it may
             // read as part of that number.
-            let joins = |c: char| c.is_alphanumeric() || matches!(c, '.' | '(' | '[' | ']');
-            let before = text[..place.start].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '[');
-            let after = text[place.end..].chars().next().is_some_and(|c| joins(c) && !(c == '.' && !text[place.end + 1..].chars().next().is_some_and(char::is_alphanumeric)));
+            // Only what is on this short list may touch it; anything else,
+            // seen or unseen, is refused.
+            let before = !matches!(text[..place.start].chars().next_back(), None | Some(' ' | '\n' | '\t' | '(' | '"' | '\''));
+            let mut following = text[place.end..].chars();
+            let after = match following.next() {
+                None | Some(' ' | '\n' | '\t' | ',' | ';' | ':' | '!' | '?' | ')' | '"' | '\'') => false,
+                // A full stop that ends the sentence.
+                Some('.') => !matches!(following.next(), None | Some(' ' | '\n' | '\t' | ')' | '"' | '\'')),
+                Some(_) => true,
+            };
             if before || after {
-                problems.push(Problem { at, says: format!("has [[{name}{tail}]] written against other letters or numbers. A reader sees a clause number there: leave a space, or end the sentence, on each side of it.") });
+                problems.push(Problem { at, says: format!("has [[{name}{tail}]] written against other letters or numbers. A reader sees a clause number there: leave a space on each side of it, or follow it with a comma or the end of the sentence.") });
             } else if target(&names, &sections, name, tail).is_none() {
                 let known = names.iter().filter(|(known, _)| known == name).count();
                 problems.push(Problem {
@@ -302,6 +312,9 @@ pub fn clause_lines(number: u32, text: &str) -> Vec<Line> {
     // True while the items stand with no paragraph above them: a list
     // that opens a clause is its paragraphs, each item beside the others.
     let mut lifted = false;
+    // The level the indented items of this run stand at: items written
+    // at one indent stay beside each other, wherever the first one landed.
+    let mut indented_at: Option<u8> = None;
     for raw in text.lines() {
         let line = raw.trim_end();
         if line.trim().is_empty() {
@@ -317,7 +330,12 @@ pub fn clause_lines(number: u32, text: &str) -> Vec<Line> {
                     lifted = true;
                 }
                 let wanted: u8 = if indented { 3 } else { 2 } - u8::from(lifted);
-                parts.push((wanted.min(above + 1), item.to_string()));
+                let level = match indented_at {
+                    Some(level) if indented => level,
+                    _ => wanted.min(above + 1),
+                };
+                indented_at = indented.then_some(level);
+                parts.push((level, item.to_string()));
                 joins = true;
             }
             _ => match parts.last_mut() {
@@ -330,6 +348,7 @@ pub fn clause_lines(number: u32, text: &str) -> Vec<Line> {
                     parts.push((1, line.trim().to_string()));
                     joins = true;
                     lifted = false;
+                    indented_at = None;
                 }
             },
         }
@@ -409,9 +428,9 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
             line.text = resolved(&line.text, &names, &numbered, |to_section, to_line, to| {
                 // How what is pointed at begins. An author's words are shown
                 // as a reader sees them; a rule's sentence is left as it is.
-                let begins: String = to_line.text.chars().take(REFERRED_CHARS).collect();
-                let cut = begins.len() < to_line.text.len();
-                let begins = if to_section.written { resolved(&begins, &names, &numbered, |_, _, _| {}) } else { begins };
+                let whole = if to_section.written { resolved(&to_line.text, &names, &numbered, |_, _, _| {}) } else { to_line.text.clone() };
+                let begins: String = whole.chars().take(REFERRED_CHARS).collect();
+                let cut = begins.len() < whole.len();
                 references.push(Referred { from: from.clone(), to: to.to_string(), heading: to_section.heading.clone(), text: if cut { format!("{begins}...") } else { begins } })
             });
         }
@@ -482,7 +501,8 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
             }
             Block::Ais { named } => {
                 for ai in named {
-                    s.ais.push(format!("{} is an AI. Until {} it may: {} {} answers for it. An AI never signs.", ai.name, show.when(&ai.until), ai.may.trim(), show.person(&ai.answers_to)));
+                    // One sentence on one line, whatever its author's words or a name hold.
+                    s.ais.push(one_line(&format!("{} is an AI. Until {} it may: {} {} answers for it. An AI never signs.", ai.name, show.when(&ai.until), ai.may.trim(), show.person(&ai.answers_to))));
                 }
             }
             Block::Promise { who, to, what, by, .. } => {
