@@ -370,7 +370,9 @@ pub fn text_problem(text: &str, max: usize, lines: bool) -> Option<String> {
         return Some(format!("is longer than {max} characters"));
     }
     for c in text.chars() {
-        let hidden = matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        // Direction overrides, and the two separators a screen may draw as
+        // a new line where this format sees none.
+        let hidden = matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}');
         let control = c.is_control() && !(lines && (c == '\n' || c == '\t'));
         if hidden || control {
             return Some(format!("holds a character that cannot be shown (U+{:04X}); remove it", c as u32));

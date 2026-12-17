@@ -182,7 +182,7 @@
       "type": "object",
       "required": ["block", "text"],
       "additionalProperties": false,
-      "properties": { "block": { "const": "clause" }, "heading": { "type": "string", "minLength": 1, "maxLength": 200 }, "text": { "type": "string", "minLength": 1, "maxLength": 20000 } }
+      "properties": { "block": { "const": "clause" }, "name": { "type": "string", "pattern": "^[a-z0-9_]{1,40}$", "not": { "enum": ["parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause", "roles", "who_may", "keeping", "payment", "shares"] }, "description": "A short name other clauses refer to this one by: [[name]] in their text, or [[name.2(b)(i)]] for a part of it. A reader shows the clause's number there. One clause or promise to a name." }, "heading": { "type": "string", "minLength": 1, "maxLength": 200 }, "text": { "type": "string", "minLength": 1, "maxLength": 20000 } }
     },
     "reserved": {
       "type": "object",

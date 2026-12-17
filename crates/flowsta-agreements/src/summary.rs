@@ -124,17 +124,29 @@ pub fn references_in(text: &str) -> Vec<(std::ops::Range<usize>, &str, &str)> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(open) = text[from..].find("[[").map(|at| at + from) {
-        let Some(close) = text[open + 2..].find("]]").map(|at| at + open + 2) else { break };
-        let inner = &text[open + 2..close];
-        let name_len = inner.bytes().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_').count();
-        let (name, tail) = inner.split_at(name_len);
-        let tail_ok = tail.is_empty() || ((tail.starts_with('.') || tail.starts_with('(')) && tail.len() <= 40 && tail.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'(' | b')')));
-        if (1..=40).contains(&name.len()) && tail_ok {
-            found.push((open..close + 2, name, tail));
-            from = close + 2;
-        } else {
-            // Not a reference: two square brackets someone wrote.
-            from = open + 2;
+        // A reference is short and on one line: the end is looked for
+        // close by, so a long text of open brackets costs nothing.
+        let mut end = (open + 2 + 90).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let near = &text[open + 2..end];
+        let near = &near[..near.find('\n').unwrap_or(near.len())];
+        let inner = near.find("]]").map(|close| &near[..close]);
+        let read = inner.and_then(|inner| {
+            let name_len = inner.bytes().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_').count();
+            let (name, tail) = inner.split_at(name_len);
+            let tail_ok = tail.is_empty() || ((tail.starts_with('.') || tail.starts_with('(')) && tail.len() <= 40 && tail.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'(' | b')')));
+            ((1..=40).contains(&name.len()) && tail_ok).then_some((name, tail))
+        });
+        match (read, inner) {
+            (Some((name, tail)), Some(inner)) => {
+                let close = open + 2 + inner.len();
+                found.push((open..close + 2, name, tail));
+                from = close + 2;
+            }
+            // Not a reference: square brackets someone wrote.
+            _ => from = open + 1,
         }
     }
     found
@@ -142,7 +154,12 @@ pub fn references_in(text: &str) -> Vec<(std::ops::Range<usize>, &str, &str)> {
 
 /// What blocks can be referred to by, and the clause each became.
 fn target<'a>(names: &[(String, usize)], sections: &'a [Section], name: &str, tail: &str) -> Option<(&'a Section, &'a Line)> {
-    let section = &sections[names.iter().find(|(known, _)| known == name)?.1];
+    let mut named = names.iter().filter(|(known, _)| known == name);
+    let section = &sections[named.next()?.1];
+    // A name two things answer to points at neither.
+    if named.next().is_some() {
+        return None;
+    }
     let wanted = format!("{}{tail}", section.number);
     match tail {
         "" => section.lines.first().map(|line| (section, line)),
@@ -173,17 +190,34 @@ fn resolved(text: &str, names: &[(String, usize)], sections: &[Section], mut eac
 pub(crate) fn reference_problems(agreement: &Agreement) -> Vec<Problem> {
     let (sections, names) = sections_of(agreement, &Plain);
     let mut problems = Vec::new();
+    let mut count = 0;
     for (i, block) in agreement.blocks.iter().enumerate() {
         let (Block::Clause { text, .. } | Block::Reserved { text, .. }) = block else { continue };
-        for (_, name, tail) in references_in(text) {
-            if target(&names, &sections, name, tail).is_none() {
-                let known = names.iter().any(|(known, _)| known == name);
+        for (place, name, tail) in references_in(text) {
+            count += 1;
+            let at = format!("blocks[{i}].text");
+            // What a reader sees is a number: nothing typed against it may
+            // read as part of that number.
+            let joins = |c: char| c.is_alphanumeric() || matches!(c, '.' | '(' | '[' | ']');
+            let before = text[..place.start].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '[');
+            let after = text[place.end..].chars().next().is_some_and(|c| joins(c) && !(c == '.' && !text[place.end + 1..].chars().next().is_some_and(char::is_alphanumeric)));
+            if before || after {
+                problems.push(Problem { at, says: format!("has [[{name}{tail}]] written against other letters or numbers. A reader sees a clause number there: leave a space, or end the sentence, on each side of it.") });
+            } else if target(&names, &sections, name, tail).is_none() {
+                let known = names.iter().filter(|(known, _)| known == name).count();
                 problems.push(Problem {
-                    at: format!("blocks[{i}].text"),
-                    says: if known { format!("refers to [[{name}{tail}]], and \"{name}\" has no part {tail}. Point it at a part that is there, or at the whole clause: [[{name}]].") } else { format!("refers to [[{name}{tail}]], and nothing in this agreement is named \"{name}\". Give the clause it means that name, or remove the reference.") },
+                    at,
+                    says: match known {
+                        0 => format!("refers to [[{name}{tail}]], and nothing in this agreement is named \"{name}\". Give the clause it means that name, or remove the reference."),
+                        1 => format!("refers to [[{name}{tail}]], and \"{name}\" has no part {tail}. Point it at a part that is there, or at the whole clause: [[{name}]]."),
+                        _ => format!("refers to [[{name}{tail}]], and more than one thing in this agreement is named \"{name}\" (a promise and a block of that kind). Rename the promise, so the reference means one thing."),
+                    },
                 });
             }
         }
+    }
+    if count > MAX_REFERENCES {
+        problems.push(Problem { at: "blocks".into(), says: format!("has {count} references between clauses. An agreement has {MAX_REFERENCES} at most.") });
     }
     problems
 }
@@ -210,6 +244,18 @@ impl Section {
         })
     }
 }
+
+/// Text on one line: every run of white space, line breaks among it, is
+/// one space.
+fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '\u{2028}' | '\u{2029}')).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// The most of a clause's words shown where a reference points at it.
+const REFERRED_CHARS: usize = 200;
+
+/// The most references the written words of one agreement can make.
+pub const MAX_REFERENCES: usize = 500;
 
 fn letters(mut n: usize) -> String {
     // 1 is a, 26 is z, 27 is aa.
@@ -243,12 +289,19 @@ fn roman(mut n: usize) -> String {
 /// - A line that starts with two or more spaces, or a tab, and then "- "
 ///   is an item under the item before it: (i), (ii).
 ///
-/// An item with nothing above it to sit under is read one level up, so
-/// no text is ever left out or shown without a place.
+/// A line right under a paragraph or an item, with no empty line between,
+/// is more of the same part. A list with no paragraph above it is read one
+/// level up, each item beside the others, so no text is ever left out,
+/// moved under something it was not written under, or shown without a
+/// place.
 pub fn clause_lines(number: u32, text: &str) -> Vec<Line> {
     // (level, text), before numbering.
     let mut parts: Vec<(u8, String)> = Vec::new();
+    // True while a plain line would carry on the part before it.
     let mut joins = false;
+    // True while the items stand with no paragraph above them: a list
+    // that opens a clause is its paragraphs, each item beside the others.
+    let mut lifted = false;
     for raw in text.lines() {
         let line = raw.trim_end();
         if line.trim().is_empty() {
@@ -260,18 +313,23 @@ pub fn clause_lines(number: u32, text: &str) -> Vec<Line> {
         match item {
             Some(item) if !item.is_empty() => {
                 let above = parts.last().map_or(0, |(level, _)| *level);
-                let level = if indented { 3 } else { 2 }.min(above + 1);
-                parts.push((level, item.to_string()));
-                joins = false;
+                if above == 0 {
+                    lifted = true;
+                }
+                let wanted: u8 = if indented { 3 } else { 2 } - u8::from(lifted);
+                parts.push((wanted.min(above + 1), item.to_string()));
+                joins = true;
             }
             _ => match parts.last_mut() {
-                Some((1, said)) if joins => {
+                // A line right under a paragraph or an item is more of it.
+                Some((_, said)) if joins => {
                     said.push('\n');
                     said.push_str(line.trim());
                 }
                 _ => {
                     parts.push((1, line.trim().to_string()));
                     joins = true;
+                    lifted = false;
                 }
             },
         }
@@ -348,15 +406,18 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
     for section in s.in_order.iter_mut().filter(|section| section.written) {
         for line in &mut section.lines {
             let from = line.reference.clone();
-            line.text = resolved(&line.text, &names, &numbered, |to_section, to_line, to| references.push(Referred { from: from.clone(), to: to.to_string(), heading: to_section.heading.clone(), text: to_line.text.clone() }));
+            line.text = resolved(&line.text, &names, &numbered, |to_section, to_line, to| {
+                // How what is pointed at begins. An author's words are shown
+                // as a reader sees them; a rule's sentence is left as it is.
+                let begins: String = to_line.text.chars().take(REFERRED_CHARS).collect();
+                let cut = begins.len() < to_line.text.len();
+                let begins = if to_section.written { resolved(&begins, &names, &numbered, |_, _, _| {}) } else { begins };
+                references.push(Referred { from: from.clone(), to: to.to_string(), heading: to_section.heading.clone(), text: if cut { format!("{begins}...") } else { begins } })
+            });
         }
     }
     for written in &mut s.written {
         written.text = resolved(&written.text, &names, &numbered, |_, _, _| {});
-    }
-    // What is pointed at is itself shown as a reader sees it.
-    for referred in &mut references {
-        referred.text = resolved(&referred.text, &names, &numbered, |_, _, _| {});
     }
     s.references = references;
     s
@@ -443,12 +504,15 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
             }
         }
         let number = s.in_order.len() as u32 + 1;
-        let said = |sentences: &[String]| sentences.join("\n\n");
-        let (kind, heading, written, text) = match block {
+        // A rule's sentences are this library's: each is one line, whatever
+        // a name or an author's words inside it hold. They are never read
+        // again for paragraphs, items or references.
+        let said = |sentences: &[String]| sentences.to_vec();
+        let (kind, heading, written, text): (String, Option<String>, bool, Vec<String>) = match block {
             // Who is agreeing is not a clause.
             Block::Parties { .. } => continue,
-            Block::Clause { heading, text, .. } => ("clause".to_string(), heading.clone(), true, text.clone()),
-            Block::Reserved { kind, text } => (kind.clone(), None, true, text.clone()),
+            Block::Clause { heading, text, .. } => ("clause".to_string(), heading.clone(), true, vec![text.clone()]),
+            Block::Reserved { kind, text } => (kind.clone(), None, true, vec![text.clone()]),
             Block::Dates { .. } => ("dates".into(), Some("Dates".into()), false, said(&s.enforced[before.0..])),
             Block::Review { .. } => ("review".into(), Some("Review".into()), false, said(&s.enforced[before.0..])),
             Block::Witnesses { .. } => ("witnesses".into(), Some("Who else can read it".into()), false, said(&s.enforced[before.0..])),
@@ -457,7 +521,18 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
             Block::Ais { .. } => ("ais".into(), Some("AIs".into()), false, said(&s.ais[before.1..])),
             Block::Promise { .. } => ("promise".into(), Some("Promise".into()), false, said(&s.promised[before.2..])),
         };
-        let lines = clause_lines(number, &text);
+        let lines = if written {
+            clause_lines(number, &text[0])
+        } else {
+            let many = text.len() > 1;
+            text.iter()
+                .enumerate()
+                .map(|(i, sentence)| {
+                    let reference = if many { format!("{number}.{}", i + 1) } else { number.to_string() };
+                    Line { level: 1, number: if many { reference.clone() } else { String::new() }, reference, text: one_line(sentence) }
+                })
+                .collect()
+        };
         if lines.is_empty() {
             continue;
         }
