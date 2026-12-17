@@ -905,7 +905,7 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
         s.in_order.push(Section { number, kind, heading, written, lines, table });
     }
     s.public = match agreement.public {
-        Public::Sealed => "Private, with public proof of the date. The public can see that each party sealed something, and when. Not what, and not with whom.",
+        Public::Sealed => "Private agreement, with public signature. The public can see that each party sealed something, and when. Not what, and not with whom.",
         Public::Nothing => "Private, no public trace. The parties hold each other's signatures; nobody outside can confirm the date.",
         Public::Open => "The parties and their signatures are public. What the agreement says is not.",
     }

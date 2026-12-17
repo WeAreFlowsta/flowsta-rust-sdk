@@ -236,7 +236,7 @@ fn the_summary_is_written_from_the_blocks() {
     ] {
         assert!(enforced.contains(expect), "missing {expect:?} in:\n{enforced}");
     }
-    assert!(s.public.starts_with("Private, with public proof of the date."));
+    assert!(s.public.starts_with("Private agreement, with public signature."));
     assert_eq!(s.written, [Written { heading: Some("The work".into()), text: "Dana delivers the site design in three stages.".into() }]);
     assert_eq!(s.notes, ["Carries extra data that Flowsta Vault does not read."]);
     assert_eq!(short(&did(&ACME)).len(), 18);
