@@ -436,8 +436,10 @@ impl Signed {
             if party != signer {
                 return Err("a comment is its signer's own: a team does not comment".into());
             }
-            if stated_name.is_some() || note.is_some() || covered {
-                return Err("a comment carries no \"stated_name\", no \"note\" and no \"covered\"".into());
+            // Nor a name its writer gives themselves: a reader names the
+            // writer of a comment from what it knows of the identity.
+            if username.is_some() || stated_name.is_some() || note.is_some() || covered {
+                return Err("a comment carries no \"username\", no \"stated_name\", no \"note\" and no \"covered\"".into());
             }
         }
         if act == Act::Problem && note.is_none() {

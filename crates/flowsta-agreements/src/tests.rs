@@ -1132,7 +1132,7 @@ fn a_party_comments_on_a_clause_and_it_is_no_part_of_the_agreement() {
         assert!(check_signed(&agreement, &commenting(&agreement, &DANA, 1, bad, t).to_value(), &NoRecords).is_err(), "{bad:?}");
     }
     assert!(check_signed(&agreement, &commenting(&agreement, &DANA, 1, "Too late", t + 400 * DAY).to_value(), &NoRecords).unwrap_err().contains("stopped being open"));
-    for (key, extra) in [("stated_name", json!("Dana")), ("note", json!("x")), ("covered", json!(true)), ("asks", json!({ "whom": did(&ACME), "name": "A" }))] {
+    for (key, extra) in [("username", json!("dana")), ("stated_name", json!("Dana")), ("note", json!("x")), ("covered", json!(true)), ("asks", json!({ "whom": did(&ACME), "name": "A" }))] {
         let mut more = value.clone();
         more[key] = extra;
         assert!(Signed::from_value(&more).is_err(), "{key}");
