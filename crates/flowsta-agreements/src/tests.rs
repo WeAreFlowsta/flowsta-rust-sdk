@@ -1503,8 +1503,15 @@ fn an_attached_picture_may_carry_how_it_looks_as_a_hint_and_its_hash_is_what_bin
     assert_ne!(agreement.hash, check(&plain).unwrap().hash);
     // The summary names a file by its name and hash, as before.
     assert_eq!(summary(&agreement, &Plain).attachments, [("plan.png".to_string(), "ab".repeat(32))]);
+    // A reader is told the document holds it; without one, nothing is said.
+    assert!(summary(&agreement, &Plain).notes.iter().any(|note| note.contains("a fingerprint of how plan.png looks")));
+    assert!(!summary(&check(&plain).unwrap(), &Plain).notes.iter().any(|note| note.contains("fingerprint")));
+    // The shortest and the longest allowed.
+    for good in ["0f".repeat(4), "0f".repeat(64)] {
+        check(&attached(json!({ "name": "plan.png", "sha256": "ab".repeat(32), "perceptual": good }))).expect("allowed");
+    }
     // Hex of whole bytes, 4 to 64 of them, and nothing else.
-    for bad in [json!("0f"), json!("0F".repeat(8)), json!("0f".repeat(65)), json!("0f0f0f0f0"), json!("zz".repeat(8)), json!(7), json!(null), json!("")] {
+    for bad in [json!("0f".repeat(3)), json!("0F".repeat(8)), json!("0f".repeat(65)), json!("0f0f0f0f0"), json!("zz".repeat(8)), json!(7), json!(null), json!("")] {
         let found = problems(&attached(json!({ "name": "plan.png", "sha256": "ab".repeat(32), "perceptual": bad }))).join(" ");
         assert!(found.contains("how the picture looks"), "{bad}: {found}");
     }

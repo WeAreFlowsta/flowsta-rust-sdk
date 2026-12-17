@@ -579,6 +579,11 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
         s.notes.push("What is promised is recorded, with who said it was done and who said it was received. Nothing makes anyone do it.".into());
     }
     s.attachments = agreement.attachments.iter().map(|a| (a.name.clone(), a.sha256.clone())).collect();
+    // A reader is told of everything they sign over, the look of a picture too.
+    let looked: Vec<String> = agreement.attachments.iter().filter(|a| a.perceptual.is_some()).map(|a| one_line(&a.name)).collect();
+    if !looked.is_empty() {
+        s.notes.push(format!("This agreement holds a fingerprint of how {} {}, so a resized copy can be told from another file. It is a hint: the attached file is the one with the hash named.", list(&looked), if looked.len() == 1 { "looks" } else { "look" }));
+    }
     if agreement.written_by_program {
         s.notes.push("Written by a program.".into());
     }
