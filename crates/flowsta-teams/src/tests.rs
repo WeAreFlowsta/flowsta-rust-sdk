@@ -3031,3 +3031,73 @@ fn a_wait_outlives_whoever_proposed_it_where_the_others_decide() {
     let left = go(&waiting, &change(&waiting, Act::Leave, &DANA, &[&DANA], &DANA)).unwrap();
     assert_eq!(left.replacing.len(), 1);
 }
+
+/// The document with its three rule blocks written again from the rules
+/// it reads as.
+fn rewritten(document: &Value) -> Value {
+    let (read, _) = rules(document).expect("the agreement reads");
+    let mut again = document.clone();
+    let written = read.blocks(&|_, block| format!("The {block} of the team."));
+    let blocks = again["blocks"].as_array_mut().unwrap();
+    blocks.retain(|block| !["roles", "who_may", "keeping"].contains(&block["block"].as_str().unwrap_or("")));
+    blocks.extend(written);
+    again
+}
+
+#[test]
+fn rules_written_out_read_back_as_the_same_rules() {
+    let mut removed = agreement(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": "nobody_yet", "a_new_agreement_needs": "every_person", "needed": { "remove_member": "two_thirds", "change_agreement": 2 } }));
+    removed["blocks"][3]["custom"]["removed"] = json!({ "added": "goes_with_them", "received": "no_rights" });
+    removed["blocks"][3]["custom"]["keep_days"] = json!(400);
+    removed["blocks"][1]["custom"]["is"] = json!("a cooperative");
+    let mut limited = agreement_that_asks("at_most_one", &|_| {});
+    limited["blocks"][2]["custom"]["limits"] = json!({ "ops": { PROD: { "per_day": 2, "tell": ["lead"] } } });
+    limited["blocks"][2]["custom"]["pause"]["for"] = json!({ "app:your-own-ai": { "people": [did(&NED)] }, "app:your-own-ai:gcloud": "every_person" });
+    let mut staged = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 7 } }));
+    staged["blocks"][2]["custom"]["later"] = json!([
+        stage("grown", json!({ "people": 5 }), with_a_say()),
+        stage("dated", json!({ "from": T0 + 90 * DAY_MS }), with_a_say()),
+        stage("registered", json!({ "confirmed_by": { "roles": ["owner"], "people": [did(&NED)] }, "needed": "more_than_half" }), with_a_say()),
+    ]);
+    let documents = [
+        agreement(&[&SAM, &DANA], &[&ERIN], json!({})),
+        group_agreement("The three of us", &dids(&[&SAM, &DANA, &ERIN]), "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[("app:proofpoll:vote".to_string(), "Vote in the team's polls.".to_string())]),
+        removed,
+        limited,
+        staged,
+    ];
+    for document in &documents {
+        let (first, founders) = rules(document).unwrap_or_else(|problems| panic!("{problems:?}"));
+        let again = rewritten(document);
+        let (second, founders_again) = rules(&again).unwrap_or_else(|problems| panic!("written out, it no longer reads: {problems:?}\n{again:#}"));
+        // The hash is the document's, and each stage carries it: all else is the same.
+        let same = |rules: &Rules| {
+            let mut rules = rules.clone();
+            rules.hash = String::new();
+            for stage in &mut rules.later {
+                stage.then.hash = String::new();
+            }
+            rules
+        };
+        assert_eq!(same(&first), same(&second), "{again:#}");
+        assert_eq!(founders, founders_again);
+        // Written twice, it is the same document: nothing depends on how the first was spelled.
+        assert_eq!(rewritten(&again), again);
+    }
+}
+
+#[test]
+fn a_count_is_set_and_taken_out_before_the_rules_are_written_again() {
+    let (mut held, _) = rules(&agreement(&[&SAM, &DANA], &[&ERIN], json!({}))).unwrap();
+    held.set_needed("remove_member", Some(format::Needed::Share(format::Share::parse("two_thirds").unwrap())));
+    assert_eq!(held.needed(May::RemoveMember), Some(format::Needed::Share(format::Share::parse("two_thirds").unwrap())));
+    let written = held.blocks(&|_, _| "As set out here.".into());
+    assert_eq!(written[1]["custom"]["needed"]["remove_member"], "two_thirds");
+    held.set_needed("remove_member", None);
+    assert!(held.needed(May::RemoveMember).is_none() && held.all_needed().iter().all(|(kind, _)| kind != "remove_member"));
+    // Whether what is written still reads is for `rules` to say: a count left out is refused there.
+    let mut document = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let blocks = held.blocks(&|_, _| "As set out here.".into());
+    document["blocks"] = json!([document["blocks"][0].clone(), blocks[0].clone(), blocks[1].clone(), blocks[2].clone()]);
+    assert!(rules(&document).unwrap_err().iter().any(|problem| problem.to_string().contains("needed.remove_member")));
+}
