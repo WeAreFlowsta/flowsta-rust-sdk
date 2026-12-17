@@ -141,6 +141,8 @@ pub struct Proven {
     pub refused: usize,
     /// Each seal the file shows, by signer.
     pub seals: Vec<(String, SealFinding)>,
+    /// Each person the agreement says signs for someone else.
+    pub signs_for: Vec<crate::check::SignsFor>,
 }
 
 /// Checks a proof file. `public` looks up the seals the public signing
@@ -178,7 +180,7 @@ pub fn check_proof(file: &ProofFile, records: &impl Records, public: Option<&dyn
             (shown.signer.clone(), finding)
         })
         .collect();
-    Proven { records: checked, refused, seals }
+    Proven { records: checked, refused, seals, signs_for: file.agreement.signs_for().to_vec() }
 }
 
 impl Proven {
@@ -225,6 +227,14 @@ impl Proven {
                 SealFinding::NotOnRecord => format!("{who}'s signature matches the seal this file shows, and no such seal of theirs was found on the public record. No date is proved."),
                 SealFinding::NoSignature => format!("The file shows a seal for {who} and no signature of theirs that holds."),
                 SealFinding::DoesNotLead => format!("The seal the file shows for {who} is not a seal of their signature here."),
+            });
+        }
+        // A signature is a person's own. Who the agreement says they sign for is said beside it, as its claim.
+        for stated in self.signs_for.iter().filter(|stated| self.records.iter().any(|record| record.signed.signer == stated.person)) {
+            let who = name(&stated.person);
+            says.push(match &stated.as_what {
+                Some(as_what) => format!("The agreement says {who} signs for \"{}\" as \"{as_what}\". Nothing here proves that: the signature is {who}'s own.", stated.for_whom),
+                None => format!("The agreement says {who} signs for \"{}\". Nothing here proves that: the signature is {who}'s own.", stated.for_whom),
             });
         }
         says.push("This does not prove the agreement is still in force: a later ending or change would be its own record.".into());

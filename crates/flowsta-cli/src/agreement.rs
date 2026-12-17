@@ -54,7 +54,7 @@ pub fn check_text(text: &str, now: u64) -> Checked {
     let summary = format::summary(agreement, &format::Plain);
     let mut lines = vec![format!("A valid agreement: {}", agreement.title), format!("  hash {}", agreement.hash)];
     lines.extend(summary.which_wins.iter().map(|line| format!("  {line}")));
-    lines.push("What Flowsta Vault enforces:".into());
+    lines.push("Who signs, and what Flowsta Vault enforces:".into());
     lines.extend(summary.enforced.iter().map(|line| format!("  {line}")));
     if !summary.ais.is_empty() {
         lines.push("AIs named in it:".into());
@@ -83,6 +83,7 @@ pub fn check_text(text: &str, now: u64) -> Checked {
         "promised": summary.promised,
         "public": summary.public,
         "notes": summary.notes,
+        "signs_for": summary.signs_for.iter().map(|stated| json!({ "role": stated.role, "person": stated.person, "for": stated.for_whom, "as": stated.as_what })).collect::<Vec<_>>(),
         "before_sending": problems_json(&before_sending),
     });
     if !file.signed.is_empty() {

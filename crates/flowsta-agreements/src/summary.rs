@@ -748,8 +748,11 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
         s.which_wins.push(if agreement.attachment_wins { "If this document and an attached file disagree, the attached file wins." } else { "If this document and an attached file disagree, this document wins." }.into());
     }
 
-    let signs_for: &[SignsFor] = agreement.blocks.iter().find_map(|block| if let Block::Parties { signs_for, .. } = block { Some(signs_for.as_slice()) } else { None }).unwrap_or(&[]);
+    let signs_for: &[SignsFor] = agreement.signs_for();
     s.signs_for = signs_for.to_vec();
+    if !signs_for.is_empty() {
+        s.notes.push("Who a person signs for is what this agreement says. Nothing checks it: each person signs with their own identity, and that signature is what is proven.".into());
+    }
     for (role, holders) in agreement.roles() {
         let names: Vec<String> = holders
             .iter()
@@ -767,7 +770,9 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
         let read = role.replace('_', " ");
         let mut letters = read.chars();
         let read = letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
-        s.enforced.push(format!("{read}: {}.", list(&names)));
+        // Where someone signs for another, each holder stands apart: a name in quotes is never read on into the next.
+        let held = if signs_for.iter().any(|s| s.role == *role) { names.join("; ") } else { list(&names) };
+        s.enforced.push(format!("{read}: {held}."));
     }
     let count = agreement.parties().len();
     s.enforced.push(if count == 1 { "It is in force once that party has signed.".into() } else { format!("It is in force once all {count} parties have signed.") });

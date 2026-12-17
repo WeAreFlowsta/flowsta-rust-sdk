@@ -1078,6 +1078,11 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         say(&mut problems, place("keeping", "keep_days"), "is missing. Say how long the team's data is kept: a whole number of days, 1 to 36500, or \"no_limit\".");
     }
 
+    // A team's agreement can change without every member signing the new
+    // text, so it never says who a member signs for.
+    if !agreement.signs_for().is_empty() {
+        say(&mut problems, "the parties block".to_string(), "says a person signs for someone else. A team's agreement names its people as themselves.");
+    }
     // The people who start the team: each a person, each in one or more
     // roles the agreement has.
     let mut founders: Founders = Vec::new();

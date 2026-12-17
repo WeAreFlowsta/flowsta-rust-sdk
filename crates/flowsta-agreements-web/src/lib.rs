@@ -101,7 +101,9 @@ fn parties(agreement: &format::Agreement, standing: &format::Standing) -> Value 
                 format::PartyState::Declined(at) => ("declined", Some(*at)),
                 format::PartyState::HeldOpen => ("held_open", None),
             };
-            json!({ "roles": agreement.roles_of(party), "kind": kind, "who": who, "short": if kind == "person" { Some(format::short(&who)) } else { None }, "state": answer, "at": at })
+            // Who the agreement says a person signs for, by role: its own claim, never checked.
+            let signs_for: Vec<Value> = agreement.signs_for().iter().filter(|stated| kind == "person" && stated.person == who).map(|stated| json!({ "role": stated.role, "for": stated.for_whom, "as": stated.as_what })).collect();
+            json!({ "roles": agreement.roles_of(party), "kind": kind, "who": who, "short": if kind == "person" { Some(format::short(&who)) } else { None }, "state": answer, "at": at, "signs_for": signs_for })
         })
         .collect()
 }

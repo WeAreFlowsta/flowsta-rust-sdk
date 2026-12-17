@@ -83,6 +83,20 @@ pub struct SignsFor {
     pub as_what: Option<String>,
 }
 
+/// Whether a name is plain words: letters, numbers, single spaces and a
+/// few marks, with nothing unseen and nothing that looks like a quotation
+/// mark.
+pub(crate) fn plain_name(text: &str) -> bool {
+    // Letters that show as nothing, or as a quotation mark.
+    const NOT_LETTERS: [char; 6] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}', '\u{2ba}', '\u{2ee}'];
+    let letter = |c: char| c.is_alphanumeric() && !NOT_LETTERS.contains(&c);
+    text.chars().all(|c| letter(c) || matches!(c, ' ' | '-' | '\'' | '&' | '.' | ',' | '/' | '(' | ')'))
+        && text.chars().next().is_some_and(letter)
+        && text.chars().next_back().is_some_and(|c| letter(c) || matches!(c, '.' | ')'))
+        && !text.contains("  ")
+        && !text.contains("''")
+}
+
 /// The longest name of who a person signs for, and of the capacity.
 pub const MAX_SIGNS_FOR: usize = 200;
 pub const MAX_SIGNS_AS: usize = 100;
@@ -565,9 +579,11 @@ impl Reader<'_> {
                 let person = map.get("person").and_then(|person| self.identity(person, &here(at, "person")));
                 let mut plain = |reader: &mut Self, key: &str, max: usize| {
                     let text = reader.text(map, at, key, max, false, false)?;
-                    // These words stand in quotes in the sentence a reader is shown.
-                    if text.trim() != text || text.contains(['"', '\u{201c}', '\u{201d}']) || !text.chars().any(char::is_alphanumeric) {
-                        reader.say(here(at, key), "must be a name in plain words, with no space around it and no quotation marks.");
+                    // These words stand in quotes in the line that says who is
+                    // bound: only what is on a short list may be in them, so
+                    // nothing can close the quote or read as a second party.
+                    if !plain_name(&text) {
+                        reader.say(here(at, key), "must be a name in plain words: letters, numbers, single spaces and - ' & . , / ( ) only, starting with a letter or number, with no quotation marks.");
                         return None;
                     }
                     Some(text)
@@ -1310,6 +1326,11 @@ fn blocks_people(document: &Value) -> Vec<String> {
 }
 
 impl Agreement {
+    /// Each person the document says signs for someone else.
+    pub fn signs_for(&self) -> &[SignsFor] {
+        self.blocks.iter().find_map(|block| if let Block::Parties { signs_for, .. } = block { Some(signs_for.as_slice()) } else { None }).unwrap_or(&[])
+    }
+
     /// Every role and who holds it.
     pub fn roles(&self) -> &[(String, Vec<Party>)] {
         self.blocks.iter().find_map(|b| if let Block::Parties { roles, .. } = b { Some(roles.as_slice()) } else { None }).unwrap_or(&[])
