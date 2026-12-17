@@ -59,6 +59,7 @@ fn summary(agreement: &format::Agreement) -> Value {
         "written": s.written.iter().map(|w| json!({ "heading": w.heading, "text": w.text })).collect::<Vec<_>>(),
         "in_order": s.in_order.iter().map(|section| section.to_value()).collect::<Vec<_>>(),
         "references": s.references.iter().map(|referred| referred.to_value()).collect::<Vec<_>>(),
+        "terms": s.terms.iter().map(|term| term.to_value()).collect::<Vec<_>>(),
         "attachments": s.attachments.iter().map(|(name, hash)| json!({ "name": name, "hash": hash })).collect::<Vec<_>>(),
         "notes": s.notes,
     })

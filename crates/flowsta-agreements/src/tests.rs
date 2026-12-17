@@ -421,8 +421,8 @@ fn the_schema_names_what_the_checker_reads() {
         }
         assert!(!problems(&document).iter().any(|p| p.contains("is not part of the format")), "{member} is in the schema and refused by the checker");
     }
-    assert_eq!(top.len(), 14);
-    for kind in ["parties", "ais", "dates", "review", "witnesses", "ending", "changing", "promise", "clause", "reserved"] {
+    assert_eq!(top.len(), 15);
+    for kind in ["parties", "ais", "dates", "review", "witnesses", "ending", "changing", "promise", "clause", "table", "reserved"] {
         assert!(schema["$defs"].get(kind).is_some(), "{kind} is missing from the schema");
     }
     let reserved: Vec<&str> = schema["$defs"]["reserved"]["properties"]["block"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -1517,4 +1517,215 @@ fn an_attached_picture_may_carry_how_it_looks_as_a_hint_and_its_hash_is_what_bin
     }
     // Never in place of the hash.
     assert!(problems(&attached(json!({ "name": "plan.png", "perceptual": "0f".repeat(8) }))).join(" ").contains("SHA-256"));
+}
+
+/// The good document with clauses of the author's own after it.
+fn with_blocks(more: Vec<Value>) -> Value {
+    let mut document = design();
+    document["blocks"].as_array_mut().unwrap().extend(more);
+    document
+}
+
+#[test]
+fn bold_and_italic_are_shown_and_every_other_star_stays_as_typed() {
+    let text = "The **Fee** is *due* on ***day one***. 2*3*4 stays, a * b stays, **open only, ****four****.";
+    let document = with_blocks(vec![json!({ "block": "clause", "heading": "Payment", "text": text })]);
+    let agreement = check(&document).expect("stars are words when they are not marks");
+    let s = summary(&agreement, &Plain);
+    let line = &s.in_order.last().unwrap().lines[0];
+    assert_eq!(line.text, "The Fee is due on day one. 2*3*4 stays, a * b stays, **open only, ****four****.");
+    let shown: Vec<(&str, bool, bool)> = line.pieces.iter().map(|p| (p.text.as_str(), p.bold, p.italic)).collect();
+    assert_eq!(
+        shown,
+        [("The ", false, false), ("Fee", true, false), (" is ", false, false), ("due", false, true), (" on ", false, false), ("day one", true, true), (". 2*3*4 stays, a * b stays, **open only, ****four****.", false, false)]
+    );
+    // The pieces are the line: nothing is shown that is not in them.
+    assert_eq!(line.pieces.iter().map(|p| p.text.as_str()).collect::<String>(), line.text);
+    assert_eq!(s.written.last().unwrap().text, line.text);
+    // What is signed is what was typed.
+    assert!(canonical_json(&document).contains("**Fee**"));
+
+    // A mark does not reach over a line, and a reference keeps its own stars out of it.
+    let document = with_blocks(vec![
+        json!({ "block": "clause", "name": "fee", "heading": "Payment", "text": "A **first\n- item** here" }),
+        json!({ "block": "clause", "heading": "Late", "text": "*See* [[fee]] and *that*." }),
+    ]);
+    let s = summary(&check(&document).unwrap(), &Plain);
+    let lines = &s.in_order[s.in_order.len() - 2].lines;
+    assert_eq!((lines[0].text.as_str(), lines[1].text.as_str()), ("A **first", "item** here"));
+    let late = &s.in_order.last().unwrap().lines[0];
+    assert_eq!(late.text, "See clause 5 and that.");
+    let link = late.pieces.iter().find(|p| p.refers_to.is_some()).unwrap();
+    assert_eq!((link.text.as_str(), link.refers_to.as_deref(), link.italic), ("clause 5", Some("5"), false));
+
+    // A star that is not at the edge of a word is a star: nothing typed goes missing.
+    for typed in ["Delete *.* in the folder", "Fields marked (*) are required and fields marked (*) are not", "Remove files named *.doc, *.pdf*", "see \"*\" and \"*\" here", "5 *+* 3", "Price* is net. *note", "x**2 and y**2", "día*1*año", "a ** b ** c"] {
+        let s = summary(&check(&with_blocks(vec![json!({ "block": "clause", "text": typed })])).unwrap(), &Plain);
+        assert_eq!(s.in_order.last().unwrap().lines[0].text, typed);
+    }
+    // Quotes and brackets may stand inside a mark, and text of any script beside one.
+    let s = summary(&check(&with_blocks(vec![json!({ "block": "clause", "text": "The *\"Fee\"* and **(net)** and *日本語* here.\n" })])).unwrap(), &Plain);
+    assert_eq!(s.in_order.last().unwrap().lines[0].text, "The \"Fee\" and (net) and 日本語 here.");
+    assert_eq!(s.written.last().unwrap().text, "The \"Fee\" and (net) and 日本語 here.\n", "the written words keep their line ends");
+
+    // Stars against a reference are refused, as any other letters are.
+    let said = problems(&with_blocks(vec![json!({ "block": "clause", "name": "fee", "text": "The fee." }), json!({ "block": "clause", "text": "As in **[[fee]]**." })])).join(" | ");
+    assert!(said.contains("written against other letters or numbers"), "{said}");
+}
+
+/// A fee clause that defines a term, a clause that uses it, and the terms list.
+fn defining(terms: Value) -> Value {
+    let mut document = with_blocks(vec![
+        json!({ "block": "clause", "name": "fee", "heading": "Payment", "text": "\"**Fee**\" means the 4,000 paid for the work.\n\nThe Fee is due in two halves." }),
+        json!({ "block": "clause", "heading": "Late payment", "text": "Interest runs on the Fee. Fees of others are not the Fee's concern, see [[fee.1]]." }),
+    ]);
+    document["terms"] = terms;
+    document
+}
+
+#[test]
+fn a_defined_term_is_marked_where_it_is_used_and_listed_with_its_meaning() {
+    let document = defining(json!([{ "term": "Fee", "defined_in": "fee.1" }]));
+    let agreement = check(&document).expect("the term is defined where it says");
+    let s = summary(&agreement, &Plain);
+    let late = &s.in_order.last().unwrap().lines[0];
+    assert_eq!(late.text, "Interest runs on the Fee. Fees of others are not the Fee's concern, see clause 5.1.");
+    // Whole words only: "Fees" is another word, "Fee's" is the term.
+    let uses: Vec<&str> = late.pieces.iter().filter(|p| p.term.is_some()).map(|p| p.text.as_str()).collect();
+    assert_eq!(uses, ["Fee", "Fee"]);
+    assert_eq!(late.pieces.iter().map(|p| p.text.as_str()).collect::<String>(), late.text);
+    assert_eq!(s.terms.len(), 1);
+    let term = &s.terms[0];
+    assert_eq!((term.term.as_str(), term.defined_at.as_str(), term.heading.as_deref(), term.text.as_str()), ("Fee", "5.1", Some("Payment"), "\"Fee\" means the 4,000 paid for the work."));
+    // Used once in the fee clause's second paragraph and twice in the late clause; the defining words do not count.
+    assert_eq!(term.uses, 3);
+    assert!(!s.notes.iter().any(|note| note.contains("not used anywhere else")));
+    // The bold term in its own definition is still one marked piece.
+    let home = &s.in_order[s.in_order.len() - 2].lines[0];
+    assert!(home.pieces.iter().any(|p| p.term.as_deref() == Some("Fee") && p.bold));
+
+    // A document without terms hashes as it always did, and one with them differently.
+    let mut without = document.clone();
+    without.as_object_mut().unwrap().remove("terms");
+    assert_ne!(check(&without).unwrap().hash, agreement.hash);
+    assert!(summary(&check(&without).unwrap(), &Plain).terms.is_empty());
+
+    // Defined and never used: said, not refused.
+    let lonely = defining(json!([{ "term": "halves", "defined_in": "fee" }]));
+    let s = summary(&check(&lonely).unwrap(), &Plain);
+    assert_eq!((s.terms[0].defined_at.as_str(), s.terms[0].uses), ("5", 0));
+    assert!(s.notes.iter().any(|note| note == "\"halves\" is defined and not used anywhere else."), "{:?}", s.notes);
+}
+
+#[test]
+fn a_term_defined_nowhere_or_twice_is_refused() {
+    let said = |terms: Value| problems(&defining(terms)).join(" | ");
+    assert!(said(json!([{ "term": "Fee", "defined_in": "price" }])).contains("nothing in this agreement is that"));
+    assert!(said(json!([{ "term": "Fee", "defined_in": "fee.3" }])).contains("nothing in this agreement is that"));
+    assert!(said(json!([{ "term": "Fee", "defined_in": "fee.1 and more" }])).contains("nothing in this agreement is that"));
+    assert!(said(json!([{ "term": "Fee", "defined_in": "ending" }])).contains("defined in a rule"));
+    assert!(said(json!([{ "term": "Deposit", "defined_in": "fee.2" }])).contains("do not hold the term"));
+    assert!(said(json!([{ "term": "Fee", "defined_in": "fee.1" }, { "term": "fee", "defined_in": "fee.1" }])).contains("a second time"));
+    // Nothing unseen, nothing that reads as a number or as a clause, and no look-alike of another term.
+    for term in ["F", " Fee", "Fee ", "Fe*e", "[[fee]]", "...", "Fee\u{200b}", "Service\u{a0}Fee", "Service  Fee", "10", "4,000", "clause 2", "Clause 2", "Fee.", "(Fee)", "Fee | more"] {
+        assert!(said(json!([{ "term": term, "defined_in": "fee.1" }])).contains("must be the term's own words"), "{term:?} is not a term");
+    }
+    // The words at its place hold it as a reader sees them: whole, and not in a reference's name.
+    let held = |term: &str, text: &str| {
+        let mut document = with_blocks(vec![json!({ "block": "clause", "name": "fee", "text": "The fee." }), json!({ "block": "clause", "name": "meaning", "text": text })]);
+        document["terms"] = json!([{ "term": term, "defined_in": "meaning" }]);
+        problems(&document).join(" | ")
+    };
+    assert!(held("fee", "See [[fee]].").contains("do not hold the term"));
+    assert!(held("Fee", "A Feeble thing.").contains("do not hold the term"));
+    assert_eq!(held("Service Fee", "The Service **Fee** is 5."), "");
+    assert_eq!(held("Fee", "\"Fee\" means 5."), "");
+    assert!(said(json!([{ "term": "Fee", "defined_in": "fee.1", "meaning": "money" }])).contains("meaning"));
+    assert!(said(json!({ "Fee": "fee.1" })).contains("must be a list"));
+    assert!(said(json!(["Fee"])).contains("must be an object"));
+    let many: Vec<Value> = (0..201).map(|i| json!({ "term": format!("Term {i}"), "defined_in": "fee.1" })).collect();
+    assert!(said(json!(many)).contains("must be a list of up to 200"));
+}
+
+fn rates(table: Value) -> Value {
+    with_blocks(vec![table, json!({ "block": "clause", "heading": "Rates apply", "text": "Days are charged as in [[rates]]." })])
+}
+
+#[test]
+fn a_table_is_a_numbered_block_of_plain_cells_that_can_be_referred_to() {
+    let table = json!({ "block": "table", "name": "rates", "heading": "Rates", "header": true, "rows": [["Role", "Day rate"], ["Designer", "600"], ["**Lead** [[fee]]", ""]] });
+    let document = rates(table);
+    let agreement = check(&document).expect("a table of text cells");
+    let s = summary(&agreement, &Plain);
+    let section = &s.in_order[s.in_order.len() - 2];
+    assert_eq!((section.number, section.kind.as_str(), section.heading.as_deref(), section.written), (5, "table", Some("Rates"), true));
+    assert!(section.lines.is_empty());
+    let shown = section.table.as_ref().unwrap();
+    assert!(shown.header);
+    // Cells are plain words: a star or a bracket in one is shown as typed.
+    assert_eq!(shown.rows[2], ["**Lead** [[fee]]", ""]);
+    assert_eq!(s.in_order.last().unwrap().lines[0].text, "Days are charged as in clause 5.");
+    assert_eq!((s.references[0].to.as_str(), s.references[0].heading.as_deref()), ("5", Some("Rates")));
+    assert!(s.references[0].text.starts_with("Role | Day rate\nDesigner | 600"));
+    assert!(s.written.iter().any(|written| written.text.contains("**Lead** [[fee]]")));
+    let value = section.to_value();
+    assert_eq!(value["table"]["rows"][1][1], "600");
+    assert_eq!(s.in_order.last().unwrap().to_value()["lines"][0]["pieces"][1]["refers_to"], "5");
+
+    // A table has no parts to point at.
+    let mut part = document.clone();
+    part["blocks"].as_array_mut().unwrap().last_mut().unwrap()["text"] = json!("As in [[rates.1]].");
+    assert!(problems(&part).join(" | ").contains("has no part .1"));
+
+    // A term can be defined by a table.
+    let mut defined = document.clone();
+    defined["terms"] = json!([{ "term": "Day rate", "defined_in": "rates" }]);
+    let s = summary(&check(&defined).unwrap(), &Plain);
+    assert_eq!(s.terms[0].defined_at, "5");
+}
+
+#[test]
+fn a_table_that_is_not_rows_of_text_is_refused() {
+    let said = |rows: Value| problems(&rates(json!({ "block": "table", "name": "rates", "rows": rows }))).join(" | ");
+    assert!(said(json!([["a", "b"], ["c"]])).contains("Every row of a table has the same number"));
+    assert!(said(json!([["a", 600]])).contains("must be text, in quotes"));
+    assert!(said(json!([["Feb | 900", "x"]])).contains("has a | in it"));
+    assert!(said(json!([["", " "], ["", ""]])).contains("has nothing written in it"));
+    assert!(!said(json!([["a\nb"]])).is_empty());
+    assert!(!said(json!([[["nested"]]])).is_empty());
+    assert!(!said(json!([])).is_empty());
+    assert!(!said(json!("a | b")).is_empty());
+    assert!(!said(json!([["1", "2", "3", "4", "5", "6", "7", "8", "9"]])).is_empty());
+    assert!(!said(json!((0..101).map(|i| vec![i.to_string()]).collect::<Vec<_>>())).is_empty());
+    assert!(!said(json!([["x".repeat(501)]])).is_empty());
+    assert!(said(json!((0..100).map(|i| vec![i.to_string(); 8]).collect::<Vec<_>>())).is_empty(), "the largest table is allowed");
+    let odd = |table: Value| problems(&rates(table)).join(" | ");
+    assert!(odd(json!({ "block": "table", "name": "rates", "header": "yes", "rows": [["a"]] })).contains("must be true or false"));
+    assert!(odd(json!({ "block": "table", "name": "rates", "rows": [["a"]], "merged": true })).contains("merged"));
+}
+
+#[test]
+fn many_terms_in_long_words_are_read_in_good_time() {
+    // The most terms a document may have, one of them in every other word of a long clause.
+    let mut terms: Vec<Value> = (0..199).map(|i| json!({ "term": format!("Term number {i}"), "defined_in": "long" })).collect();
+    terms.push(json!({ "term": "ab", "defined_in": "long" }));
+    let mut text = "ab ".repeat(5000);
+    for i in 0..199 {
+        text.push_str(&format!("Term number {i} "));
+    }
+    let mut document = with_blocks(vec![json!({ "block": "clause", "name": "long", "text": text.trim_end() })]);
+    document["terms"] = json!(terms);
+    let agreement = check(&document).expect("within every limit");
+    let started = std::time::Instant::now();
+    let s = summary(&agreement, &Plain);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+    assert_eq!(s.in_order.last().unwrap().lines[0].pieces.iter().filter(|p| p.term.as_deref() == Some("ab")).count(), 5000);
+}
+
+#[test]
+fn a_number_typed_after_a_reference_and_a_comma_is_refused() {
+    let said = |text: &str| problems(&referring(text)).join(" | ");
+    assert!(said("As in [[fee]],5.").contains("written against other letters or numbers"));
+    assert!(said("As in [[fee]]:a.").contains("written against other letters or numbers"));
+    assert_eq!(said("As in [[fee]], 5 days. And [[fee]]; so. And [[fee]]:"), "");
 }

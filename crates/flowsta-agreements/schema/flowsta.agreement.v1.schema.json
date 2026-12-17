@@ -21,7 +21,7 @@
       "type": "array",
       "minItems": 1,
       "maxItems": 200,
-      "description": "Exactly one parties block. At most one of each other block, except clause and promise.",
+      "description": "Exactly one parties block. At most one of each other block, except clause, table and promise.",
       "items": {
         "oneOf": [
           { "$ref": "#/$defs/parties" },
@@ -33,6 +33,7 @@
           { "$ref": "#/$defs/changing" },
           { "$ref": "#/$defs/promise" },
           { "$ref": "#/$defs/clause" },
+          { "$ref": "#/$defs/table" },
           { "$ref": "#/$defs/reserved" }
         ]
       }
@@ -42,6 +43,20 @@
       "description": "Required when the agreement has written clauses or attachments and also dates, review, witnesses, ending or changing."
     },
     "if_document_and_attachment_disagree": { "enum": ["document", "attachment"], "default": "document" },
+    "terms": {
+      "type": "array",
+      "maxItems": 200,
+      "description": "The defined terms: each with the clause, or part of one, that says what it means. A reader marks each use of a term as whole words, spelled as here, and can show its meaning there. A term is defined once, whatever its capitals.",
+      "items": {
+        "type": "object",
+        "required": ["term", "defined_in"],
+        "additionalProperties": false,
+        "properties": {
+          "term": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[\\p{L}\\p{N}]([\\p{L}\\p{N} \\-'&.,/]*[\\p{L}\\p{N}])?$", "description": "Letters, numbers, single spaces and - ' & . , / only, with a letter in it. It cannot start with the word clause." },
+          "defined_in": { "type": "string", "pattern": "^[a-z0-9_]{1,40}(\\.[0-9]+)?(\\([a-z0-9]+\\))*$", "description": "The name of a clause or table of the author's own, with a part when it has one: \"fee\" or \"fee.2(a)\". The words there hold the term." }
+        }
+      }
+    },
     "attachments": {
       "type": "array",
       "maxItems": 50,
@@ -182,7 +197,20 @@
       "type": "object",
       "required": ["block", "text"],
       "additionalProperties": false,
-      "properties": { "block": { "const": "clause" }, "name": { "type": "string", "pattern": "^[a-z0-9_]{1,40}$", "not": { "enum": ["parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause", "roles", "who_may", "keeping", "payment", "shares"] }, "description": "A short name other clauses refer to this one by: [[name]] in their text, or [[name.2(b)(i)]] for a part of it. A reader shows the clause's number there. One clause or promise to a name." }, "heading": { "type": "string", "minLength": 1, "maxLength": 200 }, "text": { "type": "string", "minLength": 1, "maxLength": 20000 } }
+      "properties": { "block": { "const": "clause" }, "name": { "type": "string", "pattern": "^[a-z0-9_]{1,40}$", "not": { "enum": ["parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause", "table", "roles", "who_may", "keeping", "payment", "shares"] }, "description": "A short name other clauses refer to this one by: [[name]] in their text, or [[name.2(b)(i)]] for a part of it. A reader shows the clause's number there. One clause or promise to a name." }, "heading": { "type": "string", "minLength": 1, "maxLength": 200 }, "text": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "The author's words. **words** is shown bold, *words* italic and ***words*** both, when the stars open at the start of a word and close at the end of one on the same line; any other star is shown as typed." } }
+    },
+    "table": {
+      "type": "object",
+      "required": ["block", "rows"],
+      "additionalProperties": false,
+      "description": "A table of the author's own: rows of plain text cells, every row the same length. It takes a number like any block and is referred to whole, by its name. Nothing in a cell is read as bold, a reference or a number.",
+      "properties": {
+        "block": { "const": "table" },
+        "name": { "$ref": "#/$defs/clause/properties/name" },
+        "heading": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "header": { "type": "boolean", "default": false, "description": "Whether the first row names the columns." },
+        "rows": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "maxLength": 500, "pattern": "^[^|\\n\\r\\t]*$" } } }
+      }
     },
     "reserved": {
       "type": "object",
