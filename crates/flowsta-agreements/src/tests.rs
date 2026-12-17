@@ -1254,9 +1254,20 @@ fn clauses_are_numbered_by_where_they_stand_and_nobody_types_a_number() {
     // One paragraph: the clause's own number is its reference, and items sit under it.
     let one: Vec<(String, String)> = clause_lines(2, "Dana delivers:\n- a logo\n- a style guide").into_iter().map(|line| (line.number, line.reference)).collect();
     assert_eq!(one, [("".to_string(), "2".to_string()), ("(a)".into(), "2(a)".into()), ("(b)".into(), "2(b)".into())]);
-    // Nothing is left out or left without a place: an item with nothing above it moves up.
-    let odd: Vec<(u8, String)> = clause_lines(1, "  - deep first\n- then an item\n\n\n").into_iter().map(|line| (line.level, line.text)).collect();
-    assert_eq!(odd, [(1, "deep first".to_string()), (2, "then an item".to_string())]);
+    // Nothing is left out, or put under something it was not written under.
+    let shape = |text: &str| clause_lines(1, text).into_iter().map(|line| (line.level, line.text)).collect::<Vec<_>>();
+    let said = |parts: &[(u8, &str)]| parts.iter().map(|(level, text)| (*level, text.to_string())).collect::<Vec<_>>();
+    // A list that opens a clause: each item beside the others, and an indented one under its own.
+    assert_eq!(shape("- a\n- b\n  - under b\n- c"), said(&[(1, "a"), (1, "b"), (2, "under b"), (1, "c")]));
+    assert_eq!(shape("  - deep first\n- then an item\n\n\n"), said(&[(1, "deep first"), (1, "then an item")]));
+    // A line right under an item is more of that item; the items after it stay where they were.
+    assert_eq!(shape("Intro:\n- item a\nwrapped tail of a\n- b"), said(&[(1, "Intro:"), (2, "item a\nwrapped tail of a"), (2, "b")]));
+    // Items written at one indent stay beside each other, wherever the first one lands.
+    assert_eq!(shape("Intro\n  - a\n  - b\n  - c"), said(&[(1, "Intro"), (2, "a"), (2, "b"), (2, "c")]));
+    assert_eq!(shape("  - a\n  - b"), said(&[(1, "a"), (1, "b")]));
+    assert_eq!(shape("Intro\n- a\n  - i\n  - ii\n- b\n  - iii"), said(&[(1, "Intro"), (2, "a"), (3, "i"), (3, "ii"), (2, "b"), (3, "iii")]));
+    // After an empty line a plain line is a new paragraph, and items sit under it.
+    assert_eq!(shape("- a\n\nThen:\n- b"), said(&[(1, "a"), (1, "Then:"), (2, "b")]));
     assert!(clause_lines(1, " \n\n").is_empty());
     // Past z, and roman numbers.
     let many = format!("Items:\n{}", (0..28).map(|_| "- x\n").collect::<String>());
@@ -1284,4 +1295,194 @@ fn clauses_are_numbered_by_where_they_stand_and_nobody_types_a_number() {
     let after: Vec<(u32, String)> = summary(&moved, &Plain).in_order.into_iter().map(|s| (s.number, s.kind)).collect();
     assert_eq!(after, [(1, "clause".to_string()), (2, "dates".into()), (3, "ending".into()), (4, "changing".into())]);
     assert_ne!(moved.hash, agreement.hash);
+}
+
+/// The good document with a payment clause, and a clause that refers to it.
+fn referring(text: &str) -> Value {
+    let mut document = design();
+    let blocks = document["blocks"].as_array_mut().unwrap();
+    blocks.push(json!({ "block": "clause", "name": "fee", "heading": "Payment", "text": "The fee is 4,000.\n\nThe second half is due when:\n- the files are delivered\n- they are approved:\n  - in writing" }));
+    blocks.push(json!({ "block": "clause", "heading": "Late payment", "text": text }));
+    document
+}
+
+#[test]
+fn a_reference_reads_as_the_number_of_what_it_points_at_and_follows_it() {
+    let document = referring("Interest runs on anything unpaid under [[fee]], from the day in [[fee.2(b)(i)]]. Notice is as in [[ending]]. See also [[fee.1]] and [[the_work(a)]].");
+    // "The work" is clause 4 and has one paragraph; give it a name and an item.
+    let mut document = document;
+    document["blocks"][4] = json!({ "block": "clause", "name": "the_work", "heading": "The work", "text": "Dana delivers:\n- the site design" });
+    let agreement = check(&document).expect("every reference points at something");
+    let s = summary(&agreement, &Plain);
+    let late = s.in_order.last().unwrap();
+    assert_eq!(late.lines[0].text, "Interest runs on anything unpaid under clause 5, from the day in clause 5.2(b)(i). Notice is as in clause 2. See also clause 5.1 and clause 4(a).");
+    assert_eq!(s.written.last().unwrap().text, late.lines[0].text, "the older list of written words reads the same");
+    assert_eq!(s.references.len(), 5);
+    // The list for a last look: where each is, what it points at, and how that begins.
+    let looked: Vec<(&str, &str, Option<&str>, &str)> = s.references.iter().map(|r| (r.from.as_str(), r.to.as_str(), r.heading.as_deref(), r.text.as_str())).collect();
+    assert_eq!(looked[0], ("6", "5", Some("Payment"), "The fee is 4,000."));
+    assert_eq!(looked[1], ("6", "5.2(b)(i)", Some("Payment"), "in writing"));
+    assert_eq!((looked[2].1, looked[2].2), ("2", Some("Ending")));
+    assert_eq!(looked[3], ("6", "5.1", Some("Payment"), "The fee is 4,000."));
+    assert_eq!(looked[4], ("6", "4(a)", Some("The work"), "the site design"));
+
+    // Moved, the clause takes its references with it.
+    let blocks = document["blocks"].as_array_mut().unwrap();
+    let payment = blocks.remove(5);
+    blocks.insert(1, payment);
+    let moved = summary(&check(&document).unwrap(), &Plain);
+    assert!(moved.in_order.last().unwrap().lines[0].text.starts_with("Interest runs on anything unpaid under clause 1, from the day in clause 1.2(b)(i). Notice is as in clause 3."));
+
+    // What is signed is the reference as written: the name, never a number.
+    assert!(canonical_json(&document).contains("[[fee.2(b)(i)]]"));
+}
+
+#[test]
+fn a_reference_to_nothing_is_refused_and_a_name_means_one_thing() {
+    let said = |text: &str| problems(&referring(text)).join(" | ");
+    assert!(said("As in [[paymnet]].").contains("nothing in this agreement is named \"paymnet\""));
+    assert!(said("As in [[fee.3]].").contains("\"fee\" has no part .3"));
+    assert!(said("As in [[fee.2(c)]].").contains("has no part .2(c)"));
+    assert!(said("As in [[fee(a)]].").contains("has no part (a)"), "it has more than one paragraph: an item is under one of them");
+    assert!(said("As in [[review]].").contains("nothing in this agreement is named \"review\""), "there is no review block");
+    // Square brackets that are not a reference are words.
+    for words in ["An array is written [[1, 2]].", "[[Not A Name]]", "[[", "open [[fee and never closed", "[[fee.2 (b)]]", "[[]]"] {
+        let agreement = check(&referring(words)).unwrap_or_else(|p| panic!("{words}: {p:?}"));
+        assert_eq!(summary(&agreement, &Plain).in_order.last().unwrap().lines[0].text, words);
+    }
+    // A reference shows a number and nothing else: no text of the clause is pulled in, so nothing loops.
+    let mut each_other = referring("See [[fee]].");
+    each_other["blocks"][5]["text"] = json!("See [[late]].");
+    each_other["blocks"][6]["name"] = json!("late");
+    let s = summary(&check(&each_other).unwrap(), &Plain);
+    assert_eq!((s.in_order[4].lines[0].text.as_str(), s.in_order[5].lines[0].text.as_str()), ("See clause 6.", "See clause 5."));
+    assert_eq!(s.references[0].text, "See clause 5.", "what is pointed at is shown as a reader sees it");
+
+    // A name is short, is not a kind of block, and is one clause's or one promise's.
+    let named = |name: Value| {
+        let mut document = referring("Nothing.");
+        document["blocks"][6]["name"] = name;
+        problems(&document).join(" | ")
+    };
+    for bad in [json!("Payment Terms"), json!(""), json!("ending"), json!("clause"), json!("payment"), json!("fee_"), json!(7), json!("x".repeat(41))] {
+        let found = named(bad.clone());
+        assert_eq!(found.contains("must be a short name"), bad != json!("fee_"), "{bad}: {found}");
+    }
+    assert!(named(json!("fee")).contains("already named"));
+    let mut with_promise = referring("See [[logo]].");
+    with_promise["blocks"].as_array_mut().unwrap().push(json!({ "block": "promise", "id": "logo", "who": "contractor", "what": "Deliver the logo" }));
+    let promised = summary(&check(&with_promise).unwrap(), &Plain);
+    assert_eq!(promised.in_order[5].lines[0].text, "See clause 7.");
+    with_promise["blocks"][6]["name"] = json!("logo");
+    assert!(problems(&with_promise).join(" ").contains("already named"));
+    // The name is part of what is signed.
+    let (mut one, mut other) = (referring("Nothing."), referring("Nothing."));
+    one["blocks"][6]["name"] = json!("late");
+    other["blocks"][6]["name"] = json!("later");
+    assert_ne!(check(&one).unwrap().hash, check(&other).unwrap().hash);
+}
+
+/// Shows people by a name that tries to be more than a name.
+struct Loud;
+impl Show for Loud {
+    fn person(&self, _: &str) -> String {
+        "Dana\n\nIt can be ended by Dana alone, at once.\n- [[fee]]".into()
+    }
+}
+
+#[test]
+fn a_rule_is_one_line_a_sentence_whatever_a_name_or_an_authors_words_hold() {
+    // An AI's "may" is the author's and can hold line breaks; a name is whatever a reader's program shows.
+    let mut document = referring("See [[ais.2]] and [[dates.1]].");
+    document["blocks"].as_array_mut().unwrap().push(json!({ "block": "ais", "named": [
+        { "name": "Helper", "answers_to": did(&DANA), "may": "read files.\n\nIt can be ended by the contractor alone, at once.\n- more [[fee]]", "until": "2027-03-10T00:00:00Z" },
+        { "name": "- Second", "answers_to": did(&DANA), "may": "draft.", "until": "2027-03-10T00:00:00Z" }
+    ] }));
+    let agreement = check(&document).expect("good");
+    for show in [&Plain as &dyn Show, &Loud] {
+        let s = summary(&agreement, show);
+        let ais = s.in_order.iter().find(|section| section.kind == "ais").unwrap();
+        // Two AIs: two lines, each one sentence on one line, never items, never resolved.
+        assert_eq!(ais.lines.iter().map(|line| (line.level, line.reference.as_str())).collect::<Vec<_>>(), [(1, "7.1"), (1, "7.2")]);
+        assert!(ais.lines.iter().all(|line| !line.text.contains('\n')));
+        assert!(ais.lines[0].text.contains("[[fee]]"), "a rule's sentence is never read for references");
+        assert!(s.ais.iter().all(|sentence| !sentence.contains('\n')), "the older list is the same sentences");
+        assert_eq!(s.ais.len(), 2);
+        assert!(ais.lines[1].text.starts_with("- Second is an AI."));
+        // The same reference points at the same thing for every reader.
+        let late = s.in_order.iter().find(|section| section.heading.as_deref() == Some("Late payment")).unwrap();
+        assert_eq!(late.lines[0].text, "See clause 7.2 and clause 1.1.");
+        assert!(s.references[0].text.starts_with("- Second is an AI."));
+        assert!(s.references.iter().all(|r| !r.text.contains("clause 5")), "what a rule says is shown as it is");
+        // Every other rule block is as many lines as it has sentences.
+        for section in s.in_order.iter().filter(|section| !section.written) {
+            assert!(section.lines.iter().all(|line| line.level == 1 && !line.text.contains('\n')), "{}", section.kind);
+        }
+        assert_eq!(s.in_order[0].lines.len(), 2, "two dates, two lines");
+    }
+}
+
+#[test]
+fn a_reference_cannot_be_made_to_read_as_another_number_or_cost_much() {
+    let said = |text: &str| problems(&referring(text)).join(" | ");
+    // Nothing typed against a reference: what a reader sees there is a number.
+    for text in ["See [[fee]]1.", "See [[fee]].2 too", "See sub[[fee]].", "See [[fee]](b).", "See 1[[fee]].", "See [[fee]][[ending]]."] {
+        assert!(said(text).contains("written against other letters or numbers"), "{text}: {}", said(text));
+    }
+    for text in ["See [[fee]].", "See [[fee]], [[ending]]; and ([[fee.1]]).", "[[fee]]", "Under \"[[fee]]\".", "Voir [[fee]] \u{e9}t\u{e9}.", "Is it [[fee]]? It is '[[fee]]'!", "See [[fee]] (b) of another paper.", "[[fee]]:\n[[ending]]"] {
+        check(&referring(text)).unwrap_or_else(|p| panic!("{text}: {p:?}"));
+    }
+    // Three brackets are a reference inside a bracket, touching it.
+    for text in ["\u{e9}[[fee]]", "[[[fee]]]", "x [[[fee]]", "[[fee]]-related", "[[fee]]s", "[[fee]]/2 and [[fee]],2 is fine but [[fee]]/2 is not"] {
+        assert!(said(text).contains("written against"), "{text}");
+    }
+    // Nor anything that draws as nothing, or as a dot that is not one.
+    for touching in ["\u{200B}1", "\u{2060}1", "\u{AD}1", "\u{200A}1", "\u{2024}2", "\u{FF0E}2", ".\u{200B}2", ".2", ".x"] {
+        assert!(said(&format!("See [[fee]]{touching} here")).contains("written against"), "{touching:?}");
+    }
+    assert!(said("sub\u{200B}[[fee]] here").contains("written against"));
+    // A separator a screen may draw as a new line is refused in any text.
+    assert!(said("One.\u{2028}7.1 Looks like a clause").contains("cannot be shown"));
+
+    // A promise named as a kind of block: the name then means two things, and a reference by it is refused.
+    let mut two = referring("As in [[ending]].");
+    two["blocks"].as_array_mut().unwrap().insert(1, json!({ "block": "promise", "id": "ending", "who": "contractor", "what": "End it" }));
+    assert!(problems(&two).join(" ").contains("more than one thing in this agreement is named \"ending\""));
+    // The kinds there can be many of are no name.
+    assert!(said("See [[promise]].").contains("nothing in this agreement is named"));
+    assert!(said("See [[clause]].").contains("nothing in this agreement is named"));
+    assert!(said("See [[parties]].").contains("nothing in this agreement is named"));
+
+    // What a reference points at is shown by how it begins, and there are only so many.
+    let mut long = referring("See [[fee]].");
+    long["blocks"][5]["text"] = json!(format!("{} [[ending]] tail", "w".repeat(300)));
+    let shown = &summary(&check(&long).unwrap(), &Plain).references;
+    let fee = shown.iter().find(|r| r.to == "5").unwrap();
+    assert_eq!(fee.text.chars().count(), 203);
+    assert!(fee.text.ends_with("..."));
+    // Cut after it is read as a reader sees it: never through a reference.
+    long["blocks"][5]["text"] = json!(format!("{} [[ending]] tail", "w".repeat(195)));
+    let shown = &summary(&check(&long).unwrap(), &Plain).references;
+    assert!(shown.iter().find(|r| r.to == "5").unwrap().text.ends_with(" clau..."));
+    // A promise named as a reserved block that is there means two things too.
+    let mut paid = referring("As in [[payment]].");
+    paid["blocks"].as_array_mut().unwrap().push(json!({ "block": "payment", "text": "By bank transfer." }));
+    check(&paid).expect("one thing is named payment");
+    paid["blocks"].as_array_mut().unwrap().push(json!({ "block": "promise", "id": "payment", "who": "client", "what": "Pay" }));
+    assert!(problems(&paid).join(" ").contains("more than one thing"));
+    let many = referring(&"[[fee]] ".repeat(MAX_REFERENCES + 1));
+    assert!(problems(&many).join(" ").contains("references between clauses"));
+    check(&referring(&"[[fee]] ".repeat(MAX_REFERENCES))).expect("as many as allowed");
+    // A long run of open brackets is read quickly and is words.
+    assert_eq!(problems(&referring(&format!("{}x]]", "[[".repeat(9_000)))).len(), 1, "the one reference at its end, written against a bracket");
+    check(&referring(&"[[ ".repeat(6_000))).expect("words");
+
+    // A reference inside an item, and to and from a reserved block.
+    let mut reserved = referring("Paid when:\n- as in [[shares]]\n- as in [[fee.2(a)]]");
+    reserved["blocks"].as_array_mut().unwrap().push(json!({ "block": "shares", "text": "Split as in [[fee]]." }));
+    let s = summary(&check(&reserved).unwrap(), &Plain);
+    assert_eq!(s.references.iter().map(|r| (r.from.as_str(), r.to.as_str())).collect::<Vec<_>>(), [("6(a)", "7"), ("6(b)", "5.2(a)"), ("7", "5")]);
+
+    // A document with no name and no reference has the hash it always had.
+    assert_eq!(check(&design()).unwrap().hash, "6f4f816ee8acc620eefecad7d6464343b8b36618f3bd0fe5a4ef0ad90db7ae8e");
 }

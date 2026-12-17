@@ -24,6 +24,10 @@ pub const MAX_COVER: u64 = 1000;
 /// Each carries its sentence in `text`; nothing in it is enforced yet.
 pub const RESERVED_BLOCKS: [&str; 5] = ["roles", "who_may", "keeping", "payment", "shares"];
 
+/// The kinds of block that are not reserved ones. A block there is only
+/// one of can be referred to by its kind: `[[ending]]`.
+pub const BLOCK_KINDS: [&str; 9] = ["parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause"];
+
 /// A promise's name, as the records about it carry it.
 pub fn promise_id_ok(id: &str) -> bool {
     (1..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
@@ -175,7 +179,11 @@ pub enum Block {
     Witnesses { who: Vec<String> },
     Ending { who: Who, notice_days: u32 },
     Changing { who: Who, to_tighten: Option<Who> },
-    Clause { heading: Option<String>, text: String },
+    /// Written words. `name` is a short name other clauses refer to it by
+    /// (`[[name]]` in their text, see `summary::clause_lines`); a reader
+    /// shows the clause's number in its place, so a reference follows the
+    /// clause wherever it is moved.
+    Clause { name: Option<String>, heading: Option<String>, text: String },
     /// One thing a party is to do for another: who does it, for whom, what
     /// in one line, and by when. Recorded, not enforced: the one who
     /// promised says when it is done and the other says it was received
@@ -362,7 +370,9 @@ pub fn text_problem(text: &str, max: usize, lines: bool) -> Option<String> {
         return Some(format!("is longer than {max} characters"));
     }
     for c in text.chars() {
-        let hidden = matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        // Direction overrides, and the two separators a screen may draw as
+        // a new line where this format sees none.
+        let hidden = matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}');
         let control = c.is_control() && !(lines && (c == '\n' || c == '\t'));
         if hidden || control {
             return Some(format!("holds a character that cannot be shown (U+{:04X}); remove it", c as u32));
@@ -687,9 +697,17 @@ impl Reader<'_> {
                 Block::Promise { id, who, to, what, by }
             }
             "clause" => {
-                self.unknown(map, at, &["block", "heading", "text"]);
+                self.unknown(map, at, &["block", "name", "heading", "text"]);
                 let heading = self.text(map, at, "heading", MAX_TITLE, false, false);
-                Block::Clause { heading, text: self.text(map, at, "text", MAX_CLAUSE, true, true).unwrap_or_default() }
+                let name = match map.get("name") {
+                    None => None,
+                    Some(Value::String(name)) if promise_id_ok(name) && !BLOCK_KINDS.contains(&name.as_str()) && !RESERVED_BLOCKS.contains(&name.as_str()) => Some(name.clone()),
+                    Some(_) => {
+                        self.say(here(at, "name"), "must be a short name other clauses can refer to this one by: 1 to 40 of a to z, 0 to 9 and _, and not the name of a kind of block.");
+                        None
+                    }
+                };
+                Block::Clause { name, heading, text: self.text(map, at, "text", MAX_CLAUSE, true, true).unwrap_or_default() }
             }
             reserved if RESERVED_BLOCKS.contains(&reserved) => {
                 self.unknown(map, at, &["block", "text", "custom"]);
@@ -864,6 +882,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
     };
     let (mut has_words, mut has_rules) = (false, false);
     let mut promise_ids: Vec<String> = Vec::new();
+    let mut clause_names: Vec<String> = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         // The place of this block in the document as written: blocks that
         // were refused are not in the list, so count by kind instead.
@@ -879,6 +898,12 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
             Block::Changing { .. } => "the changing block".into(),
             Block::Reserved { kind, .. } => format!("the {kind} block"),
         };
+        if let Block::Clause { name: Some(name), .. } = block {
+            if clause_names.contains(name) || blocks.iter().any(|other| matches!(other, Block::Promise { id, .. } if id == name)) {
+                r.say(format!("{at}.name"), format!("is \"{name}\", which another clause or a promise is already named. A name refers to one thing."));
+            }
+            clause_names.push(name.clone());
+        }
         match block {
             Block::Clause { .. } | Block::Reserved { .. } => has_words = true,
             Block::Parties { signing_order, .. } => {
@@ -1057,7 +1082,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
         return Err(problems);
     }
     let invite_scopes = blocks_people(document).into_iter().filter(|who| did_key(who) != made_by.as_deref().and_then(did_key)).filter_map(|who| invite_scope(document, &who)).collect();
-    Ok(Agreement {
+    let agreement = Agreement {
         invite_scopes,
         hash: hash(document),
         title,
@@ -1073,7 +1098,13 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
         replaces,
         written_by_program,
         has_custom,
-    })
+    };
+    // Every reference in the written words points at something that is there.
+    let unmet = crate::summary::reference_problems(&agreement);
+    if !unmet.is_empty() {
+        return Err(unmet);
+    }
+    Ok(agreement)
 }
 
 /// Every identity named as a party, as the document spells them.
