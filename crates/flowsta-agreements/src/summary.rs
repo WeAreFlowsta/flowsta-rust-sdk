@@ -106,7 +106,11 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
 
     for (role, holders) in agreement.roles() {
         let names: Vec<String> = holders.iter().map(|p| party(p, show)).collect();
-        s.enforced.push(format!("{role}: {}.", list(&names)));
+        // The role as it is read, not as the file spells it: "Big party".
+        let read = role.replace('_', " ");
+        let mut letters = read.chars();
+        let read = letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
+        s.enforced.push(format!("{read}: {}.", list(&names)));
     }
     let count = agreement.parties().len();
     s.enforced.push(if count == 1 { "It is in force once that party has signed.".into() } else { format!("It is in force once all {count} parties have signed.") });
