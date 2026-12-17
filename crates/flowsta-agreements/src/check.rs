@@ -26,7 +26,7 @@ pub const RESERVED_BLOCKS: [&str; 5] = ["roles", "who_may", "keeping", "payment"
 
 /// The kinds of block that are not reserved ones. A block there is only
 /// one of can be referred to by its kind: `[[ending]]`.
-pub const BLOCK_KINDS: [&str; 9] = ["parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause"];
+pub const BLOCK_KINDS: [&str; 10] = ["parties", "dates", "ending", "changing", "review", "witnesses", "ais", "promise", "clause", "table"];
 
 /// A promise's name, as the records about it carry it.
 pub fn promise_id_ok(id: &str) -> bool {
@@ -184,6 +184,9 @@ pub enum Block {
     /// shows the clause's number in its place, so a reference follows the
     /// clause wherever it is moved.
     Clause { name: Option<String>, heading: Option<String>, text: String },
+    /// A table of plain words: a payment schedule, a price list. The
+    /// author's own, like a clause. Every row has the same number of cells.
+    Table { name: Option<String>, heading: Option<String>, header: bool, rows: Vec<Vec<String>> },
     /// One thing a party is to do for another: who does it, for whom, what
     /// in one line, and by when. Recorded, not enforced: the one who
     /// promised says when it is done and the other says it was received
@@ -192,6 +195,24 @@ pub enum Block {
     /// A block this version keeps a place for and does not enforce.
     Reserved { kind: String, text: String },
 }
+
+/// A term the agreement defines: the words, and the clause that says
+/// what they mean. A reader marks each use of the term and can show the
+/// defining words beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefinedTerm {
+    pub term: String,
+    /// Where it is defined, as a reference is written without its
+    /// brackets: a clause's name, with a part when it has one ("fee.2(a)").
+    pub defined_in: String,
+}
+
+/// The most terms one agreement defines.
+pub const MAX_TERMS: usize = 200;
+/// The most rows and columns of one table, and characters in one cell.
+pub const MAX_TABLE_ROWS: usize = 100;
+pub const MAX_TABLE_COLUMNS: usize = 8;
+pub const MAX_CELL: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
@@ -226,6 +247,8 @@ pub struct Agreement {
     pub open_until: Option<Moment>,
     pub public: Public,
     pub blocks: Vec<Block>,
+    /// The terms it defines, in the order written.
+    pub terms: Vec<DefinedTerm>,
     pub if_words_and_rules_disagree: Option<Wins>,
     /// True when the document says an attached file wins over its own clauses.
     pub attachment_wins: bool,
@@ -425,6 +448,18 @@ impl Reader<'_> {
             },
             Some(_) => {
                 self.say(here(at, key), "must be text, in quotes.");
+                None
+            }
+        }
+    }
+
+    /// The short name a clause or a table is referred to by, when it has one.
+    fn block_name(&mut self, map: &Map<String, Value>, at: &str) -> Option<String> {
+        match map.get("name") {
+            None => None,
+            Some(Value::String(name)) if promise_id_ok(name) && !BLOCK_KINDS.contains(&name.as_str()) && !RESERVED_BLOCKS.contains(&name.as_str()) => Some(name.clone()),
+            Some(_) => {
+                self.say(here(at, "name"), "must be a short name other clauses can refer to this one by: 1 to 40 of a to z, 0 to 9 and _, and not the name of a kind of block.");
                 None
             }
         }
@@ -706,15 +741,57 @@ impl Reader<'_> {
             "clause" => {
                 self.unknown(map, at, &["block", "name", "heading", "text"]);
                 let heading = self.text(map, at, "heading", MAX_TITLE, false, false);
-                let name = match map.get("name") {
-                    None => None,
-                    Some(Value::String(name)) if promise_id_ok(name) && !BLOCK_KINDS.contains(&name.as_str()) && !RESERVED_BLOCKS.contains(&name.as_str()) => Some(name.clone()),
+                let name = self.block_name(map, at);
+                Block::Clause { name, heading, text: self.text(map, at, "text", MAX_CLAUSE, true, true).unwrap_or_default() }
+            }
+            "table" => {
+                self.unknown(map, at, &["block", "name", "heading", "header", "rows"]);
+                let heading = self.text(map, at, "heading", MAX_TITLE, false, false);
+                let name = self.block_name(map, at);
+                let header = match map.get("header") {
+                    None => false,
+                    Some(Value::Bool(header)) => *header,
                     Some(_) => {
-                        self.say(here(at, "name"), "must be a short name other clauses can refer to this one by: 1 to 40 of a to z, 0 to 9 and _, and not the name of a kind of block.");
-                        None
+                        self.say(here(at, "header"), "must be true or false: whether the first row names the columns.");
+                        false
                     }
                 };
-                Block::Clause { name, heading, text: self.text(map, at, "text", MAX_CLAUSE, true, true).unwrap_or_default() }
+                let mut rows: Vec<Vec<String>> = Vec::new();
+                match map.get("rows").and_then(Value::as_array) {
+                    Some(items) if (1..=MAX_TABLE_ROWS).contains(&items.len()) => {
+                        for (i, item) in items.iter().enumerate() {
+                            let row_at = format!("{at}.rows[{i}]");
+                            let Some(cells) = item.as_array().filter(|cells| (1..=MAX_TABLE_COLUMNS).contains(&cells.len())) else {
+                                self.say(row_at, format!("must be a row of 1 to {MAX_TABLE_COLUMNS} cells, each of them text."));
+                                continue;
+                            };
+                            let mut row = Vec::new();
+                            for (c, cell) in cells.iter().enumerate() {
+                                match cell {
+                                    // An empty cell is a cell: a table has them.
+                                    Value::String(text) if text.is_empty() => row.push(String::new()),
+                                    Value::String(text) => match text_problem(text, MAX_CELL, false) {
+                                        Some(why) => self.say(format!("{row_at}[{c}]"), why),
+                                        None => row.push(text.clone()),
+                                    },
+                                    _ => self.say(format!("{row_at}[{c}]"), "must be text, in quotes. A number is written as text too."),
+                                }
+                            }
+                            if row.len() == cells.len() {
+                                if rows.first().is_some_and(|first| first.len() != row.len()) {
+                                    self.say(row_at, format!("has {} cells and the first row has {}. Every row of a table has the same number.", row.len(), rows[0].len()));
+                                } else {
+                                    rows.push(row);
+                                }
+                            }
+                        }
+                        if rows.iter().all(|row| row.iter().all(|cell| cell.trim().is_empty())) {
+                            self.say(here(at, "rows"), "has nothing written in it.");
+                        }
+                    }
+                    _ => self.say(here(at, "rows"), format!("must be a list of 1 to {MAX_TABLE_ROWS} rows, each a list of cells.")),
+                }
+                Block::Table { name, heading, header, rows }
             }
             reserved if RESERVED_BLOCKS.contains(&reserved) => {
                 self.unknown(map, at, &["block", "text", "custom"]);
@@ -725,7 +802,7 @@ impl Reader<'_> {
                 Block::Reserved { kind: reserved.to_string(), text }
             }
             other => {
-                self.say(here(at, "block"), format!("\"{other}\" is not a block of this format. The blocks are: parties, dates, ending, changing, review, witnesses, ais, promise, clause. Anything written goes in a clause."));
+                self.say(here(at, "block"), format!("\"{other}\" is not a block of this format. The blocks are: parties, dates, ending, changing, review, witnesses, ais, promise, clause, table. Anything written goes in a clause."));
                 return None;
             }
         })
@@ -754,7 +831,7 @@ fn numbers(v: &Value, at: &str, reader: &mut Reader<'_>) {
     }
 }
 
-const TOP: [&str; 14] = [
+const TOP: [&str; 15] = [
     "format",
     "title",
     "made_by",
@@ -765,6 +842,7 @@ const TOP: [&str; 14] = [
     "if_words_and_rules_disagree",
     "if_document_and_attachment_disagree",
     "attachments",
+    "terms",
     "cover",
     "replaces",
     "written_by",
@@ -826,7 +904,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
                 let at = format!("blocks[{i}]");
                 if let Some(block) = r.block(item, &at) {
                     let once = match &block {
-                        Block::Clause { .. } | Block::Promise { .. } => None,
+                        Block::Clause { .. } | Block::Table { .. } | Block::Promise { .. } => None,
                         Block::Reserved { kind, .. } => Some(kind.clone()),
                         Block::Parties { .. } => Some("parties".into()),
                         Block::Ais { .. } => Some("ais".into()),
@@ -894,7 +972,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
         // The place of this block in the document as written: blocks that
         // were refused are not in the list, so count by kind instead.
         let at = match block {
-            Block::Clause { .. } => format!("blocks[{i}]"),
+            Block::Clause { .. } | Block::Table { .. } => format!("blocks[{i}]"),
             Block::Promise { id, .. } => format!("the promise \"{id}\""),
             Block::Parties { .. } => "the parties block".into(),
             Block::Ais { .. } => "the ais block".into(),
@@ -905,14 +983,14 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
             Block::Changing { .. } => "the changing block".into(),
             Block::Reserved { kind, .. } => format!("the {kind} block"),
         };
-        if let Block::Clause { name: Some(name), .. } = block {
+        if let Block::Clause { name: Some(name), .. } | Block::Table { name: Some(name), .. } = block {
             if clause_names.contains(name) || blocks.iter().any(|other| matches!(other, Block::Promise { id, .. } if id == name)) {
                 r.say(format!("{at}.name"), format!("is \"{name}\", which another clause or a promise is already named. A name refers to one thing."));
             }
             clause_names.push(name.clone());
         }
         match block {
-            Block::Clause { .. } | Block::Reserved { .. } => has_words = true,
+            Block::Clause { .. } | Block::Table { .. } | Block::Reserved { .. } => has_words = true,
             Block::Parties { signing_order, .. } => {
                 for role in signing_order {
                     if !parties.iter().any(|(name, _)| name == role) {
@@ -979,6 +1057,39 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
                 r.say("the witnesses block", "lists an AI. A witness is a person.");
             }
         }
+    }
+
+    let mut terms: Vec<DefinedTerm> = Vec::new();
+    match map.get("terms") {
+        None => {}
+        Some(Value::Array(items)) if items.len() <= MAX_TERMS => {
+            for (i, item) in items.iter().enumerate() {
+                let at = format!("terms[{i}]");
+                let Some(entry) = item.as_object() else {
+                    r.say(at, "must be an object: {\"term\": the words, \"defined_in\": the name of the clause that says what they mean}.");
+                    continue;
+                };
+                r.unknown(entry, &at, &["term", "defined_in"]);
+                let term = r.text(entry, &at, "term", 100, false, true);
+                let defined_in = match entry.get("defined_in").and_then(Value::as_str) {
+                    Some(place) if (1..=81).contains(&place.len()) => Some(place.to_string()),
+                    _ => {
+                        r.say(here(&at, "defined_in"), "must be the name of the clause that says what the term means, with a part when it has one: \"fee\" or \"fee.2(a)\".");
+                        None
+                    }
+                };
+                if let (Some(term), Some(defined_in)) = (term, defined_in) {
+                    if term.trim() != term || term.chars().count() < 2 || !term.chars().any(char::is_alphanumeric) || term.contains(['*', '[', ']']) {
+                        r.say(here(&at, "term"), "must be the term's own words, at least two characters, with no space around them and no * or square bracket.");
+                    } else if terms.iter().any(|known| known.term.to_lowercase() == term.to_lowercase()) {
+                        r.say(at, format!("defines \"{term}\" a second time. A term means one thing."));
+                    } else {
+                        terms.push(DefinedTerm { term, defined_in });
+                    }
+                }
+            }
+        }
+        Some(_) => r.say("terms", format!("must be a list of up to {MAX_TERMS} defined terms.")),
     }
 
     let mut attachments: Vec<Attachment> = Vec::new();
@@ -1109,13 +1220,16 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
         if_words_and_rules_disagree,
         attachment_wins,
         attachments,
+        terms,
         cover,
         replaces,
         written_by_program,
         has_custom,
     };
     // Every reference in the written words points at something that is there.
-    let unmet = crate::summary::reference_problems(&agreement);
+    let mut unmet = crate::summary::reference_problems(&agreement);
+    // And every defined term is defined where it says.
+    unmet.extend(crate::summary::term_problems(&agreement));
     if !unmet.is_empty() {
         return Err(unmet);
     }

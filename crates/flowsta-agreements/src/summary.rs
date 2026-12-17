@@ -61,6 +61,8 @@ pub struct Summary {
     /// Every reference one clause makes to another, for a last look
     /// before sending: where it is, what it points at, and how that begins.
     pub references: Vec<Referred>,
+    /// The terms the agreement defines, with where and how often each is used.
+    pub terms: Vec<TermShown>,
     /// Attached files, by name and hash.
     pub attachments: Vec<(String, String)>,
     /// Things a reader should know about the document itself.
@@ -85,6 +87,55 @@ pub struct Section {
     /// library's sentence for a rule it reads from the block.
     pub written: bool,
     pub lines: Vec<Line>,
+    /// For a table block: its rows of cells, as plain words.
+    pub table: Option<TableShown>,
+}
+
+/// A table as it is shown: rows of cells, the first naming the columns
+/// when `header` is true.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableShown {
+    pub header: bool,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// A run of a line's words that is shown one way.
+///
+/// In an author's words, `**words**` are bold and `*words*` are italic:
+/// the mark opens against a word and closes against one, on the same
+/// line, and a mark with no partner is shown as it was typed. A reference
+/// is its own piece, so a program can show what is a real link and what
+/// is a number someone typed. A use of a defined term is its own piece
+/// too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// For a reference: the part it points at, "3.2(a)".
+    pub refers_to: Option<String>,
+    /// For a use of a defined term: the term as it is defined.
+    pub term: Option<String>,
+}
+
+impl Piece {
+    fn plain(text: impl Into<String>) -> Piece {
+        Piece { text: text.into(), bold: false, italic: false, refers_to: None, term: None }
+    }
+}
+
+/// A defined term as a reader is shown it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermShown {
+    pub term: String,
+    /// The part that defines it: "3.1".
+    pub defined_at: String,
+    /// The heading of the clause that defines it, when it has one.
+    pub heading: Option<String>,
+    /// How the defining words begin.
+    pub text: String,
+    /// How many times it is used outside the part that defines it.
+    pub uses: usize,
 }
 
 /// One numbered part of a clause.
@@ -98,7 +149,11 @@ pub struct Line {
     pub number: String,
     /// The whole reference: "3.2(a)(i)". For the only paragraph, "3".
     pub reference: String,
+    /// The words as plain text: marks for bold and italic taken out, and
+    /// each reference as the number it points at.
     pub text: String,
+    /// The same words in pieces, each shown one way. Joined, they are `text`.
+    pub pieces: Vec<Piece>,
 }
 
 /// One reference in the written words, as it resolves.
@@ -153,7 +208,7 @@ pub fn references_in(text: &str) -> Vec<(std::ops::Range<usize>, &str, &str)> {
 }
 
 /// What blocks can be referred to by, and the clause each became.
-fn target<'a>(names: &[(String, usize)], sections: &'a [Section], name: &str, tail: &str) -> Option<(&'a Section, &'a Line)> {
+fn target<'a>(names: &[(String, usize)], sections: &'a [Section], name: &str, tail: &str) -> Option<(&'a Section, Option<&'a Line>)> {
     let mut named = names.iter().filter(|(known, _)| known == name);
     let section = &sections[named.next()?.1];
     // A name two things answer to points at neither.
@@ -162,27 +217,197 @@ fn target<'a>(names: &[(String, usize)], sections: &'a [Section], name: &str, ta
     }
     let wanted = format!("{}{tail}", section.number);
     match tail {
-        "" => section.lines.first().map(|line| (section, line)),
-        _ => section.lines.iter().find(|line| line.reference == wanted).map(|line| (section, line)),
+        // The whole clause; a table has no lines and is pointed at whole.
+        "" => Some((section, section.lines.first())),
+        _ => section.lines.iter().find(|line| line.reference == wanted).map(|line| (section, Some(line))),
     }
 }
 
-/// `text` with every reference that resolves written as a reader sees it,
-/// "clause 3.2(a)". One that does not resolve is left as it was written.
-fn resolved(text: &str, names: &[(String, usize)], sections: &[Section], mut each: impl FnMut(&Section, &Line, &str)) -> String {
-    let mut out = String::with_capacity(text.len());
+/// The places in `raw` where `**` and `*` open and close bold and italic:
+/// (where the mark is, and how long: one star italic, two bold, three
+/// both). A mark opens at the start of a word and closes at the end of one,
+/// on one line. Everything else is words and is shown as typed: a mark with
+/// no partner, a star between letters or numbers ("2*3*4"), a star with a
+/// space on each side, and a run of four or more.
+fn emphasis(raw: &str, refs: &[std::ops::Range<usize>]) -> Vec<(usize, usize)> {
+    let bytes = raw.as_bytes();
+    // (place, length, can open, can close)
+    let mut marks: Vec<(usize, usize, bool, bool)> = Vec::new();
     let mut at = 0;
-    for (place, name, tail) in references_in(text) {
-        let Some((section, line)) = target(names, sections, name, tail) else { continue };
-        let to = if tail.is_empty() { section.number.to_string() } else { line.reference.clone() };
-        out.push_str(&text[at..place.start]);
-        out.push_str("clause ");
-        out.push_str(&to);
-        at = place.end;
-        each(section, line, &to);
+    while at < bytes.len() {
+        if bytes[at] != b'*' || refs.iter().any(|r| r.contains(&at)) {
+            at += 1;
+            continue;
+        }
+        let run = bytes[at..].iter().take_while(|c| **c == b'*').count();
+        if run <= 3 {
+            let before = raw[..at].chars().next_back();
+            let after = raw[at + run..].chars().next();
+            let opens = after.is_some_and(|c| !c.is_whitespace()) && !before.is_some_and(char::is_alphanumeric);
+            let closes = before.is_some_and(|c| !c.is_whitespace()) && !after.is_some_and(char::is_alphanumeric);
+            marks.push((at, run, opens, closes));
+        }
+        at += run;
     }
-    out.push_str(&text[at..]);
-    out
+    let mut paired: Vec<(usize, usize)> = Vec::new();
+    for length in [3, 2, 1] {
+        let mut open: Option<usize> = None;
+        for (place, _, can_open, can_close) in marks.iter().filter(|mark| mark.1 == length) {
+            match open {
+                Some(from) if *can_close && !raw[from..*place].contains('\n') && *place > from + length => {
+                    paired.push((from, length));
+                    paired.push((*place, length));
+                    open = None;
+                }
+                _ if *can_open => open = Some(*place),
+                _ => {}
+            }
+        }
+    }
+    paired.sort();
+    paired
+}
+
+/// An author's line in pieces: bold and italic, each reference that
+/// resolves as the number it points at, and each use of a defined term.
+/// `each` is told of every reference.
+fn pieces_of(raw: &str, names: &[(String, usize)], sections: &[Section], terms: &[&str], mut each: impl FnMut(&Section, Option<&Line>, &str)) -> Vec<Piece> {
+    let refs: Vec<(std::ops::Range<usize>, String)> = references_in(raw)
+        .into_iter()
+        .filter_map(|(place, name, tail)| {
+            let (section, line) = target(names, sections, name, tail)?;
+            let to = match line {
+                Some(line) if !tail.is_empty() => line.reference.clone(),
+                _ => section.number.to_string(),
+            };
+            each(section, line, &to);
+            Some((place, to))
+        })
+        .collect();
+    let marks = emphasis(raw, &refs.iter().map(|(place, _)| place.clone()).collect::<Vec<_>>());
+    let mut pieces: Vec<Piece> = Vec::new();
+    let (mut bold, mut italic, mut at) = (false, false, 0);
+    let (mut next_ref, mut next_mark) = (0, 0);
+    let words = |pieces: &mut Vec<Piece>, text: &str, bold: bool, italic: bool| {
+        // Each use of a defined term, as whole words, is its own piece.
+        let mut rest = text;
+        while !rest.is_empty() {
+            let found = terms
+                .iter()
+                .filter_map(|term| {
+                    let mut from = 0;
+                    while let Some(at) = rest[from..].find(term).map(|at| at + from) {
+                        let alone = !rest[..at].chars().next_back().is_some_and(char::is_alphanumeric) && !rest[at + term.len()..].chars().next().is_some_and(char::is_alphanumeric);
+                        if alone {
+                            return Some((at, *term));
+                        }
+                        from = at + rest[at..].chars().next().map_or(1, char::len_utf8);
+                    }
+                    None
+                })
+                // The first one in the text; of two at one place, the longer.
+                .min_by_key(|(at, term)| (*at, std::cmp::Reverse(term.len())));
+            match found {
+                Some((at, term)) => {
+                    if at > 0 {
+                        pieces.push(Piece { bold, italic, ..Piece::plain(&rest[..at]) });
+                    }
+                    pieces.push(Piece { bold, italic, term: Some(term.to_string()), ..Piece::plain(term) });
+                    rest = &rest[at + term.len()..];
+                }
+                None => {
+                    pieces.push(Piece { bold, italic, ..Piece::plain(rest) });
+                    break;
+                }
+            }
+        }
+    };
+    loop {
+        let reference = refs.get(next_ref);
+        let mark = marks.get(next_mark);
+        let stop = match (reference, mark) {
+            (Some((place, _)), Some((mark_at, _))) => place.start.min(*mark_at),
+            (Some((place, _)), None) => place.start,
+            (None, Some((mark_at, _))) => *mark_at,
+            (None, None) => raw.len(),
+        };
+        if stop > at {
+            words(&mut pieces, &raw[at..stop], bold, italic);
+        }
+        match (reference, mark) {
+            (Some((place, to)), _) if place.start == stop => {
+                pieces.push(Piece { bold, italic, refers_to: Some(to.clone()), ..Piece::plain(format!("clause {to}")) });
+                at = place.end;
+                next_ref += 1;
+            }
+            (_, Some((mark_at, length))) if *mark_at == stop => {
+                if *length >= 2 {
+                    bold = !bold
+                }
+                if *length != 2 {
+                    italic = !italic
+                }
+                at = mark_at + length;
+                next_mark += 1;
+            }
+            _ => break,
+        }
+    }
+    pieces
+}
+
+fn joined(pieces: &[Piece]) -> String {
+    pieces.iter().map(|piece| piece.text.as_str()).collect()
+}
+
+/// An author's line as plain words: no marks, references as numbers.
+fn plain_of(raw: &str, names: &[(String, usize)], sections: &[Section]) -> String {
+    joined(&pieces_of(raw, names, sections, &[], |_, _, _| {}))
+}
+
+/// A table's cells in words, for where a table is spoken of in a line.
+fn table_words(rows: &[Vec<String>]) -> String {
+    rows.iter().map(|row| row.join(" | ")).collect::<Vec<_>>().join("\n")
+}
+
+/// A term's place as it is written, in its name and what follows it.
+fn place_of(defined_in: &str) -> (&str, &str) {
+    let name_len = defined_in.bytes().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_').count();
+    defined_in.split_at(name_len)
+}
+
+/// The words a term's place holds, as they were written.
+fn defining_words(section: &Section, line: Option<&Line>, tail: &str) -> String {
+    match (line, &section.table) {
+        (Some(line), _) if !tail.is_empty() => line.text.clone(),
+        (_, Some(table)) => table_words(&table.rows),
+        _ => section.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"),
+    }
+}
+
+/// The defined terms of a checked document that point at nothing, or at
+/// words that do not hold the term.
+pub(crate) fn term_problems(agreement: &Agreement) -> Vec<Problem> {
+    if agreement.terms.is_empty() {
+        return Vec::new();
+    }
+    let (sections, names) = sections_of(agreement, &Plain);
+    let mut problems = Vec::new();
+    for (i, defined) in agreement.terms.iter().enumerate() {
+        let (name, tail) = place_of(&defined.defined_in);
+        let says = match target(&names, &sections, name, tail) {
+            None => Some(format!("says \"{}\" is defined in \"{}\", and nothing in this agreement is that. Name the clause that says what the term means.", defined.term, defined.defined_in)),
+            Some((section, _)) if !section.written => Some(format!("says \"{}\" is defined in a rule, which nobody wrote. A term is defined in a clause of the author's own words.", defined.term)),
+            Some((section, line)) if !defining_words(section, line, tail).contains(&defined.term) => {
+                Some(format!("says \"{}\" is defined in clause {}, and those words do not hold the term. Write the term there as it is spelled here.", defined.term, line.filter(|_| !tail.is_empty()).map_or(section.number.to_string(), |line| line.reference.clone())))
+            }
+            Some(_) => None,
+        };
+        if let Some(says) = says {
+            problems.push(Problem { at: format!("terms[{i}]"), says });
+        }
+    }
+    problems
 }
 
 /// The references in a checked document's written words that point at
@@ -248,10 +473,18 @@ impl Referred {
 impl Section {
     /// The clause as JSON, the same for every program that shows it.
     pub fn to_value(&self) -> serde_json::Value {
+        let piece = |p: &Piece| serde_json::json!({ "text": p.text, "bold": p.bold, "italic": p.italic, "refers_to": p.refers_to, "term": p.term });
         serde_json::json!({
             "number": self.number, "kind": self.kind, "heading": self.heading, "written": self.written,
-            "lines": self.lines.iter().map(|l| serde_json::json!({ "level": l.level, "number": l.number, "reference": l.reference, "text": l.text })).collect::<Vec<_>>(),
+            "lines": self.lines.iter().map(|l| serde_json::json!({ "level": l.level, "number": l.number, "reference": l.reference, "text": l.text, "pieces": l.pieces.iter().map(piece).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "table": self.table.as_ref().map(|t| serde_json::json!({ "header": t.header, "rows": t.rows })),
         })
+    }
+}
+
+impl TermShown {
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::json!({ "term": self.term, "defined_at": self.defined_at, "heading": self.heading, "text": self.text, "uses": self.uses })
     }
 }
 
@@ -365,19 +598,19 @@ pub fn clause_lines(number: u32, text: &str) -> Vec<Line> {
                 item = 0;
                 let shown = if paragraphs > 1 { format!("{number}.{paragraph}") } else { String::new() };
                 within = if paragraphs > 1 { shown.clone() } else { number.to_string() };
-                Line { level, number: shown, reference: within.clone(), text }
+                Line { level, number: shown, reference: within.clone(), pieces: vec![Piece::plain(text.clone())], text }
             }
             2 => {
                 item += 1;
                 sub = 0;
                 let shown = format!("({})", letters(item));
                 under = format!("{within}{shown}");
-                Line { level, number: shown, reference: under.clone(), text }
+                Line { level, number: shown, reference: under.clone(), pieces: vec![Piece::plain(text.clone())], text }
             }
             _ => {
                 sub += 1;
                 let shown = format!("({})", roman(sub));
-                Line { level, reference: format!("{under}{shown}"), number: shown, text }
+                Line { level, reference: format!("{under}{shown}"), number: shown, pieces: vec![Piece::plain(text.clone())], text }
             }
         })
         .collect()
@@ -419,32 +652,63 @@ fn who(who: &Who, agreement: &Agreement) -> String {
 /// Writes the summary of an agreement.
 pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
     let (mut s, names) = summary_before_references(agreement, show);
-    // References read as the number of what they point at.
+    // The author's words as a reader sees them: bold and italic, each
+    // reference as the number it points at, each use of a defined term.
     let numbered = s.in_order.clone();
+    let terms: Vec<&str> = agreement.terms.iter().map(|defined| defined.term.as_str()).collect();
     let mut references = Vec::new();
     for section in s.in_order.iter_mut().filter(|section| section.written) {
         for line in &mut section.lines {
             let from = line.reference.clone();
-            line.text = resolved(&line.text, &names, &numbered, |to_section, to_line, to| {
+            line.pieces = pieces_of(&line.text, &names, &numbered, &terms, |to_section, to_line, to| {
                 // How what is pointed at begins. An author's words are shown
                 // as a reader sees them; a rule's sentence is left as it is.
-                let whole = if to_section.written { resolved(&to_line.text, &names, &numbered, |_, _, _| {}) } else { to_line.text.clone() };
+                let whole = match (to_line, &to_section.table) {
+                    (Some(to_line), _) if to_section.written => plain_of(&to_line.text, &names, &numbered),
+                    (Some(to_line), _) => to_line.text.clone(),
+                    (None, Some(table)) => table_words(&table.rows),
+                    (None, None) => String::new(),
+                };
                 let begins: String = whole.chars().take(REFERRED_CHARS).collect();
                 let cut = begins.len() < whole.len();
                 references.push(Referred { from: from.clone(), to: to.to_string(), heading: to_section.heading.clone(), text: if cut { format!("{begins}...") } else { begins } })
             });
+            line.text = joined(&line.pieces);
         }
     }
-    for written in &mut s.written {
-        written.text = resolved(&written.text, &names, &numbered, |_, _, _| {});
+    // The older list of written words reads the same; a table's cells are plain words and stay as typed.
+    let tables: Vec<bool> = agreement.blocks.iter().filter(|block| matches!(block, Block::Clause { .. } | Block::Reserved { .. } | Block::Table { .. })).map(|block| matches!(block, Block::Table { .. })).collect();
+    for (written, table) in s.written.iter_mut().zip(tables) {
+        if !table {
+            written.text = written.text.lines().map(|line| plain_of(line, &names, &numbered)).collect::<Vec<_>>().join("\n");
+        }
     }
     s.references = references;
+    // Each defined term: where it is defined, how that begins, and how often it is used elsewhere.
+    for defined in &agreement.terms {
+        let (name, tail) = place_of(&defined.defined_in);
+        let Some((section, line)) = target(&names, &s.in_order, name, tail) else { continue };
+        let part = line.filter(|_| !tail.is_empty());
+        let whole = defining_words(section, line, tail);
+        let begins: String = whole.chars().take(REFERRED_CHARS).collect();
+        let uses_in = |lines: &[Line]| lines.iter().flat_map(|line| &line.pieces).filter(|piece| piece.term.as_deref() == Some(defined.term.as_str())).count();
+        let everywhere: usize = s.in_order.iter().map(|section| uses_in(&section.lines)).sum();
+        let at_home = match part {
+            Some(line) => uses_in(std::slice::from_ref(line)),
+            None => uses_in(&section.lines),
+        };
+        s.terms.push(TermShown { term: defined.term.clone(), defined_at: part.map_or(section.number.to_string(), |line| line.reference.clone()), heading: section.heading.clone(), text: if begins.len() < whole.len() { format!("{begins}...") } else { begins }, uses: everywhere - at_home });
+    }
+    let unused: Vec<String> = s.terms.iter().filter(|shown| shown.uses == 0).map(|shown| format!("\"{}\"", shown.term)).collect();
+    if !unused.is_empty() {
+        s.notes.push(format!("{} {} defined and not used anywhere else.", list(&unused), if unused.len() == 1 { "is" } else { "are" }));
+    }
     s
 }
 
 fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary, Vec<(String, usize)>) {
     let mut names: Vec<(String, usize)> = Vec::new();
-    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), in_order: Vec::new(), references: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
+    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), in_order: Vec::new(), references: Vec::new(), terms: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
     match agreement.if_words_and_rules_disagree {
         Some(Wins::Words) => s.which_wins.push("If the written clauses and the rules disagree, the written clauses win.".into()),
         Some(Wins::Rules) => s.which_wins.push("If the written clauses and the rules disagree, the rules win.".into()),
@@ -518,6 +782,7 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
                 s.promised.push(format!("{said}."));
             }
             Block::Clause { heading, text, .. } => s.written.push(Written { heading: heading.clone(), text: text.clone() }),
+            Block::Table { heading, rows, .. } => s.written.push(Written { heading: heading.clone(), text: table_words(rows) }),
             Block::Reserved { kind, text } => {
                 s.written.push(Written { heading: None, text: text.clone() });
                 s.notes.push(format!("The section about {} is written only: nothing in it is enforced.", kind.replace('_', " ")));
@@ -532,6 +797,8 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
             // Who is agreeing is not a clause.
             Block::Parties { .. } => continue,
             Block::Clause { heading, text, .. } => ("clause".to_string(), heading.clone(), true, vec![text.clone()]),
+            // A table's cells are plain words: never read for paragraphs, marks or references.
+            Block::Table { heading, .. } => ("table".to_string(), heading.clone(), true, Vec::new()),
             Block::Reserved { kind, text } => (kind.clone(), None, true, vec![text.clone()]),
             Block::Dates { .. } => ("dates".into(), Some("Dates".into()), false, said(&s.enforced[before.0..])),
             Block::Review { .. } => ("review".into(), Some("Review".into()), false, said(&s.enforced[before.0..])),
@@ -541,7 +808,9 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
             Block::Ais { .. } => ("ais".into(), Some("AIs".into()), false, said(&s.ais[before.1..])),
             Block::Promise { .. } => ("promise".into(), Some("Promise".into()), false, said(&s.promised[before.2..])),
         };
-        let lines = if written {
+        let lines = if matches!(block, Block::Table { .. }) {
+            Vec::new()
+        } else if written {
             clause_lines(number, &text[0])
         } else {
             let many = text.len() > 1;
@@ -549,21 +818,26 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
                 .enumerate()
                 .map(|(i, sentence)| {
                     let reference = if many { format!("{number}.{}", i + 1) } else { number.to_string() };
-                    Line { level: 1, number: if many { reference.clone() } else { String::new() }, reference, text: one_line(sentence) }
+                    let text = one_line(sentence);
+                    Line { level: 1, number: if many { reference.clone() } else { String::new() }, reference, pieces: vec![Piece::plain(text.clone())], text }
                 })
                 .collect()
         };
-        if lines.is_empty() {
+        if lines.is_empty() && !matches!(block, Block::Table { .. }) {
             continue;
         }
         match block {
-            Block::Clause { name: Some(name), .. } => names.push((name.clone(), s.in_order.len())),
-            Block::Clause { .. } => {}
+            Block::Clause { name: Some(name), .. } | Block::Table { name: Some(name), .. } => names.push((name.clone(), s.in_order.len())),
+            Block::Clause { .. } | Block::Table { .. } => {}
             Block::Promise { id, .. } => names.push((id.clone(), s.in_order.len())),
             // A block there is one of is referred to by its kind.
             _ => names.push((kind.clone(), s.in_order.len())),
         }
-        s.in_order.push(Section { number, kind, heading, written, lines });
+        let table = match block {
+            Block::Table { header, rows, .. } => Some(TableShown { header: *header, rows: rows.clone() }),
+            _ => None,
+        };
+        s.in_order.push(Section { number, kind, heading, written, lines, table });
     }
     s.public = match agreement.public {
         Public::Sealed => "Private, with public proof of the date. The public can see that each party sealed something, and when. Not what, and not with whom.",
