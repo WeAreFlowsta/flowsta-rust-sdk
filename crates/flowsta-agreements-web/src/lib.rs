@@ -60,6 +60,7 @@ fn summary(agreement: &format::Agreement) -> Value {
         "in_order": s.in_order.iter().map(|section| section.to_value()).collect::<Vec<_>>(),
         "references": s.references.iter().map(|referred| referred.to_value()).collect::<Vec<_>>(),
         "terms": s.terms.iter().map(|term| term.to_value()).collect::<Vec<_>>(),
+        "signs_for": s.signs_for.iter().map(|f| serde_json::json!({ "role": f.role, "person": f.person, "for": f.for_whom, "as": f.as_what })).collect::<Vec<_>>(),
         "attachments": s.attachments.iter().map(|(name, hash)| json!({ "name": name, "hash": hash })).collect::<Vec<_>>(),
         "notes": s.notes,
     })
@@ -100,7 +101,9 @@ fn parties(agreement: &format::Agreement, standing: &format::Standing) -> Value 
                 format::PartyState::Declined(at) => ("declined", Some(*at)),
                 format::PartyState::HeldOpen => ("held_open", None),
             };
-            json!({ "roles": agreement.roles_of(party), "kind": kind, "who": who, "short": if kind == "person" { Some(format::short(&who)) } else { None }, "state": answer, "at": at })
+            // Who the agreement says a person signs for, by role: its own claim, never checked.
+            let signs_for: Vec<Value> = agreement.signs_for().iter().filter(|stated| kind == "person" && stated.person == who).map(|stated| json!({ "role": stated.role, "for": stated.for_whom, "as": stated.as_what })).collect();
+            json!({ "roles": agreement.roles_of(party), "kind": kind, "who": who, "short": if kind == "person" { Some(format::short(&who)) } else { None }, "state": answer, "at": at, "signs_for": signs_for })
         })
         .collect()
 }

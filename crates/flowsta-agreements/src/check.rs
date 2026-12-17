@@ -69,6 +69,38 @@ pub enum Wins {
     Rules,
 }
 
+/// A person who signs for someone else: a company, a trust, another
+/// person. It is part of the document, so everyone who signs has read it;
+/// nothing checks that it is true.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignsFor {
+    /// The role the person holds for them.
+    pub role: String,
+    pub person: String,
+    /// Who they sign for, as written: "Acme Pty Ltd".
+    pub for_whom: String,
+    /// In what capacity, when it is said: "Director".
+    pub as_what: Option<String>,
+}
+
+/// Whether a name is plain words: letters, numbers, single spaces and a
+/// few marks, with nothing unseen and nothing that looks like a quotation
+/// mark.
+pub(crate) fn plain_name(text: &str) -> bool {
+    // Letters that show as nothing, or as a quotation mark.
+    const NOT_LETTERS: [char; 6] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}', '\u{2ba}', '\u{2ee}'];
+    let letter = |c: char| c.is_alphanumeric() && !NOT_LETTERS.contains(&c);
+    text.chars().all(|c| letter(c) || matches!(c, ' ' | '-' | '\'' | '&' | '.' | ',' | '/' | '(' | ')'))
+        && text.chars().next().is_some_and(letter)
+        && text.chars().next_back().is_some_and(|c| letter(c) || matches!(c, '.' | ')'))
+        && !text.contains("  ")
+        && !text.contains("''")
+}
+
+/// The longest name of who a person signs for, and of the capacity.
+pub const MAX_SIGNS_FOR: usize = 200;
+pub const MAX_SIGNS_AS: usize = 100;
+
 /// Someone who is to sign.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Party {
@@ -172,7 +204,7 @@ pub struct NamedAi {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
-    Parties { roles: Vec<(String, Vec<Party>)>, signing_order: Vec<String> },
+    Parties { roles: Vec<(String, Vec<Party>)>, signing_order: Vec<String>, signs_for: Vec<SignsFor> },
     Ais { named: Vec<NamedAi> },
     Dates { from: Option<Moment>, until: Option<Moment> },
     Review { every_days: u32 },
@@ -536,11 +568,43 @@ impl Reader<'_> {
         Who { roles, needed }
     }
 
-    fn party(&mut self, value: &Value, at: &str) -> Option<Party> {
-        const FORM: &str = "must be one of: an identity as text (\"did:flowsta:...\"), {\"person\": \"did:flowsta:...\"}, {\"team\": \"<the team's id>\"}, or {\"open\": \"a label\"} for someone who has no identity yet.";
+    /// A party, and who they sign for and as what when the document says.
+    fn party(&mut self, value: &Value, at: &str) -> Option<(Party, Option<(String, Option<String>)>)> {
+        const FORM: &str = "must be one of: an identity as text (\"did:flowsta:...\"), {\"person\": \"did:flowsta:...\"}, {\"person\": \"did:flowsta:...\", \"for\": \"who they sign for\", \"as\": \"in what capacity\"}, {\"team\": \"<the team's id>\"}, or {\"open\": \"a label\"} for someone who has no identity yet.";
         match value {
-            Value::String(_) => self.identity(value, at).map(Party::Person),
+            Value::String(_) => self.identity(value, at).map(|did| (Party::Person(did), None)),
+            // A person who signs for someone else: a company, and in what capacity.
+            Value::Object(map) if map.contains_key("person") && map.contains_key("for") => {
+                self.unknown(map, at, &["person", "for", "as"]);
+                let person = map.get("person").and_then(|person| self.identity(person, &here(at, "person")));
+                let mut plain = |reader: &mut Self, key: &str, max: usize| {
+                    let text = reader.text(map, at, key, max, false, false)?;
+                    // These words stand in quotes in the line that says who is
+                    // bound: only what is on a short list may be in them, so
+                    // nothing can close the quote or read as a second party.
+                    if !plain_name(&text) {
+                        reader.say(here(at, key), "must be a name in plain words: letters, numbers, single spaces and - ' & . , / ( ) only, starting with a letter or number, with no quotation marks.");
+                        return None;
+                    }
+                    Some(text)
+                };
+                let for_whom = plain(self, "for", MAX_SIGNS_FOR);
+                let as_what = if map.contains_key("as") { Some(plain(self, "as", MAX_SIGNS_AS)?) } else { None };
+                Some((Party::Person(person?), Some((for_whom?, as_what))))
+            }
             Value::Object(map) if map.len() == 1 => {
+                self.party_alone(map, at, FORM).map(|party| (party, None))
+            }
+            _ => {
+                self.say(at, FORM);
+                None
+            }
+        }
+    }
+
+    fn party_alone(&mut self, map: &Map<String, Value>, at: &str, form: &str) -> Option<Party> {
+        {
+            {
                 if let Some(person) = map.get("person") {
                     self.identity(person, &here(at, "person")).map(Party::Person)
                 } else if let Some(team) = map.get("team") {
@@ -554,13 +618,9 @@ impl Reader<'_> {
                 } else if map.contains_key("open") {
                     self.text(map, at, "open", 100, false, true).map(Party::Open)
                 } else {
-                    self.say(at, FORM);
+                    self.say(at, form);
                     None
                 }
-            }
-            _ => {
-                self.say(at, FORM);
-                None
             }
         }
     }
@@ -568,6 +628,7 @@ impl Reader<'_> {
     fn parties(&mut self, map: &Map<String, Value>, at: &str) -> Block {
         self.unknown(map, at, &["block", "roles", "signing_order"]);
         let mut roles = Vec::new();
+        let mut signs_for: Vec<SignsFor> = Vec::new();
         let roles_at = here(at, "roles");
         match map.get("roles").and_then(Value::as_object).filter(|roles| !roles.is_empty()) {
             None => self.say(&roles_at, "is missing. Write each role and who holds it, as {\"client\": [\"did:flowsta:...\"], \"contractor\": [\"did:flowsta:...\"]}."),
@@ -583,10 +644,13 @@ impl Reader<'_> {
                         Some(holders) => {
                             for (i, holder) in holders.iter().enumerate() {
                                 let party_at = format!("{role_at}[{i}]");
-                                if let Some(party) = self.party(holder, &party_at) {
+                                if let Some((party, capacity)) = self.party(holder, &party_at) {
                                     if parties.contains(&party) {
                                         self.say(party_at, "is in this role twice.");
                                     } else {
+                                        if let (Party::Person(person), Some((for_whom, as_what))) = (&party, capacity) {
+                                            signs_for.push(SignsFor { role: role.clone(), person: person.clone(), for_whom, as_what });
+                                        }
                                         parties.push(party);
                                     }
                                 }
@@ -601,7 +665,7 @@ impl Reader<'_> {
             None => Vec::new(),
             some => self.roles_list(some, &here(at, "signing_order")),
         };
-        Block::Parties { roles, signing_order }
+        Block::Parties { roles, signing_order, signs_for }
     }
 
     fn ais(&mut self, map: &Map<String, Value>, at: &str) -> Block {
@@ -1262,6 +1326,11 @@ fn blocks_people(document: &Value) -> Vec<String> {
 }
 
 impl Agreement {
+    /// Each person the document says signs for someone else.
+    pub fn signs_for(&self) -> &[SignsFor] {
+        self.blocks.iter().find_map(|block| if let Block::Parties { signs_for, .. } = block { Some(signs_for.as_slice()) } else { None }).unwrap_or(&[])
+    }
+
     /// Every role and who holds it.
     pub fn roles(&self) -> &[(String, Vec<Party>)] {
         self.blocks.iter().find_map(|b| if let Block::Parties { roles, .. } = b { Some(roles.as_slice()) } else { None }).unwrap_or(&[])

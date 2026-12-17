@@ -1,7 +1,7 @@
 //! The summary a person reads before signing, written from the blocks
 //! themselves and never taken from whoever wrote the document.
 
-use crate::check::{Agreement, Block, Needed, Party, Problem, Public, Who, Wins};
+use crate::check::{Agreement, Block, Needed, Party, Problem, Public, SignsFor, Who, Wins};
 use crate::moment::Moment;
 
 /// How identities, teams and moments are shown. The defaults show a short
@@ -61,6 +61,8 @@ pub struct Summary {
     /// Every reference one clause makes to another, for a last look
     /// before sending: where it is, what it points at, and how that begins.
     pub references: Vec<Referred>,
+    /// Each person who signs for someone else, as the document says it.
+    pub signs_for: Vec<SignsFor>,
     /// The terms the agreement defines, with where and how often each is used.
     pub terms: Vec<TermShown>,
     /// Attached files, by name and hash.
@@ -736,7 +738,7 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
 
 fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary, Vec<(String, usize)>) {
     let mut names: Vec<(String, usize)> = Vec::new();
-    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), in_order: Vec::new(), references: Vec::new(), terms: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
+    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), in_order: Vec::new(), references: Vec::new(), signs_for: Vec::new(), terms: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
     match agreement.if_words_and_rules_disagree {
         Some(Wins::Words) => s.which_wins.push("If the written clauses and the rules disagree, the written clauses win.".into()),
         Some(Wins::Rules) => s.which_wins.push("If the written clauses and the rules disagree, the rules win.".into()),
@@ -746,13 +748,31 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
         s.which_wins.push(if agreement.attachment_wins { "If this document and an attached file disagree, the attached file wins." } else { "If this document and an attached file disagree, this document wins." }.into());
     }
 
+    let signs_for: &[SignsFor] = agreement.signs_for();
+    s.signs_for = signs_for.to_vec();
+    if !signs_for.is_empty() {
+        s.notes.push("Who a person signs for is what this agreement says. Nothing checks it: each person signs with their own identity, and that signature is what is proven.".into());
+    }
     for (role, holders) in agreement.roles() {
-        let names: Vec<String> = holders.iter().map(|p| party(p, show)).collect();
+        let names: Vec<String> = holders
+            .iter()
+            .map(|p| {
+                let name = party(p, show);
+                // Who they sign for is the document's own words: set in quotes, never as the Vault's.
+                match signs_for.iter().find(|s| s.role == *role && matches!(p, Party::Person(did) if *did == s.person)) {
+                    Some(SignsFor { for_whom, as_what: Some(as_what), .. }) => format!("{name}, signing for \"{for_whom}\" as \"{as_what}\""),
+                    Some(SignsFor { for_whom, .. }) => format!("{name}, signing for \"{for_whom}\""),
+                    None => name,
+                }
+            })
+            .collect();
         // The role as it is read, not as the file spells it: "Big party".
         let read = role.replace('_', " ");
         let mut letters = read.chars();
         let read = letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
-        s.enforced.push(format!("{read}: {}.", list(&names)));
+        // Where someone signs for another, each holder stands apart: a name in quotes is never read on into the next.
+        let held = if signs_for.iter().any(|s| s.role == *role) { names.join("; ") } else { list(&names) };
+        s.enforced.push(format!("{read}: {held}."));
     }
     let count = agreement.parties().len();
     s.enforced.push(if count == 1 { "It is in force once that party has signed.".into() } else { format!("It is in force once all {count} parties have signed.") });

@@ -225,6 +225,14 @@ fn a_teams_rules_are_read_from_its_agreement() {
 fn a_teams_agreement_is_never_silent() {
     let whole = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
     assert!(crate::rules(&whole).is_ok());
+    // A team's agreement names its people as themselves: it can change without each member signing the new text.
+    let mut for_a_company = whole.clone();
+    let parties = for_a_company["blocks"].as_array_mut().unwrap().iter_mut().find(|block| block["block"] == "parties").unwrap();
+    let role = parties["roles"].as_object().unwrap().keys().next().unwrap().clone();
+    let first = parties["roles"][&role][0].clone();
+    let person = first.as_str().map(str::to_string).unwrap_or_else(|| first["person"].as_str().unwrap().to_string());
+    parties["roles"][&role][0] = json!({ "person": person, "for": "Acme Pty Ltd", "as": "Director" });
+    assert!(crate::rules(&for_a_company).unwrap_err().iter().any(|p| p.to_string().contains("says a person signs for someone else")));
     // Each answer left out is one problem of its own, which says where it
     // goes and what to write. Nothing is filled in for the people signing.
     let left_out = |edit: &dyn Fn(&mut Value)| -> Vec<String> {
