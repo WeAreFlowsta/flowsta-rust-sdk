@@ -95,7 +95,7 @@
         },
         "emergency": {
           "type": "boolean",
-          "description": "True for an owner saying yes alone because the people who can say yes cannot be reached. It counts only where the agreement allows it."
+          "description": "True for one person who may change the agreement saying yes alone because the people who can say yes cannot be reached. It counts only where the agreement allows it."
         },
         "signed": {
           "type": "object",

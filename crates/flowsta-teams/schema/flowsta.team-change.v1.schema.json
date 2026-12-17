@@ -335,7 +335,7 @@
         },
         {
           "type": "object",
-          "description": "The person an AI answers to, or an owner, gives it a later end date.",
+          "description": "The person an AI answers to, or someone who may change the agreement, gives it a later end date.",
           "required": [
             "act",
             "ai",
@@ -383,10 +383,10 @@
         },
         {
           "type": "object",
-          "description": "An owner cannot act: the wait before they are replaced begins.",
+          "description": "Someone who may change the agreement cannot act: the wait before they are replaced begins.",
           "required": [
             "act",
-            "owner",
+            "who",
             "agreement"
           ],
           "additionalProperties": false,
@@ -394,7 +394,7 @@
             "act": {
               "const": "replace_start"
             },
-            "owner": {
+            "who": {
               "$ref": "#/$defs/identity"
             },
             "takes": {
@@ -408,7 +408,7 @@
         },
         {
           "type": "object",
-          "description": "The owner in question says they can act after all. start is the hash of the proposal that began the wait.",
+          "description": "The person in question says they can act after all. start is the hash of the proposal that began the wait.",
           "required": [
             "act",
             "start"

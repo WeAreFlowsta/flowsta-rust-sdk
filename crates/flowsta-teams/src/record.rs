@@ -2,7 +2,7 @@
 //! who is a member once they are all applied.
 
 use crate::change::{ask_text, head_text, place_text, sign_text, yes_text, Act, Entry, Kind, Signature};
-use crate::rules::{is_app_power, is_tool, rules, under, AskRule, How, IfAnOwnerCannotAct, Later, May, Rules, ThoseWhoAnswer, When, WhoMayPause, MAX_LATER, MAX_MEMBERS};
+use crate::rules::{is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Rules, ThoseWhoAnswer, When, WhoMayPause, MAX_LATER, MAX_MEMBERS};
 use sha2::{Digest, Sha256};
 use flowsta_agreements as format;
 use flowsta_certificates::{Records, CLOCK_ALLOWANCE_MS};
@@ -72,14 +72,14 @@ pub enum Held<'a> {
     Ask(Vec<&'a AskRule>),
 }
 
-/// A wait that has begun before an owner who cannot act is replaced.
+/// A wait that has begun before someone who cannot act is replaced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Replacing {
     /// The hash of the proposal that began it.
     pub start: String,
     /// The hash of that change as placed: what its time from the network is found by.
     pub entry: String,
-    pub owner: String,
+    pub who: String,
     pub takes: Option<String>,
     pub by: String,
     pub days: u32,
@@ -222,7 +222,7 @@ impl State {
     /// may not.
     pub fn may_pause_ai(&self, ai: &Member) -> Vec<&Member> {
         let (named, answerers) = (self.named_to_pause(Some(&self.rules.pause.ais)), self.answerers(ai));
-        self.members.iter().filter(|m| named.iter().any(|n| n.did == m.did) || answerers.iter().any(|a| a.did == m.did) || self.is_owner(&m.did)).collect()
+        self.members.iter().filter(|m| named.iter().any(|n| n.did == m.did) || answerers.iter().any(|a| a.did == m.did) || self.may_change(&m.did)).collect()
     }
 
     /// The people who may pause this tool: those the team's agreement
@@ -234,7 +234,7 @@ impl State {
         let named: Vec<Vec<&Member>> = self.rules.pause.all_for(tool).into_iter().map(|who| self.named_to_pause(who)).collect();
         // Whoever can say yes to an ask on this tool can always stop it.
         let yes_from: Vec<&String> = self.rules.how.iter().filter(|(_, power, _)| tool_of(power) == tool).filter_map(|(_, _, how)| if let How::Ask(ask) = how { Some(ask.yes_from.iter()) } else { None }).flatten().collect();
-        self.members.iter().filter(|m| m.kind == Kind::Person && (named.iter().all(|by| by.iter().any(|n| n.did == m.did)) || self.is_owner(&m.did) || m.roles.iter().any(|role| yes_from.contains(&role)))).collect()
+        self.members.iter().filter(|m| m.kind == Kind::Person && (named.iter().all(|by| by.iter().any(|n| n.did == m.did)) || self.may_change(&m.did) || m.roles.iter().any(|role| yes_from.contains(&role)))).collect()
     }
 
     /// How a member holds a power of an app's own, by the roles they
@@ -458,11 +458,11 @@ impl State {
     /// which is someone who may give roles and holds it all themselves
     /// (`holds` says so of their roles).
     fn may_resume(&self, paused: &Paused, by: &str, holds: impl Fn(&[String]) -> bool) -> bool {
-        paused.by == by || self.is_owner(by) || self.holders(May::GiveRole).iter().any(|m| m.did == by && holds(&m.roles))
+        paused.by == by || self.may_change(by) || self.holders(May::GiveRole).iter().any(|m| m.did == by && holds(&m.roles))
     }
 
     /// True for a person who may change the team's agreement.
-    pub fn is_owner(&self, did: &str) -> bool {
+    pub fn may_change(&self, did: &str) -> bool {
         self.person(did).is_some_and(|m| m.roles.iter().any(|role| self.rules.may(role).contains(&May::ChangeAgreement)))
     }
 
@@ -512,7 +512,8 @@ impl State {
     /// `None` when the team could not go on under it: nobody left who
     /// could change its agreement, or add a member; a person holding a
     /// role it does not have; or the person it names to take over from
-    /// an owner being an owner under it. An AI the stage's
+    /// someone being able to change the agreement under it; or it
+    /// names nobody to take over while more than one person may. An AI the stage's
     /// rules do not allow in the roles it holds leaves the team with it:
     /// no stage gives an AI what no AI can hold, or more than whoever
     /// answers for it.
@@ -538,14 +539,14 @@ impl State {
         if self.members.iter().any(|member| member.kind == Kind::Person && !member.roles.iter().all(|role| new.has_role(role))) {
             return None;
         }
-        if let IfAnOwnerCannotAct::Named { who, .. } = &new.if_an_owner_cannot_act {
+        if let IfSomeoneCannotAct::Named { who, .. } = &new.if_someone_cannot_act {
             if self.members.iter().any(|member| member.did == *who && new.may_of(&member.roles).contains(&May::ChangeAgreement)) {
                 return None;
             }
         }
         let stay: Vec<String> = self.members.iter().filter(|member| fits(member)).map(|member| member.did.clone()).collect();
         next.members.retain(|member| stay.contains(&member.did));
-        if next.rules.if_an_owner_cannot_act != self.rules.if_an_owner_cannot_act {
+        if next.rules.if_someone_cannot_act != self.rules.if_someone_cannot_act {
             next.replacing.clear();
         }
         let held = next.rules.app_powers.clone();
@@ -555,7 +556,8 @@ impl State {
         next.standing.clear();
         next.asks_from = at.to_string();
         next.happened.push((stage.id.clone(), at.to_string()));
-        (next.can_go_on() && next.has_owner()).then_some(next)
+        let more_than_one = next.members.iter().filter(|m| next.may_change(&m.did)).count() > 1;
+        (next.can_go_on() && next.someone_may_change() && !(next.rules.if_someone_cannot_act == IfSomeoneCannotAct::NobodyYet && more_than_one)).then_some(next)
     }
 
     /// Brings into force the furthest stage still to come that waits on
@@ -575,15 +577,32 @@ impl State {
         state
     }
 
+    /// Ends each wait to replace someone who no longer may change the
+    /// agreement.
+    fn drop_ended_waits(&mut self) {
+        let still: Vec<Replacing> = self.replacing.iter().filter(|r| self.may_change(&r.who)).cloned().collect();
+        self.replacing = still;
+    }
+
+    /// Checks that `agreed` holds enough of the people who may give
+    /// roles to hand on every role `who` holds: the count for giving a
+    /// role, for each, among people who hold all of it themselves.
+    fn enough_to_hand_on(&self, who: &str, agreed: &[String]) -> Result<(), String> {
+        for role in self.member(who).map(|m| m.roles.clone()).unwrap_or_default() {
+            self.enough(&Act::TakeRole { member: who.to_string(), role }, agreed).map_err(|why| format!("{why} Handing their roles to someone is counted as giving a role is. Leave out who takes them to replace the person and give the roles afterward."))?;
+        }
+        Ok(())
+    }
+
     /// A team must always have a person able to add members.
     fn can_go_on(&self) -> bool {
         self.ended || !self.holders(May::AddMember).is_empty()
     }
 
-    /// A team that has not ended always has an owner: a person whose role
-    /// may change its agreement. An AI is never one.
-    pub fn has_owner(&self) -> bool {
-        self.ended || self.members.iter().any(|m| self.is_owner(&m.did))
+    /// In a team that has not ended someone can always change the
+    /// agreement: a person whose role may. An AI is never one.
+    pub fn someone_may_change(&self) -> bool {
+        self.ended || self.members.iter().any(|m| self.may_change(&m.did))
     }
 
     /// What `did` is in the team at `now`, if a member. An AI whose end
@@ -631,8 +650,11 @@ impl State {
     fn without(&self, did: &str) -> State {
         let mut next = self.clone();
         next.members.retain(|m| m.did != did && m.answers_to.as_deref() != Some(did));
-        // A wait goes with its owner, with whoever began it, and with whoever was to take the role.
-        next.replacing.retain(|r| r.owner != did && r.by != did && r.takes.as_deref() != Some(did));
+        // A wait goes with the person it is about and with whoever was
+        // to take the role. Not with whoever proposed it: where the
+        // others decide, the count began it, and a person named to take
+        // over is the one who takes the role.
+        next.replacing.retain(|r| r.who != did && r.takes.as_deref() != Some(did));
         next
     }
 }
@@ -695,6 +717,13 @@ impl State {
             }
             Act::EndTeam => plain(May::EndTeam),
             Act::SignFor { .. } => plain(May::Sign),
+            // Replacing someone who cannot act, where the others do it,
+            // is counted as removing them is.
+            Act::ReplaceStart { who, .. } if matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) => Ask { covers: self.member(who).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(who.as_str()), ..plain(May::RemoveMember) },
+            Act::ReplaceFinish { start } if matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) => {
+                let wait = self.replacing.iter().find(|r| r.start == *start)?;
+                Ask { covers: self.member(&wait.who).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(wait.who.as_str()), ..plain(May::RemoveMember) }
+            }
             _ => return None,
         })
     }
@@ -790,6 +819,8 @@ impl State {
     }
 }
 
+const NOBODY_YET: &str = "The team's agreement names nobody to take over yet. Change the agreement to say who does: the others, counted as removing someone is, or a person named.";
+const NOBODY_YET_FOR_ONE: &str = "The team's agreement names nobody to take over when someone who may change it cannot act. That is an answer only while one person may. Change the agreement to say who takes over first: the others, counted as removing someone is, or a person named.";
 const KEEPS_COPIES_ONLY: &str = "A computer that keeps copies for the team holds no role, answers to nobody and has no end date.";
 const NO_ANSWERER: &str = "An AI is in a team under a person in the team who answers for it, or under a role whose holders do.";
 const RESUME_IS_OLD: &str = "Something in the team changed since this resume was written: a pause, someone or a role taken away, or the agreement. Resume it again as the team stands now.";
@@ -824,8 +855,8 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     if !state.can_go_on() {
         return Err("Nobody who starts this team may add a member. Give that to at least one of their roles.".into());
     }
-    if !state.has_owner() {
-        return Err("Nobody who starts this team may change its agreement. A team always has an owner: give that to at least one of their roles.".into());
+    if !state.someone_may_change() {
+        return Err("Nobody who starts this team may change its agreement. Someone always can: give that to at least one of their roles.".into());
     }
     Ok(state)
 }
@@ -836,7 +867,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
 ///
 /// `sealed` gives the network's time for a placed change, by its hash: a
 /// time that clocks other than its writer's stand behind. It is asked
-/// when a wait is being measured (an owner who cannot act) and when a
+/// when a wait is being measured (someone who cannot act) and when a
 /// change says a stage's date has come: a record's own time is its
 /// writer's, so a wait runs between two such times and a date is read
 /// from one. Every reader must get the same time for the same change, or
@@ -887,8 +918,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     if !agreed.iter().any(|did| did == by) {
         return Err("Whoever proposes a change signs it.".into());
     }
-    let named = match &rules.if_an_owner_cannot_act {
-        IfAnOwnerCannotAct::Named { who, .. } => Some(who.as_str()),
+    let named = match &rules.if_someone_cannot_act {
+        IfSomeoneCannotAct::Named { who, .. } => Some(who.as_str()),
         _ => None,
     };
     let replacing = matches!(proposal.act, Act::ReplaceStart { .. } | Act::ReplaceFinish { .. });
@@ -933,10 +964,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if state.members.len() >= MAX_MEMBERS {
                 return Err(format!("A team holds {MAX_MEMBERS} members at most."));
             }
-            // Whoever is to take over for an owner joins as a person, by their own signature.
-            let to_take_over = matches!(&rules.if_an_owner_cannot_act, IfAnOwnerCannotAct::Named { who, .. } if who == member) || state.replacing.iter().any(|r| r.takes.as_deref() == Some(member.as_str()));
+            // Whoever is to take over joins as a person, by their own signature.
+            let to_take_over = matches!(&rules.if_someone_cannot_act, IfSomeoneCannotAct::Named { who, .. } if who == member) || state.replacing.iter().any(|r| r.takes.as_deref() == Some(member.as_str()));
             if *kind != Kind::Person && to_take_over {
-                return Err("They are named to take over for an owner, so they join as a person.".into());
+                return Err("They are named to take over, so they join as a person.".into());
             }
             match kind {
                 Kind::Person => {
@@ -1098,9 +1129,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     }
                 }
             }
-            if let IfAnOwnerCannotAct::Named { who, .. } = &new.if_an_owner_cannot_act {
+            if let IfSomeoneCannotAct::Named { who, .. } = &new.if_someone_cannot_act {
                 if state.members.iter().any(|m| m.did == *who && new.may_of(&m.roles).contains(&May::ChangeAgreement)) {
-                    return Err("The person named to take over is one of the owners. Name someone else.".into());
+                    return Err("The person named to take over is one of those who may change the agreement. Name someone else.".into());
                 }
             }
             state.enough(&proposal.act, &agreed)?;
@@ -1108,7 +1139,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if !missing.is_empty() {
                 return Err(format!("Under this team's agreement every person in it signs a new version. {} of them {} not.", missing.len(), if missing.len() == 1 { "has" } else { "have" }));
             }
-            // A wait to replace an owner was started under the version
+            // A wait to replace someone was started under the version
             // before: whoever is to take over, who may not be in the team
             // yet, agreed to that one. It is started again under this one.
             next.replacing.clear();
@@ -1153,7 +1184,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     }
                 }
             }
-            next = state.entered(stage, &entry.hash()).ok_or("The team could not go on under those rules as it stands: nobody could change its agreement or add a member, or the person they name to take over from an owner would be an owner. Change who holds which role, then say it again.")?;
+            next = state.entered(stage, &entry.hash()).ok_or("The team could not go on under those rules as it stands: nobody could change its agreement or add a member, the person they name to take over could change the agreement themselves, or they name nobody to take over while more than one person may change it. Change who holds which role, then say it again.")?;
         }
         Act::EndTeam => {
             state.enough(&proposal.act, &agreed)?;
@@ -1220,7 +1251,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         Act::EndStandingYes { member, power } => {
             let standing = state.standing.iter().find(|s| s.member == *member && s.power == *power).ok_or("There is no standing yes for that.")?;
             let could = state.member(member).is_some_and(|target| state.can_say_yes(target, power).iter().any(|m| m.did == by));
-            if !standing.by.iter().any(|did| did == by) && !could && !state.is_owner(by) && !state.may_pause_tool(tool_of(power)).iter().any(|m| m.did == by) {
+            if !standing.by.iter().any(|did| did == by) && !could && !state.may_change(by) && !state.may_pause_tool(tool_of(power)).iter().any(|m| m.did == by) {
                 return Err("A standing yes is ended by someone who gave it, who could say yes to the ask, or who may pause the tool.".into());
             }
             next.standing.retain(|s| !(s.member == *member && s.power == *power));
@@ -1230,8 +1261,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
             }
             let target = state.member(ai).filter(|m| m.kind == Kind::Ai).ok_or("That is not an AI in the team.")?;
-            if !state.answerers(target).iter().any(|answerer| answerer.did == by) && !state.is_owner(by) {
-                return Err("An AI's membership is renewed by a person who answers for it, or by an owner.".into());
+            if !state.answerers(target).iter().any(|answerer| answerer.did == by) && !state.may_change(by) {
+                return Err("An AI's membership is renewed by a person who answers for it, or by someone who may change the agreement.".into());
             }
             if target.until.is_some_and(|now| *until <= now) {
                 return Err("The new end date is not later than the one it has.".into());
@@ -1240,46 +1271,67 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 renewed.until = Some(*until);
             }
         }
-        Act::ReplaceStart { owner, takes, agreement } => {
+        Act::ReplaceStart { who, takes, agreement } => {
             if *agreement != rules.hash {
                 return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
             }
-            if !state.is_owner(owner) {
-                return Err("They are not an owner of the team.".into());
+            if !state.may_change(who) {
+                return Err("They are not someone who may change the team's agreement.".into());
             }
-            if state.replacing.iter().any(|r| r.owner == *owner) {
+            if state.replacing.iter().any(|r| r.who == *who) {
                 return Err("The wait to replace them has already begun.".into());
             }
-            let (days, takes) = match &rules.if_an_owner_cannot_act {
-                IfAnOwnerCannotAct::OthersAfter { days } => {
-                    if !state.is_owner(by) || by == owner {
-                        return Err("Another owner begins this.".into());
-                    }
-                    if takes.as_ref().is_some_and(|takes| takes == owner || state.person(takes).is_none()) {
+            let (days, takes) = match &rules.if_someone_cannot_act {
+                IfSomeoneCannotAct::NobodyYet => return Err(NOBODY_YET.into()),
+                IfSomeoneCannotAct::TheOthers { days } => {
+                    // Counted as removing them is: by the people who may
+                    // remove a member and hold everything they hold, as
+                    // many as the agreement asks, never them.
+                    state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Beginning this is counted as removing them is."))?;
+                    // Whoever takes the roles is someone the signers
+                    // could give them to: `enough` counted only people
+                    // who hold every one of those roles' powers.
+                    if takes.as_ref().is_some_and(|takes| takes == who || state.person(takes).is_none()) {
                         return Err("Whoever takes the role is another person in the team.".into());
+                    }
+                    // Handing their roles to someone is giving roles: it
+                    // takes that count too, beside the one for removing.
+                    if takes.is_some() {
+                        state.enough_to_hand_on(who, &agreed)?;
                     }
                     (*days, takes.clone())
                 }
-                IfAnOwnerCannotAct::Named { who, days } => {
+                IfSomeoneCannotAct::Named { who, days } => {
                     if by != who || takes.as_ref().is_some_and(|takes| takes != who) {
                         return Err("The person the agreement names begins this, and takes the role.".into());
                     }
                     (*days, Some(who.clone()))
                 }
             };
-            next.replacing.push(Replacing { start: hash.clone(), entry: entry.hash(), owner: owner.clone(), takes, by: by.to_string(), days });
+            next.replacing.push(Replacing { start: hash.clone(), entry: entry.hash(), who: who.clone(), takes, by: by.to_string(), days });
         }
         Act::ReplaceCancel { start } => {
             let wait = state.replacing.iter().find(|r| r.start == *start).ok_or("No such wait has begun.")?;
-            if wait.owner != by {
-                return Err("The owner in question cancels this, by acting.".into());
+            if wait.who != by {
+                return Err("The person in question cancels this, by acting.".into());
             }
             next.replacing.retain(|r| r.start != *start);
         }
         Act::ReplaceFinish { start } => {
             let wait = state.replacing.iter().find(|r| r.start == *start).ok_or("No such wait has begun.")?;
-            if wait.by != by && !(state.is_owner(by) && by != wait.owner) {
-                return Err("Whoever began the wait, or another owner, finishes it.".into());
+            // Whoever finishes holds the say now, whatever they held
+            // when the wait began: the person the agreement names, or
+            // the count that removing them takes, as the team stands.
+            match &rules.if_someone_cannot_act {
+                IfSomeoneCannotAct::Named { who, .. } if who == by && wait.by == by => {}
+                IfSomeoneCannotAct::Named { .. } => return Err("The person the agreement names finishes this.".into()),
+                IfSomeoneCannotAct::TheOthers { .. } => {
+                    state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Finishing this is counted as removing them is, among the people who may now."))?;
+                    if wait.takes.is_some() {
+                        state.enough_to_hand_on(&wait.who, &agreed)?;
+                    }
+                }
+                IfSomeoneCannotAct::NobodyYet => return Err(NOBODY_YET.into()),
             }
             let (Some(began), Some(now)) = (sealed(&wait.entry), sealed(&entry.hash())) else {
                 return Err("The wait is measured by the network's time for its changes, and one of those times has not been found.".into());
@@ -1287,14 +1339,14 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if now < began.saturating_add(u64::from(wait.days) * DAY_MS) {
                 return Err(format!("The wait of {} days is not over.", wait.days));
             }
-            // Whoever takes over holds every role the owner held, beside
+            // Whoever takes over holds every role the person held, beside
             // their own.
-            let roles = state.member(&wait.owner).map(|m| m.roles.clone()).unwrap_or_default();
-            next = state.without(&wait.owner);
+            let roles = state.member(&wait.who).map(|m| m.roles.clone()).unwrap_or_default();
+            next = state.without(&wait.who);
             next.replacing.retain(|r| r.start != *start);
             if let Some(takes) = &wait.takes {
                 match next.members.iter_mut().find(|m| m.did == *takes) {
-                    // Only a person takes an owner's roles, whatever joined under that identity since the wait began.
+                    // Only a person takes the roles, whatever joined under that identity since the wait began.
                     Some(member) if member.kind != Kind::Person => return Err("Whoever takes the role is a person in the team.".into()),
                     Some(member) => {
                         member.roles.extend(roles);
@@ -1330,15 +1382,23 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             next.acted.push(Acted { agreement: agreement.clone(), does: *does, at, number: entry.number });
         }
     }
-    // A team always has an owner. Whatever the change, it does not leave a
-    // team that goes on with nobody able to change its agreement.
-    if !next.has_owner() {
+    // A wait to replace someone is over once they no longer hold the
+    // power it is about: nobody takes the roles of a person for having
+    // once been able to change the agreement.
+    next.drop_ended_waits();
+    // "Nobody yet" is an answer only for a team one person runs.
+    if !next.ended && next.rules.if_someone_cannot_act == IfSomeoneCannotAct::NobodyYet && next.members.iter().filter(|m| next.may_change(&m.did)).count() > 1 {
+        return Err(NOBODY_YET_FOR_ONE.into());
+    }
+    // Someone can always change the agreement. Whatever the change, it does
+    // not leave a team that goes on with nobody able to.
+    if !next.someone_may_change() {
         return Err(match &proposal.act {
-            Act::Leave => "You are the team's last owner. Give a role that may change the agreement to someone else first, or end the team.",
-            Act::Remove { .. } => "They are the team's last owner. Give a role that may change the agreement to someone else first, or end the team.",
-            Act::TakeRole { .. } => "This would leave the team with no owner. Give a role that may change the agreement to someone else first, or end the team.",
-            Act::ChangeAgreement { .. } => "Under the new agreement nobody in the team would be an owner. Keep a role that may change the agreement with someone who holds it, or end the team.",
-            _ => "This would leave the team with no owner. Give a role that may change the agreement to someone else first, or end the team.",
+            Act::Leave => "You are the last person who may change the team's agreement. Give a role that may change the agreement to someone else first, or end the team.",
+            Act::Remove { .. } => "They are the last person who may change the team's agreement. Give a role that may change the agreement to someone else first, or end the team.",
+            Act::TakeRole { .. } => "This would leave nobody able to change the team's agreement. Give a role that may change the agreement to someone else first, or end the team.",
+            Act::ChangeAgreement { .. } => "Under the new agreement nobody in the team could change it. Keep a role that may change the agreement with someone who holds it, or end the team.",
+            _ => "This would leave nobody able to change the team's agreement. Give a role that may change the agreement to someone else first, or end the team.",
         }
         .into());
     }
@@ -1359,7 +1419,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         next.happened.clear();
     }
     let at = entry.hash();
-    Ok(next.settled(&at))
+    // A stage that comes with this change may take the power from
+    // someone a wait is about.
+    let mut next = next.settled(&at);
+    next.drop_ended_waits();
+    Ok(next)
 }
 
 /// A change that is in the history.
@@ -1465,7 +1529,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         }
         // Counted: the people in the team at this point, each once.
         let vouched = |hash: &str| vouchers.iter().find(|(have, _)| have == hash).map_or(0, |(_, people)| people.iter().filter(|did| state.person(did).is_some()).count());
-        // Among those vouched for alike, an owner saying they can act goes
+        // Among those vouched for alike, a person saying they can act goes
         // before anything else: whoever began the wait cannot place another
         // change beside the cancel and have it set aside.
         // Next, a change that rests on the network's time (a date that
@@ -1586,7 +1650,7 @@ impl Asked {
 pub struct Yes {
     /// The ask it is to ([`Asked::hash`]).
     pub ask: String,
-    /// An owner saying yes alone because the people who can say yes
+    /// One person who may change the agreement saying yes alone because the people who can say yes
     /// cannot be reached. It counts only where the agreement allows it.
     pub emergency: bool,
     /// Signs [`yes_text`].
@@ -1601,7 +1665,7 @@ pub struct Approved {
     pub request: String,
     /// The people whose yes counted.
     pub by: Vec<String>,
-    /// An owner said yes alone. The app marks its record and tells
+    /// One person who may change the agreement said yes alone. The app marks its record and tells
     /// everyone who could have said yes ([`State::can_say_yes`]).
     pub emergency: bool,
 }
@@ -1652,8 +1716,8 @@ pub fn check_ask(state: &State, ask: &Asked, yeses: &[Yes], now: u64, records: &
 /// the power by asking and it is not paused, and the ask has not run
 /// out. Gives back the people whose yes could count. A person's Vault
 /// signs a yes only to an ask that passes here, and only when its own
-/// person is among them. An owner's Vault asked for an emergency yes
-/// checks the same, and that the owner does not answer for the AI that
+/// person is among them. The Vault of someone who may change the agreement, asked for an emergency yes,
+/// checks the same, and that they do not answer for the AI that
 /// asks; [`check_ask`] is what decides whether it counts.
 pub fn check_asked(state: &State, ask: &Asked, now: u64, records: &impl Records) -> Result<Vec<String>, String> {
     let (member, asks) = asked_holds(state, ask, now, records)?;
@@ -1712,14 +1776,14 @@ fn check_yeses(state: &State, ask: &Asked, member: &Member, asks: Vec<&AskRule>,
             Ok(by) => return Ok(approved(by, false)),
             Err(short) => why = short,
         }
-        // An owner alone, where the agreement says so. Not one who
+        // One person who may change the agreement, alone, where it says so. Not one who
         // answers for the AI that asks, unless their yes counts like
         // anyone's.
         let answers = |did: &String| member.kind == Kind::Ai && state.answerers(member).iter().any(|m| m.did == *did && (rule.those_who_answer != ThoseWhoAnswer::May || state.held(m, &ask.power) != Held::Do));
         // And where whoever answers for it must ask too, only where their rule allows it as well.
         let allowed = rule.emergency && (also.is_empty() || also.iter().any(|rule| rule.emergency));
-        if let Some(owner) = in_time(true).into_iter().find(|did| allowed && did != asker && state.is_owner(did) && !answers(did)) {
-            return Ok(approved(vec![owner], true));
+        if let Some(one) = in_time(true).into_iter().find(|did| allowed && did != asker && state.may_change(did) && !answers(did)) {
+            return Ok(approved(vec![one], true));
         }
     }
     Err(why)

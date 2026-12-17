@@ -35,14 +35,14 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     }
     let mut stated = json!({
         "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "sign": 1, "tighten": "all" },
-        "if_an_owner_cannot_act": { "others_after_days": 30 },
+        "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 },
         "pause": { "ais": "every_person" }
     });
     for (kind, count) in who_may.get("needed").and_then(Value::as_object).into_iter().flatten() {
         stated["needed"][kind] = count.clone();
     }
-    if let Some(choice) = who_may.get("if_an_owner_cannot_act") {
-        stated["if_an_owner_cannot_act"] = choice.clone();
+    if let Some(choice) = who_may.get("if_someone_cannot_act") {
+        stated["if_someone_cannot_act"] = choice.clone();
     }
     for key in ["pause", "how", "a_new_agreement_needs"] {
         if let Some(answer) = who_may.get(key) {
@@ -113,7 +113,7 @@ fn named(state: &State, act: Act) -> Act {
         Act::ResumeAi { ai, since } if since.is_empty() => Act::ResumeAi { ai, since: state.asks_from.clone() },
         Act::ResumeTool { tool, since } if since.is_empty() => Act::ResumeTool { tool, since: state.asks_from.clone() },
         Act::RenewAi { ai, until, agreement } if agreement.is_empty() => Act::RenewAi { ai, until, agreement: state.rules.hash.clone() },
-        Act::ReplaceStart { owner, takes, agreement } if agreement.is_empty() => Act::ReplaceStart { owner, takes, agreement: state.rules.hash.clone() },
+        Act::ReplaceStart { who, takes, agreement } if agreement.is_empty() => Act::ReplaceStart { who, takes, agreement: state.rules.hash.clone() },
         other => other,
     }
 }
@@ -167,7 +167,7 @@ fn roles_of(state: &State) -> Vec<(String, String)> {
 
 #[test]
 fn a_teams_rules_are_read_from_its_agreement() {
-    let document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": 2, "tighten": 1 }, "if_an_owner_cannot_act": { "others_after_days": 30 } }));
+    let document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": 2, "tighten": 1 }, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
     let (rules, founders) = crate::rules(&document).unwrap();
     assert_eq!(rules.title, "Acme");
     assert_eq!(rules.hash, format::check(&document).unwrap().hash);
@@ -178,7 +178,7 @@ fn a_teams_rules_are_read_from_its_agreement() {
     assert_eq!(rules.needed(May::ChangeAgreement), Some(format::Needed::All));
     assert_eq!(rules.needed(May::Read), None, "reading is not decided by a count");
     assert_eq!(rules.needed_to_tighten(), Some(format::Needed::Count(1)));
-    assert_eq!(rules.if_an_owner_cannot_act, IfAnOwnerCannotAct::OthersAfter { days: 30 });
+    assert_eq!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { days: 30 });
     assert_eq!((rules.added, rules.received, rules.when_ended, rules.keep_days), (Added::TeamKeepsAndCopy, Rights::Keep, Rights::Keep, None));
     assert_eq!(founders, [(did(&ERIN), vec!["member".to_string()]), (did(&SAM), vec!["owner".to_string()]), (did(&DANA), vec!["owner".to_string()])]);
     assert!(rules.within("member", "editor") && !rules.within("editor", "member"));
@@ -212,8 +212,8 @@ fn a_teams_rules_are_read_from_its_agreement() {
     );
     refused(&|d| d["blocks"][2]["custom"] = json!({ "needed": { "remove_member": 0 } }), "whole number from 1");
     refused(&|d| d["blocks"][2]["custom"] = json!({ "needed": { "dance": 1 } }), "not a kind of change");
-    refused(&|d| d["blocks"][2]["custom"] = json!({ "if_an_owner_cannot_act": { "named": did(&SAM), "after_days": 30 } }), "one of the owners");
-    refused(&|d| d["blocks"][2]["custom"] = json!({ "if_an_owner_cannot_act": { "others_after_days": 9999 } }), "whole number of days");
+    refused(&|d| d["blocks"][2]["custom"] = json!({ "if_someone_cannot_act": { "named": did(&SAM), "after_days": 30 } }), "one of the people who may change the agreement");
+    refused(&|d| d["blocks"][2]["custom"] = json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 9999 } }), "whole number of days");
     refused(&|d| d["blocks"][3]["custom"]["added"] = json!("everything"), "\"team_keeps_and_copy\"");
     refused(&|d| d["blocks"][3]["custom"]["received"] = json!("some"), "\"keep\" or \"no_rights\"");
     refused(&|d| d["blocks"][3]["custom"]["keep_days"] = json!(0), "or \"no_limit\"");
@@ -258,7 +258,7 @@ fn a_teams_agreement_is_never_silent() {
         (2, &["needed", "end_team"], "may end the team"),
         (2, &["needed", "sign"], "may sign for the team"),
         (2, &["needed", "tighten"], "only takes powers away"),
-        (2, &["if_an_owner_cannot_act"], "when an owner cannot act"),
+        (2, &["if_someone_cannot_act"], "cannot act"),
         (3, &["added"], "what a person added"),
         (3, &["received"], "what others added"),
         (3, &["when_ended"], "when the team ends"),
@@ -327,13 +327,14 @@ fn a_team_exists_once_everyone_who_starts_it_has_signed() {
     assert_eq!(state.team, format::check(&document).unwrap().hash, "a team's id is the hash of its founding agreement");
     assert_eq!((state.number, state.head.as_str(), state.ended), (0, state.team.as_str(), false));
     assert_eq!(roles_of(&state).len(), 3);
-    assert!(state.is_owner(&did(&SAM)) && !state.is_owner(&did(&ERIN)) && !state.is_owner(&did(&NED)));
+    assert!(state.may_change(&did(&SAM)) && !state.may_change(&did(&ERIN)) && !state.may_change(&did(&NED)));
     assert_eq!(state.membership(&did(&ERIN), T0).unwrap().may, [May::Read, May::Contribute]);
     assert!(state.membership(&did(&NED), T0).is_none());
 
     // A team nobody could ever add to is not founded.
     let mut stuck = agreement(&[&SAM], &[], json!({}));
     stuck["blocks"][1]["custom"]["roles"]["owner"] = json!(["read"]);
+    stuck["blocks"][2]["custom"]["if_someone_cannot_act"] = json!("nobody_yet");
     assert!(found(&stuck, &signed(&stuck, &[&SAM]), &NoRecords).unwrap_err().contains("may add a member"));
     // A signature that does not hold founds nothing.
     let mut forged = signed(&document, &[&SAM, &DANA, &ERIN]);
@@ -403,8 +404,8 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     assert!(go(&changed, &late).unwrap_err().contains("changed since this was proposed"));
 
     // A wait to replace an owner was begun under one version: a new version ends it, even with that rule unchanged.
-    let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let waiting = go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap();
+    let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    let waiting = go(&start, &change(&start, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap();
     assert_eq!(waiting.replacing.len(), 1);
     let mut next = document.clone();
     next["replaces"] = json!(waiting.rules.hash);
@@ -412,9 +413,9 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     next["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
     with_says(&mut next);
     let changed = go(&waiting, &change(&waiting, Act::ChangeAgreement { document: next }, &DANA, &[&DANA, &SAM], &DANA)).expect("both owners change it");
-    assert_eq!((changed.rules.if_an_owner_cannot_act == waiting.rules.if_an_owner_cannot_act, changed.replacing.len()), (true, 0));
+    assert_eq!((changed.rules.if_someone_cannot_act == waiting.rules.if_someone_cannot_act, changed.replacing.len()), (true, 0));
     // A wait begins under the version its proposer read: one written under the earlier version does not begin under this one.
-    let begin = |under: &State| change(&changed, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: under.rules.hash.clone() }, &DANA, &[&DANA], &DANA);
+    let begin = |under: &State| change(&changed, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: under.rules.hash.clone() }, &DANA, &[&DANA], &DANA);
     assert!(go(&changed, &begin(&start)).unwrap_err().contains("changed since this was proposed"));
     assert_eq!(go(&changed, &begin(&changed)).unwrap().replacing.len(), 1);
     let mut bare = begin(&changed).proposal.to_value();
@@ -611,10 +612,10 @@ fn a_computer_that_keeps_copies_is_in_the_team_and_can_do_nothing_in_it() {
 }
 
 #[test]
-fn only_a_person_takes_over_for_an_owner() {
+fn only_a_person_takes_over() {
     // Others after a wait: Dana begins a wait in which Erin takes Sam's role; Erin is then removed.
-    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let begun = go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap();
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    let begun = go(&start, &change(&start, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap();
     assert_eq!(begun.replacing.len(), 1);
     // The wait goes with the person who was to take the role.
     let removed = go(&begun, &change(&begun, Act::Remove { member: did(&ERIN) }, &DANA, &[&DANA, &SAM], &DANA)).unwrap();
@@ -624,7 +625,7 @@ fn only_a_person_takes_over_for_an_owner() {
     assert!(go(&start, &change(&start, as_keeper.clone(), &SAM, &[&SAM], &SAM)).is_ok(), "nobody waits on Ned");
 
     // A named person: they are never added as a computer or an AI.
-    let (_, _, named) = team(&[&SAM], &[&ERIN], json!({ "if_an_owner_cannot_act": { "named": did(&NED), "after_days": 30 } }));
+    let (_, _, named) = team(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 30 } }));
     assert!(go(&named, &change(&named, as_keeper, &SAM, &[&SAM], &SAM)).unwrap_err().contains("named to take over"));
     let as_ai = Act::Add { member: did(&NED), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&ERIN)), answers_to_role: None, until: Some(T0 + DAY_MS), agreement: String::new() };
     assert!(go(&named, &change(&named, as_ai, &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("named to take over"));
@@ -733,20 +734,20 @@ fn a_team_is_never_left_unable_to_go_on() {
 }
 
 #[test]
-fn a_team_always_has_an_owner() {
+fn someone_can_always_change_a_teams_agreement() {
     // Erin can invite, so the team could go on adding members without Sam.
     // It still cannot be left with nobody able to change its agreement.
     let (document, _, founded) = team(&[&SAM], &[&ERIN], json!({}));
     let start = go(&founded, &change(&founded, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
-    assert!(start.has_owner());
+    assert!(start.someone_may_change());
 
     // The last owner does not leave.
     let why = go(&start, &change(&start, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap_err();
-    assert!(why.contains("You are the team's last owner") && why.contains("or end the team"), "{why}");
+    assert!(why.contains("You are the last person who may change the team's agreement") && why.contains("or end the team"), "{why}");
     // Nor give up the role that makes them one, with another role to fall back on.
     let also_member = go(&start, &change(&start, give(&SAM, "member"), &SAM, &[&SAM], &SAM)).unwrap();
     let why = go(&also_member, &change(&also_member, take(&SAM, "owner"), &SAM, &[&SAM], &SAM)).unwrap_err();
-    assert!(why.contains("leave the team with no owner"), "{why}");
+    assert!(why.contains("leave nobody able to change the team's agreement"), "{why}");
     // Nobody else removes them or takes the role from them.
     assert!(go(&start, &change(&start, Act::Remove { member: did(&SAM) }, &ERIN, &[&ERIN], &ERIN)).is_err());
     assert!(go(&also_member, &change(&also_member, take(&SAM, "owner"), &ERIN, &[&ERIN], &ERIN)).is_err());
@@ -756,26 +757,26 @@ fn a_team_always_has_an_owner() {
     ownerless["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "remove_member", "give_role", "end_team", "sign", "read", "contribute", "pool"]);
     ownerless["blocks"][2]["custom"]["needed"].as_object_mut().unwrap().retain(|kind, _| kind != "change_agreement" && kind != "tighten");
     let why = go(&start, &change(&start, Act::ChangeAgreement { document: ownerless.clone() }, &SAM, &[&SAM], &SAM)).unwrap_err();
-    assert!(why.contains("nobody in the team would be an owner"), "{why}");
+    assert!(why.contains("nobody in the team could change it"), "{why}");
     // And no team is founded without one.
     ownerless.as_object_mut().unwrap().remove("replaces");
     let why = found(&ownerless, &signed(&ownerless, &[&SAM, &ERIN]), &NoRecords).unwrap_err();
-    assert!(why.contains("A team always has an owner"), "{why}");
+    assert!(why.contains("Someone always can"), "{why}");
 
     // With two owners, one is removed or leaves; the one left then cannot.
     let (_, _, two) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
     let one = go(&two, &change(&two, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap();
-    assert!(one.is_owner(&did(&DANA)) && one.member(&did(&SAM)).is_none());
+    assert!(one.may_change(&did(&DANA)) && one.member(&did(&SAM)).is_none());
     assert!(go(&one, &change(&one, Act::Leave, &DANA, &[&DANA], &DANA)).is_err());
 
     // What the last owner can do: hand the role on and then leave, or end the team.
     let handed = go(&start, &change(&start, give(&ERIN, "owner"), &SAM, &[&SAM], &SAM)).unwrap();
     let left = go(&handed, &change(&handed, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap();
-    assert!(left.is_owner(&did(&ERIN)) && left.member(&did(&SAM)).is_none());
+    assert!(left.may_change(&did(&ERIN)) && left.member(&did(&SAM)).is_none());
     let over = go(&start, &change(&start, Act::EndTeam, &SAM, &[&SAM], &SAM)).unwrap();
-    assert!(over.ended && over.has_owner(), "a team that has ended needs nobody");
+    assert!(over.ended && over.someone_may_change(), "a team that has ended needs nobody");
     // An AI is never an owner and does not count as one.
-    assert!(!start.members.iter().any(|m| m.kind == Kind::Ai && start.is_owner(&m.did)));
+    assert!(!start.members.iter().any(|m| m.kind == Kind::Ai && start.may_change(&m.did)));
 }
 
 #[test]
@@ -844,7 +845,7 @@ fn a_person_holds_several_roles_and_may_do_what_any_of_them_allows() {
     assert!(go(&two, &change(&two, add(&NED, "treasurer"), &ERIN, &[&ERIN, &NED], &ERIN)).unwrap_err().contains("more than their own"));
     assert!(go(&two, &change(&two, Act::Remove { member: did(&DANA) }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("0 of 1 signed"));
     assert!(go(&two, &change(&two, Act::EndTeam, &ERIN, &[&ERIN], &ERIN)).is_err());
-    assert!(!two.is_owner(&did(&ERIN)));
+    assert!(!two.may_change(&did(&ERIN)));
     // A role that does not exist, or one named twice, joins nobody.
     let unknown = Act::Add { member: did(&NED), kind: Kind::Person, roles: vec!["member".into(), "captain".into()], answers_to: None, answers_to_role: None, until: None, agreement: String::new() };
     assert!(go(&two, &change(&two, unknown, &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("no role called captain"));
@@ -1169,7 +1170,7 @@ fn a_group_needs_no_setup() {
     let erin = start.membership(&did(&ERIN), T0).unwrap();
     assert_eq!((erin.roles.clone(), erin.app_may.clone()), (vec!["member".to_string()], vec!["app:notes:pin".to_string()]));
     assert_eq!((start.rules.added, start.rules.received, start.rules.when_ended, start.rules.keep_days), (Added::TeamKeepsAndCopy, Rights::Keep, Rights::Keep, None));
-    assert_eq!(start.rules.if_an_owner_cannot_act, IfAnOwnerCannotAct::OthersAfter { days: 30 });
+    assert_eq!(start.rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { days: 30 });
     // Anyone invites; the person joins by signing.
     let grown = go(&start, &change(&start, add(&NED, "member"), &ERIN, &[&ERIN, &NED], &NED)).unwrap();
     assert_eq!(grown.members.len(), 4);
@@ -1209,7 +1210,7 @@ fn a_change_placed_late_loses_to_the_history_people_have_vouched_for() {
     let record = read_with(&entries, &heads);
     assert_eq!(record.applied.iter().map(|a| a.hash.clone()).collect::<Vec<_>>(), [invite.hash(), promote.hash()]);
     assert_eq!(record.set_aside.len(), 1);
-    assert!(record.state.is_owner(&did(&SAM)));
+    assert!(record.state.may_change(&did(&SAM)));
     // In any order of arrival.
     let reversed: Vec<Entry> = entries.iter().rev().cloned().collect();
     assert_eq!(read_with(&reversed, &heads).state, record.state);
@@ -1243,23 +1244,23 @@ fn sealed_at(seals: &[(String, u64)]) -> impl Fn(&str) -> Option<u64> + '_ {
 }
 
 #[test]
-fn an_owner_who_cannot_act_is_replaced_by_each_of_the_two_choices() {
+fn someone_who_cannot_act_is_replaced_by_each_of_the_choices() {
     // "Nothing happens" is not a choice: a team always has an owner.
-    let silent = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": "nothing" }));
+    let silent = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": "nothing" }));
     let problems = rules(&silent).unwrap_err();
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].to_string().contains("A team always has an owner, so say who takes over"), "{}", problems[0]);
+    assert!(problems[0].to_string().contains("Someone can always change it, so say who takes over"), "{}", problems[0]);
 
     // Choice 1: the other owners, after 30 days by the network's time.
-    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    let begin = change(&start, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
     assert_eq!(waiting.replacing.len(), 1);
-    assert!(waiting.is_owner(&did(&SAM)), "nothing changes while the wait runs");
-    // Only another owner begins it, once.
-    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("Another owner"));
-    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("Another owner"));
-    assert!(go(&waiting, &change(&waiting, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("already begun"));
+    assert!(waiting.may_change(&did(&SAM)), "nothing changes while the wait runs");
+    // Beginning it is counted as removing Sam is: not by someone who may not remove, not by Sam, once.
+    assert!(go(&start, &change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("counted as removing them is"));
+    assert!(go(&start, &change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("0 of 1"));
+    assert!(go(&waiting, &change(&waiting, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("already begun"));
 
     let start_hash = begin.proposal.hash();
     let finish = change(&waiting, Act::ReplaceFinish { start: start_hash.clone() }, &DANA, &[&DANA], &DANA);
@@ -1278,22 +1279,22 @@ fn an_owner_who_cannot_act_is_replaced_by_each_of_the_two_choices() {
     assert!(replaced.replacing.is_empty());
 
     // The owner in question cancels it by acting, and nobody else can.
-    assert!(go(&waiting, &change(&waiting, Act::ReplaceCancel { start: start_hash.clone() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("owner in question"));
+    assert!(go(&waiting, &change(&waiting, Act::ReplaceCancel { start: start_hash.clone() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("person in question"));
     let cancelled = go(&waiting, &change(&waiting, Act::ReplaceCancel { start: start_hash.clone() }, &SAM, &[&SAM], &SAM)).unwrap();
-    assert!(cancelled.replacing.is_empty() && cancelled.is_owner(&did(&SAM)));
+    assert!(cancelled.replacing.is_empty() && cancelled.may_change(&did(&SAM)));
     let finish_after_cancel = change(&cancelled, Act::ReplaceFinish { start: start_hash }, &DANA, &[&DANA], &DANA);
     assert!(go(&cancelled, &finish_after_cancel).unwrap_err().contains("No such wait"));
 
     // Choice 2: a named person, who is not in the team, takes over a team with one owner.
-    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({ "if_an_owner_cannot_act": { "named": did(&NED), "after_days": 7 } }));
-    assert!(go(&start, &change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("names begins this"));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &NED, &[&NED], &NED);
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 7 } }));
+    assert!(go(&start, &change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("names begins this"));
+    let begin = change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &NED, &[&NED], &NED);
     let waiting = go(&start, &begin).unwrap();
     assert_eq!(waiting.replacing[0].takes, Some(did(&NED)));
     let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &NED, &[&NED], &NED);
     let seals = [(begin.hash(), began), (finish.hash(), began + 7 * DAY_MS)];
     let taken = apply(&waiting, &finish, &NoRecords, &sealed_at(&seals)).unwrap();
-    assert!(taken.is_owner(&did(&NED)) && taken.member(&did(&SAM)).is_none() && taken.member(&did(&ERIN)).is_some());
+    assert!(taken.may_change(&did(&NED)) && taken.member(&did(&SAM)).is_none() && taken.member(&did(&ERIN)).is_some());
     // The named person can do nothing else in the team before that.
     assert!(go(&start, &change(&start, add(&MIA, "member"), &NED, &[&NED, &MIA], &NED)).unwrap_err().contains("not in the team"));
 }
@@ -1422,8 +1423,8 @@ fn a_change_can_be_taken_back_until_it_is_in_the_history() {
 
 #[test]
 fn an_owner_saying_they_can_act_is_not_beaten_by_a_change_placed_beside_it() {
-    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA);
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    let begin = change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
     let cancel = change(&waiting, Act::ReplaceCancel { start: begin.proposal.hash() }, &SAM, &[&SAM], &SAM);
     // Dana, who began the wait, places other changes at the same point,
@@ -1443,8 +1444,8 @@ fn an_owner_saying_they_can_act_is_not_beaten_by_a_change_placed_beside_it() {
 
 #[test]
 fn a_change_that_rests_on_the_networks_time_is_not_pushed_aside_by_one_made_meanwhile() {
-    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_an_owner_cannot_act": { "others_after_days": 30 } }));
-    let begin = change(&start, Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA);
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    let begin = change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
     let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &DANA, &[&DANA], &DANA);
     let times = [(begin.hash(), T0), (finish.hash(), T0 + 31 * DAY_MS)];
@@ -1464,7 +1465,7 @@ fn a_change_that_rests_on_the_networks_time_is_not_pushed_aside_by_one_made_mean
     // The owner saying they can act still goes before the end of the wait.
     let cancel = change(&waiting, Act::ReplaceCancel { start: begin.proposal.hash() }, &SAM, &[&SAM], &SAM);
     let record = read(&document, &records, &[begin.clone(), finish.clone(), cancel.clone()], &[], &NoRecords, &sealed_at(&times)).unwrap();
-    assert!(record.state.replacing.is_empty() && record.state.is_owner(&did(&SAM)));
+    assert!(record.state.replacing.is_empty() && record.state.may_change(&did(&SAM)));
     // Someone removed at the same point goes first, even when they vouch
     // for the end of the wait themselves: Dana, on the way out, does not
     // get the replacement through.
@@ -1474,7 +1475,7 @@ fn a_change_that_rests_on_the_networks_time_is_not_pushed_aside_by_one_made_mean
     for heads in [vec![], vec![note(&DANA, &finish), note(&SAM, &removal)]] {
         let record = read(&document, &records, &[begin.clone(), finish.clone(), removal.clone()], &heads, &NoRecords, &sealed_at(&times)).unwrap();
         assert_eq!(record.applied.last().map(|applied| applied.hash.clone()), Some(removal.hash()));
-        assert!(record.state.member(&did(&DANA)).is_none() && record.state.is_owner(&did(&SAM)));
+        assert!(record.state.member(&did(&DANA)).is_none() && record.state.may_change(&did(&SAM)));
     }
     // A note for the other change still outweighs it: what people's
     // devices have vouched for is not undone by a time found later.
@@ -1504,8 +1505,8 @@ fn a_change_reads_back_as_it_was_written() {
         Act::PauseTool { tool: "app:your-own-ai:gcloud".into() },
         Act::ResumeTool { tool: "app:your-own-ai".into(), since: String::new() },
         Act::RenewAi { ai: did(&BOT), until: T0 + DAY_MS, agreement: String::new() },
-        Act::ReplaceStart { owner: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() },
-        Act::ReplaceStart { owner: did(&SAM), takes: None, agreement: String::new() },
+        Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() },
+        Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() },
         Act::ReplaceCancel { start: "ab".repeat(32) },
         Act::ReplaceFinish { start: "ab".repeat(32) },
         Act::TakeBack { proposal: "ab".repeat(32) },
@@ -1570,11 +1571,11 @@ fn the_schemas_name_what_the_checker_reads() {
     assert_eq!(defs["roles"]["properties"]["roles"]["maxProperties"], MAX_ROLES);
     assert_eq!(defs["roles"]["properties"]["open_to_ais"]["maxItems"], MAX_APP_POWERS);
     assert_eq!(defs["needed"]["oneOf"][0]["maximum"], MAX_MEMBERS);
-    assert_eq!(defs["who_may"]["properties"]["if_an_owner_cannot_act"]["oneOf"][0]["properties"]["others_after_days"]["maximum"], MAX_WAIT_DAYS);
-    assert_eq!(defs["who_may"]["properties"]["if_an_owner_cannot_act"]["oneOf"].as_array().unwrap().len(), 2, "the other owners, or a named person");
+    assert_eq!(defs["who_may"]["properties"]["if_someone_cannot_act"]["oneOf"][0]["properties"]["after_days"]["maximum"], MAX_WAIT_DAYS);
+    assert_eq!(defs["who_may"]["properties"]["if_someone_cannot_act"]["oneOf"].as_array().unwrap().len(), 3, "the others, a named person, or nobody yet");
 
     // The example the schema describes reads, with every member it lists.
-    let who_may = json!({ "needed": { "remove_member": 1, "change_agreement": "all", "tighten": 1 }, "if_an_owner_cannot_act": { "others_after_days": 30 }, "pause": { "ais": { "roles": ["owner"] }, "tools": "every_person", "for": { "app:proofpoll": { "people": [did(&ERIN)] } } },
+    let who_may = json!({ "needed": { "remove_member": 1, "change_agreement": "all", "tighten": 1 }, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 }, "pause": { "ais": { "roles": ["owner"] }, "tools": "every_person", "for": { "app:proofpoll": { "people": [did(&ERIN)] } } },
         "how": { "member": { "app:proofpoll:vote": { "ask": "ais", "yes_from": ["owner"], "needed": 1, "those_who_answer": "at_most_one", "waits_hours": 24, "standing_yes": { "up_to_hours": 8 }, "emergency": "no" } } } });
     let mut document = agreement(&[&SAM], &[&ERIN], who_may);
     document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
@@ -1584,14 +1585,14 @@ fn the_schemas_name_what_the_checker_reads() {
     let (read, _) = rules(&document).expect("the agreement reads");
     assert_eq!((read.keep_days, read.added, read.received, read.when_ended, read.open_to_ais.len()), (Some(2555), Added::GoesWithThem, Rights::NoRights, Rights::NoRights, 1));
     // The schema requires every answer the checker requires, and lists the same choices.
-    assert_eq!(list(&defs["who_may"]["required"]), ["needed", "if_an_owner_cannot_act", "pause"]);
+    assert_eq!(list(&defs["who_may"]["required"]), ["needed", "if_someone_cannot_act", "pause"]);
     // How a power is held: the schema requires what the checker requires, with the same choices and bounds.
     let asks = &defs["how"]["oneOf"][1];
     assert_eq!(read.how("member", "app:proofpoll:vote"), &How::Ask(AskRule { everyone: false, yes_from: vec!["owner".into()], needed: format::Needed::Count(1), those_who_answer: ThoseWhoAnswer::AtMostOne, waits_hours: 24, standing_yes_hours: Some(8), emergency: false }));
     assert_eq!((defs["how"]["oneOf"][0]["const"].clone(), list(&asks["required"])), (json!("do"), ["ask", "yes_from", "needed", "those_who_answer", "waits_hours", "standing_yes", "emergency"].map(String::from).to_vec()));
     assert_eq!((asks["properties"]["waits_hours"]["maximum"].clone(), asks["properties"]["standing_yes"]["oneOf"][1]["properties"]["up_to_hours"]["maximum"].clone()), (json!(MAX_ASK_HOURS), json!(MAX_ASK_HOURS)));
     assert_eq!((asks["properties"]["yes_from"]["maxItems"].clone(), defs["who_may"]["properties"]["how"]["maxProperties"].clone(), defs["who_may"]["properties"]["how"]["additionalProperties"]["maxProperties"].clone()), (json!(MAX_ROLES), json!(MAX_ROLES), json!(MAX_APP_POWERS)));
-    for (key, choices) in [("ask", vec!["ais", "everyone"]), ("those_who_answer", vec!["may", "at_most_one", "may_not"]), ("emergency", vec!["no", "an_owner_alone"])] {
+    for (key, choices) in [("ask", vec!["ais", "everyone"]), ("those_who_answer", vec!["may", "at_most_one", "may_not"]), ("emergency", vec!["no", "one_who_may_change_alone"])] {
         assert_eq!(list(&asks["properties"][key]["enum"]), choices, "{key}");
         for choice in choices {
             let mut other = document.clone();
@@ -1611,7 +1612,7 @@ fn the_schemas_name_what_the_checker_reads() {
     for key in ["received", "when_ended"] {
         assert_eq!(list(&defs["keeping"]["properties"][key]["enum"]), Rights::ALL.map(|rights| rights.as_str().to_string()));
     }
-    assert!(defs["who_may"]["properties"]["if_an_owner_cannot_act"].get("default").is_none() && defs["keeping"]["properties"]["added"].get("default").is_none(), "nothing has a default");
+    assert!(defs["who_may"]["properties"]["if_someone_cannot_act"].get("default").is_none() && defs["keeping"]["properties"]["added"].get("default").is_none(), "nothing has a default");
     assert_eq!(schema["required"], json!(["roles", "who_may", "keeping"]));
 
     let change_schema: Value = serde_json::from_str(crate::CHANGE_SCHEMA).expect("the schema is JSON");
@@ -1624,7 +1625,7 @@ fn the_schemas_name_what_the_checker_reads() {
     let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));
     let base = change(&start, Act::Leave, &SAM, &[&SAM], &SAM).proposal.to_value();
     let fill = |name: &str| match name {
-        "member" | "ai" | "owner" | "takes" | "answers_to" => json!(did(&ERIN)),
+        "member" | "ai" | "who" | "takes" | "answers_to" => json!(did(&ERIN)),
         "kind" => json!("person"),
         "role" | "answers_to_role" => json!("member"),
         "roles" => json!(["member"]),
@@ -2071,7 +2072,7 @@ fn team_that_asks(those_who_answer: &str, edit: &dyn Fn(&mut Value)) -> Result<S
 }
 
 fn agreement_that_asks(those_who_answer: &str, edit: &dyn Fn(&mut Value)) -> Value {
-    let ask = |who: &str, needed: u32, standing: Value| json!({ "ask": who, "yes_from": ["ops", "lead"], "needed": needed, "those_who_answer": those_who_answer, "waits_hours": 24, "standing_yes": standing, "emergency": "an_owner_alone" });
+    let ask = |who: &str, needed: u32, standing: Value| json!({ "ask": who, "yes_from": ["ops", "lead"], "needed": needed, "those_who_answer": those_who_answer, "waits_hours": 24, "standing_yes": standing, "emergency": "one_who_may_change_alone" });
     let how = json!({ "helper": { STAGING: "do", PROD: ask("ais", 2, json!({ "up_to_hours": 8 })) }, "ops": { PROD: ask("everyone", 1, json!("no")) } });
     let mut document = agreement(&[&SAM], &[], json!({ "pause": { "ais": "every_person", "tools": { "roles": ["owner"] } }, "how": how }));
     let roles = &mut document["blocks"][1]["custom"]["roles"];
@@ -2482,7 +2483,7 @@ fn stage(id: &str, when: Value, member_may: Value) -> Value {
         { "block": "roles", "text": "Owners run the team. Editors can invite. Members take part, and have a say.",
           "custom": { "roles": { "owner": OWNER, "editor": ["add_member", "read", "contribute"], "member": member_may } } },
         { "block": "who_may", "text": "As set out here.",
-          "custom": { "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "sign": 1, "tighten": "all" }, "if_an_owner_cannot_act": { "others_after_days": 30 }, "pause": { "ais": "every_person" } } },
+          "custom": { "needed": { "add_member": 1, "remove_member": 1, "give_role": 1, "change_agreement": "all", "end_team": "all", "sign": 1, "tighten": "all" }, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 }, "pause": { "ais": "every_person" } } },
         { "block": "keeping", "text": "What someone added stays with the team and they may keep a copy. They keep what they had received.",
           "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
     ] })
@@ -2522,13 +2523,13 @@ fn later_problem(later: Value) -> String {
 fn a_stage_that_waits_on_the_teams_size_comes_into_force_by_itself() {
     let state = team_with_later(&[&SAM], &[&DANA], json!([stage("everyone_has_a_say", json!({ "people": 3 }), with_a_say())]));
     assert_eq!((state.to_come().len(), state.happened.len()), (1, 0));
-    assert!(!state.is_owner(&did(&DANA)), "two people: the first rules hold");
+    assert!(!state.may_change(&did(&DANA)), "two people: the first rules hold");
     // The third person joins, and the stage is in force with that change. Nobody signs for it.
     let joins = change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM);
     let grown = go(&state, &joins).unwrap();
     assert_eq!(grown.happened, vec![("everyone_has_a_say".to_string(), joins.hash())]);
     assert!(grown.to_come().is_empty() && grown.rules.later.len() == 1, "it stays listed, and is no longer to come");
-    assert!(grown.is_owner(&did(&DANA)) && grown.is_owner(&did(&ERIN)));
+    assert!(grown.may_change(&did(&DANA)) && grown.may_change(&did(&ERIN)));
     assert_eq!(grown.asks_from, joins.hash(), "what was asked under the first rules is put again");
     // It cannot be said to have happened: it already has, and never by hand.
     let said = change(&grown, happened(&grown, "everyone_has_a_say"), &SAM, &[&SAM], &SAM);
@@ -2540,7 +2541,7 @@ fn a_stage_that_waits_on_the_teams_size_comes_into_force_by_itself() {
     // A team that starts with enough people starts under the stage.
     let large = team_with_later(&[&SAM], &[&DANA, &ERIN], json!([stage("everyone_has_a_say", json!({ "people": 3 }), with_a_say())]));
     assert_eq!(large.happened, vec![("everyone_has_a_say".to_string(), large.team.clone())]);
-    assert!(large.is_owner(&did(&ERIN)));
+    assert!(large.may_change(&did(&ERIN)));
 }
 
 #[test]
@@ -2554,7 +2555,7 @@ fn a_stage_that_waits_on_a_date_is_read_from_a_public_seal_never_from_someones_c
     let on_time = [(says.hash(), T0 + 30 * DAY_MS)];
     let open = apply(&state, &says, &NoRecords, &sealed_at(&on_time)).unwrap();
     assert_eq!(open.happened, vec![("opens".to_string(), says.hash())]);
-    assert!(open.is_owner(&did(&DANA)));
+    assert!(open.may_change(&did(&DANA)));
     // Someone outside the team says nothing about it.
     let outsider = change(&state, happened(&state, "opens"), &MIA, &[&MIA], &MIA);
     assert!(apply(&state, &outsider, &NoRecords, &sealed_at(&[(outsider.hash(), T0 + 40 * DAY_MS)])).is_err());
@@ -2573,7 +2574,7 @@ fn a_stage_that_waits_on_the_world_takes_the_word_of_the_people_the_agreement_na
     assert!(go(&state, &with_member).unwrap_err().contains("1 of 2 confirmed"));
     let both = change(&state, event(), &SAM, &[&SAM, &NED], &SAM);
     let registered = go(&state, &both).unwrap();
-    assert!(registered.is_owner(&did(&DANA)) && registered.to_come().is_empty());
+    assert!(registered.may_change(&did(&DANA)) && registered.to_come().is_empty());
     // The number is never made smaller: one owner cannot be two.
     let one_owner = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", when, with_a_say())]));
     let tries = change(&one_owner, happened(&one_owner, "registered"), &SAM, &[&SAM], &SAM);
@@ -2606,7 +2607,7 @@ fn an_ai_the_later_rules_do_not_allow_leaves_the_team_with_them() {
     let grown = go(&with_bot, &joins).unwrap();
     assert_eq!(grown.happened.len(), 1);
     assert!(!grown.members.iter().any(|member| member.did == did(&BOT)), "a member now changes the agreement, which no AI can: it is not carried into that");
-    assert!(!grown.is_owner(&did(&BOT)));
+    assert!(!grown.may_change(&did(&BOT)));
 }
 
 #[test]
@@ -2618,7 +2619,12 @@ fn a_later_stage_is_checked_when_the_agreement_is_written() {
         later_problem(json!([stage]))
     };
     assert!(edited(&|stage| { stage["blocks"][0]["custom"]["roles"].as_object_mut().unwrap().remove("editor"); }).contains("no role called editor"));
-    assert!(edited(&|stage| stage["blocks"][0]["custom"]["roles"]["owner"] = json!(["add_member", "remove_member", "give_role", "end_team", "sign", "read", "contribute"])).contains("always has an owner"));
+    // (A person is named to take over, so the stage is not refused first for whom the others could replace.)
+    let no_changer = edited(&|stage| {
+        stage["blocks"][0]["custom"]["roles"]["owner"] = json!(["add_member", "remove_member", "give_role", "end_team", "sign", "read", "contribute"]);
+        stage["blocks"][1]["custom"]["if_someone_cannot_act"] = json!({ "named": did(&NED), "after_days": 30 });
+    });
+    assert!(no_changer.contains("someone can always change the agreement"), "{no_changer}");
     assert!(edited(&|stage| stage["blocks"][1]["custom"]["later"] = json!([])).contains("later stages of its own"));
     assert!(edited(&|stage| { stage["blocks"].as_array_mut().unwrap().pop(); }).contains("each once"));
     assert!(edited(&|stage| stage["blocks"][1]["custom"]["needed"] = json!({})).contains("does not read as a team's rules"));
@@ -2669,7 +2675,7 @@ fn the_stages_run_one_way_in_the_order_the_agreement_lists_them() {
     // Its date comes, and a member says so: the earlier stage's rules do not take the later one's place.
     let says = change(&registered, happened(&registered, "opens"), &DANA, &[&DANA], &DANA);
     assert!(apply(&registered, &says, &NoRecords, &sealed_at(&[(says.hash(), T0 + 31 * DAY_MS)])).unwrap_err().contains("no longer comes"));
-    assert!(!registered.is_owner(&did(&DANA)));
+    assert!(!registered.may_change(&did(&DANA)));
 
     // The same for one that waits on the team's size: it does not fire once a later stage is in force.
     let stages = json!([stage("grown", json!({ "people": 3 }), with_a_say()), stage("registered", by_an_owner(), plain())]);
@@ -2677,28 +2683,28 @@ fn the_stages_run_one_way_in_the_order_the_agreement_lists_them() {
     let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
     let three = go(&registered, &change(&registered, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
     assert_eq!(three.happened.len(), 1);
-    assert!(!three.is_owner(&did(&DANA)), "the size stage listed before it never comes");
+    assert!(!three.may_change(&did(&DANA)), "the size stage listed before it never comes");
     // In the agreement's order both come, and the later one's rules hold.
     let state = team_with_later(&[&SAM], &[&DANA, &ERIN], stages);
     assert_eq!(state.happened.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["grown"]);
-    assert!(state.is_owner(&did(&DANA)));
+    assert!(state.may_change(&did(&DANA)));
     // Under the size stage every member has a say, and "all" of the owners named is still one: Sam.
     let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
     assert_eq!(registered.happened.len(), 2);
-    assert!(!registered.is_owner(&did(&DANA)) && registered.to_come().is_empty(), "the size stage does not come back over it");
+    assert!(!registered.may_change(&did(&DANA)) && registered.to_come().is_empty(), "the size stage does not come back over it");
 
     // A team with the people for two size stages goes straight to the later one.
     let two = json!([stage("three", json!({ "people": 3 }), with_a_say()), stage("four", json!({ "people": 4 }), plain())]);
     let large = team_with_later(&[&SAM], &[&DANA, &ERIN, &NED], two.clone());
     assert_eq!(large.happened.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["four"]);
-    assert!(!large.is_owner(&did(&DANA)) && large.to_come().is_empty());
+    assert!(!large.may_change(&did(&DANA)) && large.to_come().is_empty());
     // One person at a time, each comes in turn.
     let small = team_with_later(&[&SAM], &[&DANA], two);
     let three = go(&small, &change(&small, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
-    assert!(three.is_owner(&did(&DANA)));
+    assert!(three.may_change(&did(&DANA)));
     let four = go(&three, &change(&three, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM)).unwrap();
     assert_eq!(four.happened.len(), 2);
-    assert!(!four.is_owner(&did(&DANA)));
+    assert!(!four.may_change(&did(&DANA)));
     // A person leaving does not undo a stage.
     let fewer = go(&four, &change(&four, Act::Leave, &NED, &[&NED], &NED)).unwrap();
     assert_eq!(fewer.happened.len(), 2);
@@ -2739,7 +2745,7 @@ fn a_stage_the_team_could_not_go_on_under_waits_until_it_can() {
 
     // A stage that names someone to take over from an owner does not come while that person is an owner under it.
     let mut names = stage("registered", by_an_owner(), with_a_say());
-    names["blocks"][1]["custom"]["if_an_owner_cannot_act"] = json!({ "named": did(&ERIN), "after_days": 30 });
+    names["blocks"][1]["custom"]["if_someone_cannot_act"] = json!({ "named": did(&ERIN), "after_days": 30 });
     let state = team_with_later(&[&SAM], &[&DANA], json!([names]));
     let with_erin = go(&state, &change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
     assert!(go(&with_erin, &change(&with_erin, happened(&with_erin, "registered"), &SAM, &[&SAM], &SAM)).is_err(), "every member would be an owner under it, Erin too");
@@ -2784,14 +2790,14 @@ fn what_is_said_to_have_happened_is_said_of_one_version_of_the_agreement() {
     let said = change(&state, happened(&state, "registered"), &NED, &[&NED], &NED);
     let registered = go(&state, &said).unwrap();
     assert!(go(&registered, &said).is_err(), "the same change is not placed twice");
-    assert!(registered.is_owner(&did(&DANA)));
+    assert!(registered.may_change(&did(&DANA)));
     let again = version(&registered, &tighter);
     assert!(go(&registered, &change(&registered, again.clone(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 3 signed"));
     let restarted = go(&registered, &change(&registered, again, &SAM, &[&SAM, &NED, &DANA], &SAM)).unwrap();
     assert!(restarted.happened.is_empty() && restarted.to_come().len() == 1, "the new version's stage has not come");
-    assert!(!restarted.is_owner(&did(&DANA)), "its first rules hold until it does");
+    assert!(!restarted.may_change(&did(&DANA)), "its first rules hold until it does");
     let under_new = go(&restarted, &change(&restarted, happened(&restarted, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
-    assert!(under_new.is_owner(&did(&DANA)));
+    assert!(under_new.may_change(&did(&DANA)));
 }
 
 #[test]
@@ -2885,9 +2891,143 @@ fn a_count_can_be_a_share_of_the_people_who_may_as_they_are_on_the_day() {
     let state = team_with_later(&[&SAM], &[&DANA, &ERIN], by_share(json!("every_person"), "more_than_half"));
     assert_eq!(state.confirmations(&state.rules.later[0]), 2);
     assert!(go(&state, &change(&state, happened(&state, "cooperative"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 confirmed"));
-    assert!(go(&state, &change(&state, happened(&state, "cooperative"), &DANA, &[&DANA, &ERIN], &DANA)).unwrap().is_owner(&did(&ERIN)));
+    assert!(go(&state, &change(&state, happened(&state, "cooperative"), &DANA, &[&DANA, &ERIN], &DANA)).unwrap().may_change(&did(&ERIN)));
     // Of people named alone, the share is of all of them, in the team or not.
     let named = team_with_later(&[&SAM], &[&DANA, &ERIN], by_share(json!({ "people": [did(&DANA), did(&ERIN), did(&MIA), did(&NED)] }), "three_quarters"));
     assert_eq!(named.confirmations(&named.rules.later[0]), 3);
     assert!(go(&named, &change(&named, happened(&named, "cooperative"), &DANA, &[&DANA, &ERIN], &DANA)).unwrap_err().contains("2 of 3 confirmed"));
+}
+
+#[test]
+fn replacing_someone_who_cannot_act_takes_the_count_that_removing_them_takes() {
+    // Three people who may change the agreement; removing someone takes two.
+    let (_, _, start) = team(&[&SAM, &DANA, &ERIN], &[&NED], json!({ "needed": { "remove_member": 2 } }));
+    let begin = |signers: &[&[u8; 32]]| change(&start, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&NED)), agreement: String::new() }, signers[0], signers, signers[0]);
+    // One person alone does not begin it, where one alone could not remove.
+    let why = go(&start, &begin(&[&DANA])).unwrap_err();
+    assert!(why.contains("1 of 2") && why.contains("counted as removing them is"), "{why}");
+    // The person it is about does not count, nor does someone who may not remove.
+    assert!(go(&start, &begin(&[&DANA, &SAM])).unwrap_err().contains("1 of 2"));
+    assert!(go(&start, &begin(&[&DANA, &NED])).unwrap_err().contains("1 of 2"));
+    let progress = start.progress(&Act::ReplaceStart { who: did(&SAM), takes: None, agreement: start.rules.hash.clone() }, &[did(&DANA)]);
+    assert_eq!((progress.have, progress.needed), (1, 2));
+    let started = begin(&[&DANA, &ERIN]);
+    let waiting = go(&start, &started).unwrap();
+    assert_eq!(waiting.replacing.len(), 1);
+
+    // Finishing takes the same count, among the people who may at that moment.
+    let began = T0 + DAY_MS;
+    let finish = |state: &State, signers: &[&[u8; 32]]| change(state, Act::ReplaceFinish { start: started.proposal.hash() }, signers[0], signers, signers[0]);
+    let alone = finish(&waiting, &[&DANA]);
+    let why = apply(&waiting, &alone, &NoRecords, &sealed_at(&[(started.hash(), began), (alone.hash(), began + 30 * DAY_MS)])).unwrap_err();
+    assert!(why.contains("1 of 2") && why.contains("who may now"), "{why}");
+    let both = finish(&waiting, &[&DANA, &ERIN]);
+    let done = apply(&waiting, &both, &NoRecords, &sealed_at(&[(started.hash(), began), (both.hash(), began + 30 * DAY_MS)])).unwrap();
+    assert!(done.member(&did(&SAM)).is_none() && done.may_change(&did(&NED)));
+}
+
+#[test]
+fn whoever_began_a_wait_and_lost_the_role_does_not_finish_it() {
+    // Dana begins the wait to replace Sam, then loses the role that let her.
+    let (_, _, start) = team(&[&SAM, &DANA, &ERIN], &[&NED], json!({}));
+    let started = change(&start, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&DANA)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
+    let waiting = go(&start, &started).unwrap();
+    let also_member = go(&waiting, &change(&waiting, give(&DANA, "member"), &ERIN, &[&ERIN], &ERIN)).unwrap();
+    let lowered = go(&also_member, &change(&also_member, take(&DANA, "owner"), &ERIN, &[&ERIN], &ERIN)).unwrap();
+    assert!(!lowered.may_change(&did(&DANA)));
+    assert_eq!(lowered.replacing.len(), 1, "the wait is the team's, not hers");
+    let began = T0 + DAY_MS;
+    let hers = change(&lowered, Act::ReplaceFinish { start: started.proposal.hash() }, &DANA, &[&DANA], &DANA);
+    let why = apply(&lowered, &hers, &NoRecords, &sealed_at(&[(started.hash(), began), (hers.hash(), began + 30 * DAY_MS)])).unwrap_err();
+    assert!(why.contains("0 of 1") && why.contains("who may now"), "{why}");
+    // Someone who holds the say now finishes it.
+    let erins = change(&lowered, Act::ReplaceFinish { start: started.proposal.hash() }, &ERIN, &[&ERIN], &ERIN);
+    assert!(apply(&lowered, &erins, &NoRecords, &sealed_at(&[(started.hash(), began), (erins.hash(), began + 30 * DAY_MS)])).is_ok());
+
+    // A wait ends when the person it is about no longer may change the agreement.
+    let sam_member = go(&waiting, &change(&waiting, give(&SAM, "member"), &ERIN, &[&ERIN], &ERIN)).unwrap();
+    assert_eq!(sam_member.replacing.len(), 1);
+    let sam_lowered = go(&sam_member, &change(&sam_member, take(&SAM, "owner"), &ERIN, &[&ERIN], &ERIN)).unwrap();
+    assert!(sam_lowered.replacing.is_empty(), "nobody takes the roles of a person for having once been able to change the agreement");
+}
+
+#[test]
+fn nobody_yet_is_an_answer_only_while_one_person_may_change_the_agreement() {
+    // One person runs the team and says nobody takes over yet.
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": "nobody_yet" }));
+    assert_eq!(start.rules.if_someone_cannot_act, IfSomeoneCannotAct::NobodyYet);
+    // Nobody can begin replacing them.
+    let why = go(&start, &change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err();
+    assert!(why.contains("names nobody to take over yet"), "{why}");
+    // A second person is not given that power until the agreement says who takes over.
+    let why = go(&start, &change(&start, give(&ERIN, "owner"), &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(why.contains("only while one person may") && why.contains("Change the agreement"), "{why}");
+    // Members come and go as usual.
+    assert!(go(&start, &change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM)).is_ok());
+    // It is refused for a team that starts with two who may.
+    let two = agreement(&[&SAM, &DANA], &[], json!({ "if_someone_cannot_act": "nobody_yet" }));
+    let problems = rules(&two).unwrap_err();
+    assert!(problems.len() == 1 && problems[0].to_string().contains("only while one person may"), "{problems:?}");
+}
+
+#[test]
+fn the_others_replace_someone_only_where_some_role_may_remove() {
+    let mut document = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
+    document["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute", "pool"]);
+    document["blocks"][2]["custom"]["needed"].as_object_mut().unwrap().remove("remove_member");
+    let problems = rules(&document).unwrap_err();
+    assert!(problems.len() == 1 && problems[0].to_string().contains("no role here may remove a member"), "{problems:?}");
+}
+
+#[test]
+fn an_agreement_may_say_something_else_for_someone_removed() {
+    let (plain, _) = rules(&agreement(&[&SAM], &[&ERIN], json!({}))).unwrap();
+    assert_eq!((plain.removed, plain.on_removal()), (None, (Added::TeamKeepsAndCopy, Rights::Keep)));
+    let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+    document["blocks"][3]["custom"]["removed"] = json!({ "added": "team_keeps", "received": "no_rights" });
+    let (stated, _) = rules(&document).unwrap();
+    assert_eq!(stated.on_removal(), (Added::TeamKeeps, Rights::NoRights));
+    assert_eq!((stated.added, stated.received), (Added::TeamKeepsAndCopy, Rights::Keep), "leaving is as before");
+    // Both answers, or it is left out; and changing it is never only a tightening.
+    for wrong in [json!({ "added": "team_keeps" }), json!({ "added": "team_keeps", "received": "maybe" }), json!("team_keeps")] {
+        document["blocks"][3]["custom"]["removed"] = wrong;
+        assert!(rules(&document).unwrap_err()[0].to_string().contains("Leave it out where being removed gives what leaving gives"));
+    }
+    let mut same_hash = stated;
+    same_hash.hash = plain.hash.clone();
+    assert!(!plain.tightened_by(&same_hash));
+}
+
+#[test]
+fn handing_on_the_roles_of_someone_replaced_takes_the_count_for_giving_a_role() {
+    // One person can remove; giving a role takes both of the others.
+    let (_, _, start) = team(&[&SAM, &DANA, &ERIN], &[&NED], json!({ "needed": { "give_role": 2 } }));
+    let begin = |takes: Option<String>, signers: &[&[u8; 32]]| change(&start, Act::ReplaceStart { who: did(&SAM), takes, agreement: String::new() }, signers[0], signers, signers[0]);
+    let why = go(&start, &begin(Some(did(&NED)), &[&DANA])).unwrap_err();
+    assert!(why.contains("1 of 2") && why.contains("counted as giving a role is"), "{why}");
+    // Without handing them on, the removal count is enough; with it, both sign.
+    assert!(go(&start, &begin(None, &[&DANA])).is_ok());
+    let started = begin(Some(did(&NED)), &[&DANA, &ERIN]);
+    let waiting = go(&start, &started).unwrap();
+    let began = T0 + DAY_MS;
+    let alone = change(&waiting, Act::ReplaceFinish { start: started.proposal.hash() }, &DANA, &[&DANA], &DANA);
+    assert!(apply(&waiting, &alone, &NoRecords, &sealed_at(&[(started.hash(), began), (alone.hash(), began + 30 * DAY_MS)])).unwrap_err().contains("counted as giving a role is"));
+}
+
+#[test]
+fn the_others_replace_only_those_some_remover_could_remove() {
+    // A lesser role may change the agreement and remove; the full role holds more: nobody could remove its holder.
+    let mut document = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
+    document["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute", "pool"]);
+    document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "remove_member", "read", "contribute"]);
+    let problems = rules(&document).unwrap_err();
+    assert!(problems.len() == 1 && problems[0].to_string().contains("nobody could remove a holder of the role owner"), "{problems:?}");
+}
+
+#[test]
+fn a_wait_outlives_whoever_proposed_it_where_the_others_decide() {
+    let (_, _, start) = team(&[&SAM, &DANA, &ERIN], &[&NED], json!({}));
+    let waiting = go(&start, &change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA)).unwrap();
+    let left = go(&waiting, &change(&waiting, Act::Leave, &DANA, &[&DANA], &DANA)).unwrap();
+    assert_eq!(left.replacing.len(), 1);
 }

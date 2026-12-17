@@ -182,17 +182,21 @@
             "every_person"
           ]
         },
-        "if_an_owner_cannot_act": {
-          "description": "Required. An owner is anyone who may change the agreement. A team always has an owner, so the agreement says who takes over when one cannot act: the other owners after a wait, or a named person after a wait. The wait is measured by the network's time for its changes.",
+        "if_someone_cannot_act": {
+          "description": "Required. Someone can always change a team's agreement, so it says who takes over when a person who may change it cannot act: the others after a wait, counted as removing that person is (so some role must hold remove_member); a named person after a wait; or \"nobody_yet\", which is an answer only while one person may change the agreement. The wait is measured by the network's time for its changes.",
           "oneOf": [
             {
               "type": "object",
               "required": [
-                "others_after_days"
+                "the_others",
+                "after_days"
               ],
               "additionalProperties": false,
               "properties": {
-                "others_after_days": {
+                "the_others": {
+                  "const": "remove_count"
+                },
+                "after_days": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 365
@@ -209,7 +213,7 @@
               "properties": {
                 "named": {
                   "$ref": "#/$defs/identity",
-                  "description": "Not one of the owners."
+                  "description": "Not one of the people who may change the agreement."
                 },
                 "after_days": {
                   "type": "integer",
@@ -217,6 +221,9 @@
                   "maximum": 365
                 }
               }
+            },
+            {
+              "const": "nobody_yet"
             }
           ]
         },
@@ -384,7 +391,7 @@
       },
       "required": [
         "needed",
-        "if_an_owner_cannot_act",
+        "if_someone_cannot_act",
         "pause"
       ]
     },
@@ -413,6 +420,32 @@
             "no_rights"
           ],
           "description": "What others added and the person already has. keep: they may keep it. no_rights: they have no rights to it any more."
+        },
+        "removed": {
+          "type": "object",
+          "description": "Optional. The agreement's own answers for someone who is removed. Left out, being removed gives what leaving gives.",
+          "required": [
+            "added",
+            "received"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "added": {
+              "enum": [
+                "team_keeps_and_copy",
+                "team_keeps",
+                "goes_with_them"
+              ],
+              "description": "What a person added to the team. team_keeps_and_copy: the team keeps it and they may keep and use a copy. team_keeps: it is the team's alone, and they have no rights to it any more. goes_with_them: it leaves with them and the team does not keep it."
+            },
+            "received": {
+              "enum": [
+                "keep",
+                "no_rights"
+              ],
+              "description": "What others added and the person already has. keep: they may keep it. no_rights: they have no rights to it any more."
+            }
+          }
         },
         "when_ended": {
           "enum": [
@@ -589,9 +622,9 @@
             "emergency": {
               "enum": [
                 "no",
-                "an_owner_alone"
+                "one_who_may_change_alone"
               ],
-              "description": "Whether an owner may say yes alone when the people who can say yes cannot be reached. Not an owner who answers for the AI that asks, unless those_who_answer is \"may\". The app marks its record and tells each of them."
+              "description": "Whether one person who may change the agreement may say yes alone when the people who can say yes cannot be reached. Not one who answers for the AI that asks, unless those_who_answer is \"may\". The app marks its record and tells each of them."
             }
           }
         }

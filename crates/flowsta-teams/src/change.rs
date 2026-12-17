@@ -113,12 +113,12 @@ pub enum Act {
     /// `agreement` is the hash of the version of the agreement it is said
     /// under ([`crate::Rules::hash`]): said under another, it is refused.
     Happened { event: String, agreement: String },
-    /// An owner cannot act: the wait before they are replaced begins.
+    /// Someone who may change the agreement cannot act: the wait before they are replaced begins.
     /// `takes` is who gets their role. `agreement` is the version of the
     /// agreement it begins under: how long the wait is, and who may be
     /// named, are that version's.
-    ReplaceStart { owner: String, takes: Option<String>, agreement: String },
-    /// The owner in question says they can act after all.
+    ReplaceStart { who: String, takes: Option<String>, agreement: String },
+    /// The person in question says they can act after all.
     ReplaceCancel { start: String },
     /// The wait is over. `start` is the hash of the proposal that began it.
     ReplaceFinish { start: String },
@@ -334,8 +334,8 @@ impl Proposal {
                 act.insert("event".into(), json!(event));
                 act.insert("agreement".into(), json!(agreement));
             }
-            Act::ReplaceStart { owner, takes, agreement } => {
-                act.insert("owner".into(), json!(owner));
+            Act::ReplaceStart { who, takes, agreement } => {
+                act.insert("who".into(), json!(who));
                 if let Some(takes) = takes {
                     act.insert("takes".into(), json!(takes));
                 }
@@ -470,8 +470,8 @@ impl Proposal {
                 Act::Happened { agreement: hash_of(c, "agreement", what)?, event: c.get("event").and_then(Value::as_str).filter(|id| (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).ok_or(format!("{what} names no later stage of the agreement"))?.to_string() }
             }
             "replace_start" => {
-                let c = fields(&["owner", "takes", "agreement"])?;
-                Act::ReplaceStart { owner: did(c, "owner", what)?, takes: maybe(c, "takes", || did(c, "takes", what))?, agreement: hash_of(c, "agreement", what)? }
+                let c = fields(&["who", "takes", "agreement"])?;
+                Act::ReplaceStart { who: did(c, "who", what)?, takes: maybe(c, "takes", || did(c, "takes", what))?, agreement: hash_of(c, "agreement", what)? }
             }
             "replace_cancel" => Act::ReplaceCancel { start: hash_of(fields(&["start"])?, "start", what)? },
             "replace_finish" => Act::ReplaceFinish { start: hash_of(fields(&["start"])?, "start", what)? },
@@ -627,7 +627,7 @@ pub fn ask_text(team: &str, since: &str, power: &str, request: &str, by: &str, a
 }
 
 /// What a person signs to say yes to an ask, named by its hash
-/// ([`crate::Asked::hash`]). `emergency` is an owner saying yes alone.
+/// ([`crate::Asked::hash`]). `emergency` is one person who may change the agreement saying yes alone.
 pub fn yes_text(team: &str, ask: &str, emergency: bool, by: &str, at: u64) -> String {
     format!("{YES_LABEL}{team}:{ask}:{}:{by}:{at}", if emergency { "emergency" } else { "yes" })
 }
@@ -641,7 +641,7 @@ pub fn entry_hash(proposal: &str, previous: &str, number: u64) -> String {
 /// to it, and where a member placed it.
 ///
 /// Agreeing and placing are apart on purpose. A change that needs two of
-/// three owners may wait days for its second signature while the team's
+/// three people may wait days for its second signature while the team's
 /// history moves on; whoever completes it places it after the latest
 /// change, and nobody signs twice.
 #[derive(Clone, Debug, PartialEq)]
