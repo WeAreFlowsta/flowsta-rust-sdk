@@ -57,6 +57,7 @@ fn summary(agreement: &format::Agreement) -> Value {
         "ais": s.ais,
         "public": s.public,
         "written": s.written.iter().map(|w| json!({ "heading": w.heading, "text": w.text })).collect::<Vec<_>>(),
+        "in_order": s.in_order.iter().map(|section| section.to_value()).collect::<Vec<_>>(),
         "attachments": s.attachments.iter().map(|(name, hash)| json!({ "name": name, "hash": hash })).collect::<Vec<_>>(),
         "notes": s.notes,
     })
@@ -300,6 +301,9 @@ mod tests {
         assert_eq!(found["ok"], true);
         assert_eq!(found["state"], "partly_signed");
         assert_eq!(found["summary"]["written"][0]["heading"], "The work");
+        let clauses = found["summary"]["in_order"].as_array().unwrap();
+        assert_eq!(clauses.last().unwrap()["heading"], "The work");
+        assert_eq!(clauses[0]["number"], 1);
         let parties = found["parties"].as_array().unwrap();
         assert_eq!(parties.len(), 2);
         assert_eq!(parties.iter().filter(|p| p["state"] == "signed").count(), 1);

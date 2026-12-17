@@ -1242,3 +1242,46 @@ fn a_record_that_asks_nothing_is_signed_over_the_same_text_as_before() {
     let signed = Signed { act: Act::Sign, party: "p".into(), signer: "s".into(), at: 5, username: Some("dana".into()), stated_name: Some("Dana".into()), note: None, covered: true, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
     assert_eq!(signed.statement("h"), with);
 }
+
+#[test]
+fn clauses_are_numbered_by_where_they_stand_and_nobody_types_a_number() {
+    let text = "The fee is 4,000, paid in two halves.\n\nThe second half is due when:\n- the final files are delivered\n- the client has approved them:\n  - in writing\n  - within five days\n\nLate payment\ncarries interest.";
+    let shown: Vec<(u8, String, String)> = clause_lines(3, text).into_iter().map(|line| (line.level, line.number, line.reference)).collect();
+    let expect = [(1, "3.1", "3.1"), (1, "3.2", "3.2"), (2, "(a)", "3.2(a)"), (2, "(b)", "3.2(b)"), (3, "(i)", "3.2(b)(i)"), (3, "(ii)", "3.2(b)(ii)"), (1, "3.3", "3.3")];
+    assert_eq!(shown, expect.map(|(level, number, reference)| (level, number.to_string(), reference.to_string())));
+    assert_eq!(clause_lines(3, text)[6].text, "Late payment\ncarries interest.");
+
+    // One paragraph: the clause's own number is its reference, and items sit under it.
+    let one: Vec<(String, String)> = clause_lines(2, "Dana delivers:\n- a logo\n- a style guide").into_iter().map(|line| (line.number, line.reference)).collect();
+    assert_eq!(one, [("".to_string(), "2".to_string()), ("(a)".into(), "2(a)".into()), ("(b)".into(), "2(b)".into())]);
+    // Nothing is left out or left without a place: an item with nothing above it moves up.
+    let odd: Vec<(u8, String)> = clause_lines(1, "  - deep first\n- then an item\n\n\n").into_iter().map(|line| (line.level, line.text)).collect();
+    assert_eq!(odd, [(1, "deep first".to_string()), (2, "then an item".to_string())]);
+    assert!(clause_lines(1, " \n\n").is_empty());
+    // Past z, and roman numbers.
+    let many = format!("Items:\n{}", (0..28).map(|_| "- x\n").collect::<String>());
+    assert_eq!(clause_lines(1, &many).last().unwrap().number, "(ab)");
+    let deep = format!("Items:\n- one\n{}", (0..9).map(|_| "  - x\n").collect::<String>());
+    let numbers: Vec<String> = clause_lines(1, &deep).into_iter().filter(|line| line.level == 3).map(|line| line.number).collect();
+    assert_eq!(numbers, ["(i)", "(ii)", "(iii)", "(iv)", "(v)", "(vi)", "(vii)", "(viii)", "(ix)"]);
+
+    // The whole agreement, in its author's order: the parties are not a clause, every other block is.
+    let agreement = check(&design()).unwrap();
+    let sections = summary(&agreement, &Plain).in_order;
+    let read: Vec<(u32, &str, Option<&str>, bool)> = sections.iter().map(|s| (s.number, s.kind.as_str(), s.heading.as_deref(), s.written)).collect();
+    assert_eq!(read, [(1, "dates", Some("Dates"), false), (2, "ending", Some("Ending"), false), (3, "changing", Some("Changes"), false), (4, "clause", Some("The work"), true)]);
+    // A rule with two sentences reads 1.1 and 1.2; one sentence takes the clause's number.
+    assert_eq!(sections[0].lines.iter().map(|line| line.number.as_str()).collect::<Vec<_>>(), ["1.1", "1.2"]);
+    assert!(sections[0].lines[0].text.starts_with("It starts on"));
+    assert_eq!((sections[1].lines.len(), sections[1].lines[0].number.as_str(), sections[1].lines[0].reference.as_str()), (1, "", "2"));
+
+    // Moving a block renumbers; the order is in the signed document, so the hash differs too.
+    let mut moved = design();
+    let blocks = moved["blocks"].as_array_mut().unwrap();
+    let work = blocks.remove(4);
+    blocks.insert(1, work);
+    let moved = check(&moved).unwrap();
+    let after: Vec<(u32, String)> = summary(&moved, &Plain).in_order.into_iter().map(|s| (s.number, s.kind)).collect();
+    assert_eq!(after, [(1, "clause".to_string()), (2, "dates".into()), (3, "ending".into()), (4, "changing".into())]);
+    assert_ne!(moved.hash, agreement.hash);
+}
