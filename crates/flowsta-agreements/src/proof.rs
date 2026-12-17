@@ -212,6 +212,9 @@ impl Proven {
                 // and is not said: the only names a proof speaks of are
                 // the ones people put their own signatures to.
                 Act::AskName => continue,
+                // A comment is its writer's words about the agreement and
+                // proves nothing about it: a proof does not say them.
+                Act::Comment => continue,
                 Act::Problem => format!("{who} said something is wrong with hand-over {} for the promise \"{}\" ({when}, by their own clock).", short_mark(&record.signed), record.signed.promise.as_deref().unwrap_or_default()),
             });
         }
