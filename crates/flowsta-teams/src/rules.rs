@@ -1335,3 +1335,160 @@ pub fn group_agreement(title: &str, people: &[String], made_at: &str, open_until
         ]
     })
 }
+
+fn needed_value(needed: Needed) -> Value {
+    match needed {
+        Needed::All => Value::from("all"),
+        Needed::Count(count) => Value::from(count),
+        Needed::Share(share) => Value::from(share.as_str()),
+    }
+}
+
+fn who_value(who: &WhoMayPause) -> Value {
+    match who {
+        WhoMayPause::EveryPerson => Value::from("every_person"),
+        WhoMayPause::Named { roles, people } => {
+            let mut named = Map::new();
+            if !roles.is_empty() {
+                named.insert("roles".into(), Value::from(roles.clone()));
+            }
+            if !people.is_empty() {
+                named.insert("people".into(), Value::from(people.clone()));
+            }
+            Value::Object(named)
+        }
+    }
+}
+
+fn how_value(how: &How) -> Value {
+    match how {
+        How::Do => Value::from("do"),
+        How::Ask(ask) => serde_json::json!({
+            "ask": if ask.everyone { "everyone" } else { "ais" },
+            "yes_from": ask.yes_from,
+            "needed": needed_value(ask.needed),
+            "those_who_answer": match ask.those_who_answer { ThoseWhoAnswer::May => "may", ThoseWhoAnswer::AtMostOne => "at_most_one", ThoseWhoAnswer::MayNot => "may_not" },
+            "waits_hours": ask.waits_hours,
+            "standing_yes": match ask.standing_yes_hours { Some(hours) => serde_json::json!({ "up_to_hours": hours }), None => Value::from("no") },
+            "emergency": if ask.emergency { "one_who_may_change_alone" } else { "no" },
+        }),
+    }
+}
+
+/// A role and one of its powers of an app's own, each with a value: as
+/// `{ role: { power: value } }`.
+fn by_role_and_power<'a>(entries: impl Iterator<Item = (&'a String, &'a String, Value)>) -> Value {
+    let mut by_role = Map::new();
+    for (role, power, value) in entries {
+        if let Some(powers) = by_role.entry(role.clone()).or_insert_with(|| Value::Object(Map::new())).as_object_mut() {
+            powers.insert(power.clone(), value);
+        }
+    }
+    Value::Object(by_role)
+}
+
+impl Rules {
+    /// States how many must sign a kind of change (`add_member`, ...,
+    /// or `tighten`), or with `None` states nothing for it. For a program
+    /// that changes a team's rules and writes them out again with
+    /// [`Rules::blocks`]; [`rules`] decides whether what was written
+    /// reads.
+    pub fn set_needed(&mut self, kind: &str, needed: Option<Needed>) {
+        self.needed.retain(|(key, _)| key != kind);
+        if let Some(needed) = needed {
+            self.needed.push((kind.to_string(), needed));
+        }
+    }
+
+    /// Every count the agreement states, by kind of change.
+    pub fn all_needed(&self) -> &[(String, Needed)] {
+        &self.needed
+    }
+
+    /// These rules written out as the three blocks of a team's agreement
+    /// (`roles`, `who_may`, `keeping`), with every answer in `custom`:
+    /// what [`rules`] reads back as the same rules. `text` gives each
+    /// block's words, from the rules it states and the block's name; it
+    /// is asked for the blocks of each later stage too, with that
+    /// stage's rules.
+    ///
+    /// So a program holds a team's rules, changes them, and writes a new
+    /// version of the agreement without knowing how any answer is
+    /// spelled. The words are the program's own: this library reads only
+    /// `custom`, so whoever shows an agreement should make its words
+    /// from the rules, never trust the words beside them.
+    pub fn blocks(&self, text: &dyn Fn(&Rules, &str) -> String) -> Vec<Value> {
+        let mut roles = Map::new();
+        for (role, may) in &self.roles {
+            let mut list: Vec<Value> = may.iter().map(|may| Value::from(may.as_str())).collect();
+            list.extend(self.app_may(role).iter().map(|power| Value::from(power.as_str())));
+            roles.insert(role.clone(), Value::from(list));
+        }
+        let mut roles_custom = Map::new();
+        roles_custom.insert("roles".into(), Value::Object(roles));
+        if let Some(word) = &self.is_a {
+            roles_custom.insert("is".into(), Value::from(word.as_str()));
+        }
+        if !self.open_to_ais.is_empty() {
+            roles_custom.insert("open_to_ais".into(), Value::from(self.open_to_ais.clone()));
+        }
+        if !self.says.is_empty() {
+            roles_custom.insert("says".into(), Value::Object(self.says.iter().map(|(power, words)| (power.clone(), Value::from(words.as_str()))).collect()));
+        }
+
+        let mut who_may = Map::new();
+        who_may.insert("needed".into(), Value::Object(self.needed.iter().map(|(kind, needed)| (kind.clone(), needed_value(*needed))).collect()));
+        if self.a_new_agreement_needs_everyone {
+            who_may.insert("a_new_agreement_needs".into(), Value::from("every_person"));
+        }
+        who_may.insert(
+            "if_someone_cannot_act".into(),
+            match &self.if_someone_cannot_act {
+                IfSomeoneCannotAct::TheOthers { days } => serde_json::json!({ "the_others": "remove_count", "after_days": days }),
+                IfSomeoneCannotAct::Named { who, days } => serde_json::json!({ "named": who, "after_days": days }),
+                IfSomeoneCannotAct::NobodyYet => Value::from("nobody_yet"),
+            },
+        );
+        let mut pause = Map::new();
+        pause.insert("ais".into(), who_value(&self.pause.ais));
+        if let Some(tools) = &self.pause.tools {
+            pause.insert("tools".into(), who_value(tools));
+        }
+        if !self.pause.for_tools.is_empty() {
+            pause.insert("for".into(), Value::Object(self.pause.for_tools.iter().map(|(tool, who)| (tool.clone(), who_value(who))).collect()));
+        }
+        who_may.insert("pause".into(), Value::Object(pause));
+        if !self.how.is_empty() {
+            who_may.insert("how".into(), by_role_and_power(self.how.iter().map(|(role, power, how)| (role, power, how_value(how)))));
+        }
+        if !self.limits.is_empty() {
+            who_may.insert("limits".into(), by_role_and_power(self.limits.iter().map(|(role, power, limits)| (role, power, serde_json::from_str(limits).unwrap_or(Value::Null)))));
+        }
+        if !self.later.is_empty() {
+            let stages: Vec<Value> = self
+                .later
+                .iter()
+                .map(|stage| {
+                    let when = match &stage.when {
+                        When::From(moment) => serde_json::json!({ "from": moment }),
+                        When::People(count) => serde_json::json!({ "people": count }),
+                        When::Confirmed { by, needed } => serde_json::json!({ "confirmed_by": who_value(by), "needed": needed_value(*needed) }),
+                    };
+                    serde_json::json!({ "id": stage.id, "when": when, "says": stage.says, "blocks": stage.then.blocks(text) })
+                })
+                .collect();
+            who_may.insert("later".into(), Value::from(stages));
+        }
+
+        let mut keeping = Map::new();
+        keeping.insert("added".into(), Value::from(self.added.as_str()));
+        keeping.insert("received".into(), Value::from(self.received.as_str()));
+        if let Some((added, received)) = self.removed {
+            keeping.insert("removed".into(), serde_json::json!({ "added": added.as_str(), "received": received.as_str() }));
+        }
+        keeping.insert("when_ended".into(), Value::from(self.when_ended.as_str()));
+        keeping.insert("keep_days".into(), self.keep_days.map_or(Value::from("no_limit"), Value::from));
+
+        [("roles", roles_custom), ("who_may", who_may), ("keeping", keeping)].into_iter().map(|(block, custom)| serde_json::json!({ "block": block, "text": text(self, block), "custom": custom })).collect()
+    }
+}
