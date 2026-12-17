@@ -1,7 +1,7 @@
 //! The summary a person reads before signing, written from the blocks
 //! themselves and never taken from whoever wrote the document.
 
-use crate::check::{Agreement, Block, Needed, Party, Public, Who, Wins};
+use crate::check::{Agreement, Block, Needed, Party, Problem, Public, Who, Wins};
 use crate::moment::Moment;
 
 /// How identities, teams and moments are shown. The defaults show a short
@@ -58,6 +58,9 @@ pub struct Summary {
     /// `enforced`, `ais`, `promised` and `written`, arranged to be read
     /// and referred to as a contract is.
     pub in_order: Vec<Section>,
+    /// Every reference one clause makes to another, for a last look
+    /// before sending: where it is, what it points at, and how that begins.
+    pub references: Vec<Referred>,
     /// Attached files, by name and hash.
     pub attachments: Vec<(String, String)>,
     /// Things a reader should know about the document itself.
@@ -96,6 +99,106 @@ pub struct Line {
     /// The whole reference: "3.2(a)(i)". For the only paragraph, "3".
     pub reference: String,
     pub text: String,
+}
+
+/// One reference in the written words, as it resolves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Referred {
+    /// The part the reference is written in: "4.1".
+    pub from: String,
+    /// The part it points at: "3.2(a)".
+    pub to: String,
+    /// The heading of the clause pointed at, when it has one.
+    pub heading: Option<String>,
+    /// The words pointed at.
+    pub text: String,
+}
+
+/// A reference as it is written in a clause's text: `[[name]]` for a whole
+/// clause, `[[name.2]]` for its second paragraph, `[[name.2(b)(i)]]` for
+/// an item, `[[name(a)]]` for an item of a clause with one paragraph. The
+/// name is a clause's `name`, a promise's `id`, or the kind of a block
+/// there is one of (`[[ending]]`). Returns each one's place in the text,
+/// its name and what follows the name.
+pub fn references_in(text: &str) -> Vec<(std::ops::Range<usize>, &str, &str)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(open) = text[from..].find("[[").map(|at| at + from) {
+        let Some(close) = text[open + 2..].find("]]").map(|at| at + open + 2) else { break };
+        let inner = &text[open + 2..close];
+        let name_len = inner.bytes().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_').count();
+        let (name, tail) = inner.split_at(name_len);
+        let tail_ok = tail.is_empty() || ((tail.starts_with('.') || tail.starts_with('(')) && tail.len() <= 40 && tail.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'(' | b')')));
+        if (1..=40).contains(&name.len()) && tail_ok {
+            found.push((open..close + 2, name, tail));
+            from = close + 2;
+        } else {
+            // Not a reference: two square brackets someone wrote.
+            from = open + 2;
+        }
+    }
+    found
+}
+
+/// What blocks can be referred to by, and the clause each became.
+fn target<'a>(names: &[(String, usize)], sections: &'a [Section], name: &str, tail: &str) -> Option<(&'a Section, &'a Line)> {
+    let section = &sections[names.iter().find(|(known, _)| known == name)?.1];
+    let wanted = format!("{}{tail}", section.number);
+    match tail {
+        "" => section.lines.first().map(|line| (section, line)),
+        _ => section.lines.iter().find(|line| line.reference == wanted).map(|line| (section, line)),
+    }
+}
+
+/// `text` with every reference that resolves written as a reader sees it,
+/// "clause 3.2(a)". One that does not resolve is left as it was written.
+fn resolved(text: &str, names: &[(String, usize)], sections: &[Section], mut each: impl FnMut(&Section, &Line, &str)) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (place, name, tail) in references_in(text) {
+        let Some((section, line)) = target(names, sections, name, tail) else { continue };
+        let to = if tail.is_empty() { section.number.to_string() } else { line.reference.clone() };
+        out.push_str(&text[at..place.start]);
+        out.push_str("clause ");
+        out.push_str(&to);
+        at = place.end;
+        each(section, line, &to);
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// The references in a checked document's written words that point at
+/// nothing: a name no block has, or a part the clause does not have.
+pub(crate) fn reference_problems(agreement: &Agreement) -> Vec<Problem> {
+    let (sections, names) = sections_of(agreement, &Plain);
+    let mut problems = Vec::new();
+    for (i, block) in agreement.blocks.iter().enumerate() {
+        let (Block::Clause { text, .. } | Block::Reserved { text, .. }) = block else { continue };
+        for (_, name, tail) in references_in(text) {
+            if target(&names, &sections, name, tail).is_none() {
+                let known = names.iter().any(|(known, _)| known == name);
+                problems.push(Problem {
+                    at: format!("blocks[{i}].text"),
+                    says: if known { format!("refers to [[{name}{tail}]], and \"{name}\" has no part {tail}. Point it at a part that is there, or at the whole clause: [[{name}]].") } else { format!("refers to [[{name}{tail}]], and nothing in this agreement is named \"{name}\". Give the clause it means that name, or remove the reference.") },
+                });
+            }
+        }
+    }
+    problems
+}
+
+/// The numbered clauses of an agreement with references still as written,
+/// and what each can be referred to by (the place of its clause in the list).
+fn sections_of(agreement: &Agreement, show: &dyn Show) -> (Vec<Section>, Vec<(String, usize)>) {
+    let s = summary_before_references(agreement, show);
+    (s.0.in_order, s.1)
+}
+
+impl Referred {
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::json!({ "from": self.from, "to": self.to, "heading": self.heading, "text": self.text })
+    }
 }
 
 impl Section {
@@ -238,7 +341,30 @@ fn who(who: &Who, agreement: &Agreement) -> String {
 
 /// Writes the summary of an agreement.
 pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
-    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), in_order: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
+    let (mut s, names) = summary_before_references(agreement, show);
+    // References read as the number of what they point at.
+    let numbered = s.in_order.clone();
+    let mut references = Vec::new();
+    for section in s.in_order.iter_mut().filter(|section| section.written) {
+        for line in &mut section.lines {
+            let from = line.reference.clone();
+            line.text = resolved(&line.text, &names, &numbered, |to_section, to_line, to| references.push(Referred { from: from.clone(), to: to.to_string(), heading: to_section.heading.clone(), text: to_line.text.clone() }));
+        }
+    }
+    for written in &mut s.written {
+        written.text = resolved(&written.text, &names, &numbered, |_, _, _| {});
+    }
+    // What is pointed at is itself shown as a reader sees it.
+    for referred in &mut references {
+        referred.text = resolved(&referred.text, &names, &numbered, |_, _, _| {});
+    }
+    s.references = references;
+    s
+}
+
+fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary, Vec<(String, usize)>) {
+    let mut names: Vec<(String, usize)> = Vec::new();
+    let mut s = Summary { which_wins: Vec::new(), enforced: Vec::new(), ais: Vec::new(), public: String::new(), promised: Vec::new(), written: Vec::new(), in_order: Vec::new(), references: Vec::new(), attachments: Vec::new(), notes: Vec::new() };
     match agreement.if_words_and_rules_disagree {
         Some(Wins::Words) => s.which_wins.push("If the written clauses and the rules disagree, the written clauses win.".into()),
         Some(Wins::Rules) => s.which_wins.push("If the written clauses and the rules disagree, the rules win.".into()),
@@ -310,7 +436,7 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
                 }
                 s.promised.push(format!("{said}."));
             }
-            Block::Clause { heading, text } => s.written.push(Written { heading: heading.clone(), text: text.clone() }),
+            Block::Clause { heading, text, .. } => s.written.push(Written { heading: heading.clone(), text: text.clone() }),
             Block::Reserved { kind, text } => {
                 s.written.push(Written { heading: None, text: text.clone() });
                 s.notes.push(format!("The section about {} is written only: nothing in it is enforced.", kind.replace('_', " ")));
@@ -321,7 +447,7 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
         let (kind, heading, written, text) = match block {
             // Who is agreeing is not a clause.
             Block::Parties { .. } => continue,
-            Block::Clause { heading, text } => ("clause".to_string(), heading.clone(), true, text.clone()),
+            Block::Clause { heading, text, .. } => ("clause".to_string(), heading.clone(), true, text.clone()),
             Block::Reserved { kind, text } => (kind.clone(), None, true, text.clone()),
             Block::Dates { .. } => ("dates".into(), Some("Dates".into()), false, said(&s.enforced[before.0..])),
             Block::Review { .. } => ("review".into(), Some("Review".into()), false, said(&s.enforced[before.0..])),
@@ -334,6 +460,13 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
         let lines = clause_lines(number, &text);
         if lines.is_empty() {
             continue;
+        }
+        match block {
+            Block::Clause { name: Some(name), .. } => names.push((name.clone(), s.in_order.len())),
+            Block::Clause { .. } => {}
+            Block::Promise { id, .. } => names.push((id.clone(), s.in_order.len())),
+            // A block there is one of is referred to by its kind.
+            _ => names.push((kind.clone(), s.in_order.len())),
         }
         s.in_order.push(Section { number, kind, heading, written, lines });
     }
@@ -360,5 +493,5 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
     if agreement.replaces.is_some() {
         s.notes.push("This is a new version of an earlier agreement.".into());
     }
-    s
+    (s, names)
 }

@@ -1285,3 +1285,86 @@ fn clauses_are_numbered_by_where_they_stand_and_nobody_types_a_number() {
     assert_eq!(after, [(1, "clause".to_string()), (2, "dates".into()), (3, "ending".into()), (4, "changing".into())]);
     assert_ne!(moved.hash, agreement.hash);
 }
+
+/// The good document with a payment clause, and a clause that refers to it.
+fn referring(text: &str) -> Value {
+    let mut document = design();
+    let blocks = document["blocks"].as_array_mut().unwrap();
+    blocks.push(json!({ "block": "clause", "name": "fee", "heading": "Payment", "text": "The fee is 4,000.\n\nThe second half is due when:\n- the files are delivered\n- they are approved:\n  - in writing" }));
+    blocks.push(json!({ "block": "clause", "heading": "Late payment", "text": text }));
+    document
+}
+
+#[test]
+fn a_reference_reads_as_the_number_of_what_it_points_at_and_follows_it() {
+    let document = referring("Interest runs on anything unpaid under [[fee]], from the day in [[fee.2(b)(i)]]. Notice is as in [[ending]]. See also [[fee.1]] and [[the_work(a)]].");
+    // "The work" is clause 4 and has one paragraph; give it a name and an item.
+    let mut document = document;
+    document["blocks"][4] = json!({ "block": "clause", "name": "the_work", "heading": "The work", "text": "Dana delivers:\n- the site design" });
+    let agreement = check(&document).expect("every reference points at something");
+    let s = summary(&agreement, &Plain);
+    let late = s.in_order.last().unwrap();
+    assert_eq!(late.lines[0].text, "Interest runs on anything unpaid under clause 5, from the day in clause 5.2(b)(i). Notice is as in clause 2. See also clause 5.1 and clause 4(a).");
+    assert_eq!(s.written.last().unwrap().text, late.lines[0].text, "the older list of written words reads the same");
+    // The list for a last look: where each is, what it points at, and how that begins.
+    let looked: Vec<(&str, &str, Option<&str>, &str)> = s.references.iter().map(|r| (r.from.as_str(), r.to.as_str(), r.heading.as_deref(), r.text.as_str())).collect();
+    assert_eq!(looked[0], ("6", "5", Some("Payment"), "The fee is 4,000."));
+    assert_eq!(looked[1], ("6", "5.2(b)(i)", Some("Payment"), "in writing"));
+    assert_eq!(looked[2].1, "2");
+    assert_eq!(looked[4], ("6", "4(a)", Some("The work"), "the site design"));
+
+    // Moved, the clause takes its references with it.
+    let blocks = document["blocks"].as_array_mut().unwrap();
+    let payment = blocks.remove(5);
+    blocks.insert(1, payment);
+    let moved = summary(&check(&document).unwrap(), &Plain);
+    assert!(moved.in_order.last().unwrap().lines[0].text.starts_with("Interest runs on anything unpaid under clause 1, from the day in clause 1.2(b)(i). Notice is as in clause 3."));
+
+    // What is signed is the reference as written: the name, never a number.
+    assert!(canonical_json(&document).contains("[[fee.2(b)(i)]]"));
+}
+
+#[test]
+fn a_reference_to_nothing_is_refused_and_a_name_means_one_thing() {
+    let said = |text: &str| problems(&referring(text)).join(" | ");
+    assert!(said("As in [[paymnet]].").contains("nothing in this agreement is named \"paymnet\""));
+    assert!(said("As in [[fee.3]].").contains("\"fee\" has no part .3"));
+    assert!(said("As in [[fee.2(c)]].").contains("has no part .2(c)"));
+    assert!(said("As in [[fee(a)]].").contains("has no part (a)"), "it has more than one paragraph: an item is under one of them");
+    assert!(said("As in [[review]].").contains("nothing in this agreement is named \"review\""), "there is no review block");
+    // Square brackets that are not a reference are words.
+    for words in ["An array is written [[1, 2]].", "[[Not A Name]]", "[[", "open [[fee and never closed", "[[fee.2 (b)]]", "[[]]"] {
+        let agreement = check(&referring(words)).unwrap_or_else(|p| panic!("{words}: {p:?}"));
+        assert_eq!(summary(&agreement, &Plain).in_order.last().unwrap().lines[0].text, words);
+    }
+    // A reference shows a number and nothing else: no text of the clause is pulled in, so nothing loops.
+    let mut each_other = referring("See [[fee]].");
+    each_other["blocks"][5]["text"] = json!("See [[late]].");
+    each_other["blocks"][6]["name"] = json!("late");
+    let s = summary(&check(&each_other).unwrap(), &Plain);
+    assert_eq!((s.in_order[4].lines[0].text.as_str(), s.in_order[5].lines[0].text.as_str()), ("See clause 6.", "See clause 5."));
+    assert_eq!(s.references[0].text, "See clause 5.", "what is pointed at is shown as a reader sees it");
+
+    // A name is short, is not a kind of block, and is one clause's or one promise's.
+    let named = |name: Value| {
+        let mut document = referring("Nothing.");
+        document["blocks"][6]["name"] = name;
+        problems(&document).join(" | ")
+    };
+    for bad in [json!("Payment Terms"), json!(""), json!("ending"), json!("clause"), json!("payment"), json!("fee_"), json!(7), json!("x".repeat(41))] {
+        let found = named(bad.clone());
+        assert!(bad == json!("fee_") || found.contains("must be a short name"), "{bad}: {found}");
+    }
+    assert!(named(json!("fee")).contains("already named"));
+    let mut with_promise = referring("See [[logo]].");
+    with_promise["blocks"].as_array_mut().unwrap().push(json!({ "block": "promise", "id": "logo", "who": "contractor", "what": "Deliver the logo" }));
+    let promised = summary(&check(&with_promise).unwrap(), &Plain);
+    assert_eq!(promised.in_order[5].lines[0].text, "See clause 7.");
+    with_promise["blocks"][6]["name"] = json!("logo");
+    assert!(problems(&with_promise).join(" ").contains("already named"));
+    // The name is part of what is signed.
+    let (mut one, mut other) = (referring("Nothing."), referring("Nothing."));
+    one["blocks"][6]["name"] = json!("late");
+    other["blocks"][6]["name"] = json!("later");
+    assert_ne!(check(&one).unwrap().hash, check(&other).unwrap().hash);
+}
