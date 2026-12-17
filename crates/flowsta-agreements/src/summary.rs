@@ -685,7 +685,8 @@ fn party(party: &Party, show: &dyn Show) -> String {
 
 fn who(who: &Who, agreement: &Agreement) -> String {
     let holders = agreement.holders(&who.roles).len();
-    let roles = list(&who.roles);
+    // The roles as they are read, not as the file spells them: "first party".
+    let roles = list(&who.roles.iter().map(|role| role.replace('_', " ")).collect::<Vec<_>>());
     match who.needed {
         Needed::All if holders == 1 => format!("the {roles}"),
         Needed::All => format!("everyone who is {roles} ({holders} people)"),
