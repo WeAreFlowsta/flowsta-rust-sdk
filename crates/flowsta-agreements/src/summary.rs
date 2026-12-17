@@ -151,8 +151,9 @@ pub struct Line {
     pub number: String,
     /// The whole reference: "3.2(a)(i)". For the only paragraph, "3".
     pub reference: String,
-    /// The words as plain text: marks for bold and italic taken out, and
-    /// each reference as the number it points at.
+    /// The words as plain text: marks for bold and italic taken out, the
+    /// backslash before a plain star taken out, and each reference as the
+    /// number it points at.
     pub text: String,
     /// The same words in pieces, each shown one way. Joined, they are `text`.
     pub pieces: Vec<Piece>,
