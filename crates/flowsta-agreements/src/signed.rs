@@ -63,6 +63,11 @@ impl Ask {
         if let Some(why) = text_problem(name, 200, false) {
             return Err(format!("\"asks.name\" {why}"));
         }
+        // It is shown inside quotation marks, in a sentence about someone
+        // else: a name that could close them and go on is refused.
+        if name.contains(['"', '\u{201C}', '\u{201D}', '\u{2028}', '\u{2029}']) {
+            return Err("\"asks.name\" holds a quotation mark or a line break; remove it".into());
+        }
         Ok(Ask { whom: whom.to_string(), name: name.to_string() })
     }
 }
@@ -419,6 +424,9 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
             }
             if !parties.iter().any(|p| matches!(p, Party::Person(did) if *did == asks.whom)) {
                 return Err("This record asks for the name of someone who is not a party to the agreement.".into());
+            }
+            if !agreement.before_signing().is_empty() {
+                return Err("The agreement cannot be signed yet: it is not complete.".into());
             }
             let made_at = agreement.made_at.as_ref().map(|m| m.ms).unwrap_or(0);
             let open_until = agreement.open_until.as_ref().map(|m| m.ms).unwrap_or(0);
@@ -870,20 +878,25 @@ pub struct NameAsked {
 /// is about a signature not yet made; an ask dated after that is left out
 /// the same way. Asks are shown to the person asked and bind nobody: the
 /// name a party signs with is the one in their own signature.
+///
+/// It reads the records only. Whether the agreement is still open is
+/// [`standing`]'s to say, and a caller asks that first. "Latest" is among
+/// the records given, by the askers' own clocks; two asks of one asker
+/// with the same time are ordered by their signatures, so every holder of
+/// the same records shows the same name.
 pub fn names_asked(checked: &[Checked], whom: &str) -> Vec<NameAsked> {
     let own = |c: &&Checked| c.signed.team().is_none() && c.signed.signer == whom;
     if checked.iter().filter(own).any(|c| matches!(c.signed.act, Act::Sign | Act::Decline)) {
         return Vec::new();
     }
-    let mut asked: Vec<NameAsked> = Vec::new();
-    for record in checked.iter().map(|c| &c.signed).filter(|s| s.act == Act::AskName) {
-        let Some(asks) = record.asks.as_ref().filter(|asks| asks.whom == whom) else { continue };
-        match asked.iter_mut().find(|a| a.by == record.signer) {
-            Some(known) if known.at >= record.at => {}
-            Some(known) => (known.name, known.at) = (asks.name.clone(), record.at),
-            None => asked.push(NameAsked { by: record.signer.clone(), name: asks.name.clone(), at: record.at }),
+    let mut latest: Vec<&Signed> = Vec::new();
+    for record in checked.iter().map(|c| &c.signed).filter(|s| s.act == Act::AskName && s.asks.as_ref().is_some_and(|asks| asks.whom == whom)) {
+        match latest.iter_mut().find(|known| known.signer == record.signer) {
+            Some(known) if (known.at, &known.signature) >= (record.at, &record.signature) => {}
+            Some(known) => *known = record,
+            None => latest.push(record),
         }
     }
-    asked.sort_by(|a, b| (a.at, &a.by).cmp(&(b.at, &b.by)));
-    asked
+    latest.sort_by(|a, b| (a.at, &a.signer).cmp(&(b.at, &b.signer)));
+    latest.into_iter().map(|record| NameAsked { by: record.signer.clone(), name: record.asks.as_ref().map(|asks| asks.name.clone()).unwrap_or_default(), at: record.at }).collect()
 }

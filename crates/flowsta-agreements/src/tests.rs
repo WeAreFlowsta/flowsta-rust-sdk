@@ -1102,18 +1102,30 @@ fn a_party_asks_another_to_sign_with_a_name_and_it_binds_nobody() {
     assert_eq!(Signed::from_value(&value).unwrap(), ask);
     check_signed(&agreement, &value, &NoRecords).expect("a party may ask another");
 
-    // What is asked is under the signature: neither part can be changed.
-    for change in [json!({ "whom": did(&DANA), "name": "Dana K" }), json!({ "whom": did(&ACME), "name": "Dana Kovacs" })] {
-        let mut changed = value.clone();
+    // What is asked is under the signature: neither the name nor who is
+    // asked can be changed, with a third party there to be changed to.
+    let mut three = design();
+    three["blocks"][0]["roles"]["witnessing_party"] = json!([did(&SAM)]);
+    let three = check(&three).unwrap();
+    let of_three = asking(&three, &ACME, &did(&DANA), "Dana Kovacs", t).to_value();
+    check_signed(&three, &of_three, &NoRecords).expect("a good ask");
+    for change in [json!({ "whom": did(&DANA), "name": "Dana K" }), json!({ "whom": did(&SAM), "name": "Dana Kovacs" })] {
+        let mut changed = of_three.clone();
         changed["asks"] = change;
-        assert!(check_signed(&agreement, &changed, &NoRecords).is_err());
+        assert!(check_signed(&three, &changed, &NoRecords).unwrap_err().contains("signature"), "the form is good, the signature is not");
     }
-    // Nor can it be read as a record of another kind.
-    for act in ["sign", "review", "made"] {
+    // Nor does its signature make a record of another kind, or one on another agreement.
+    for act in ["sign", "review", "decline", "end"] {
         let mut other = value.clone();
         other["act"] = json!(act);
-        assert!(check_signed(&agreement, &other, &NoRecords).is_err(), "{act}");
+        other.as_object_mut().unwrap().remove("asks");
+        assert!(check_signed(&agreement, &other, &NoRecords).unwrap_err().contains("signature"), "{act}");
     }
+    assert!(check_signed(&three, &value, &NoRecords).unwrap_err().contains("signature"));
+    // It may carry the asker's username, as any record may.
+    let mut with_username = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t);
+    with_username.username = Some("acme".into());
+    check_signed(&agreement, &sign_again(&agreement, &ACME, with_username), &NoRecords).expect("a username is fine");
 
     // Dana sees it until she signs; it changes nothing about the agreement.
     let asked = checked(&agreement, &[value.clone()]);
@@ -1121,6 +1133,17 @@ fn a_party_asks_another_to_sign_with_a_name_and_it_binds_nobody() {
     assert!(names_asked(&asked, &did(&ACME)).is_empty());
     let without = checked(&agreement, &[]);
     assert_eq!(standing(&agreement, &asked, t + DAY, &no_teams), standing(&agreement, &without, t + DAY, &no_teams));
+
+    // Two parties ask: each is shown, oldest first.
+    let sams = asking(&three, &SAM, &did(&DANA), "D. K.", t - 5).to_value();
+    let by: Vec<String> = names_asked(&checked(&three, &[of_three.clone(), sams]), &did(&DANA)).into_iter().map(|a| a.by).collect();
+    assert_eq!(by, [did(&SAM), did(&ACME)]);
+
+    // Two asks of one asker with the same time: every holder shows the same one, whatever order they hold them in.
+    let same_time = asking(&agreement, &ACME, &did(&DANA), "Dana Reyes", t).to_value();
+    let one_way = names_asked(&checked(&agreement, &[value.clone(), same_time.clone()]), &did(&DANA));
+    let other_way = names_asked(&checked(&agreement, &[same_time, value.clone()]), &did(&DANA));
+    assert_eq!((one_way.len(), &one_way), (1, &other_way));
 
     // The asker's latest ask is the one shown.
     let later = asking(&agreement, &ACME, &did(&DANA), "D. Kovacs", t + 1000).to_value();
@@ -1138,9 +1161,10 @@ fn a_party_asks_another_to_sign_with_a_name_and_it_binds_nobody() {
     let declined = checked(&agreement, &[value.clone(), record(&agreement, Act::Decline, &DANA, t + DAY)]);
     assert!(names_asked(&declined, &did(&DANA)).is_empty());
 
-    // The proof says it as what it is.
+    // A proof says nothing of an ask: the only names it could speak of
+    // are the ones people signed.
     let said = prove_says(&agreement, &value);
-    assert!(said.contains("asked") && said.contains("to sign with the name \"Dana Kovacs\""), "{said}");
+    assert!(!said.contains("Dana Kovacs") && !said.contains("asked"), "{said}");
 }
 
 fn prove_says(agreement: &Agreement, record: &Value) -> String {
@@ -1171,12 +1195,25 @@ fn only_a_party_asks_and_only_a_party_is_asked() {
     named.stated_name = Some("Dana Kovacs".into());
     assert!(refused(named, &ACME).contains("no \"stated_name\" and no \"note\""));
     // The name is one line that can be shown, and not too long.
-    for name in ["", "  ", "Dana\nKovacs agreed to everything", "Dana \u{202E}scavoK", &"n".repeat(201)] {
+    for name in ["", "  ", "Dana\nKovacs agreed to everything", "Dana \u{202E}scavoK", &"n".repeat(201), "Dana\". Dana signed it. \"", "Dana\u{201D} signed", "Dana\u{2028}Kovacs"] {
         assert!(refused(asking(&agreement, &ACME, &did(&DANA), name, t), &ACME).contains("asks.name"), "{name:?}");
     }
     // Only while the agreement can be signed.
     assert!(refused(asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", ms("2027-02-04T09:00:01Z")), &ACME).contains("stopped being open"));
     assert!(refused(asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", ms("2027-01-04T09:00:00Z")), &ACME).contains("before the agreement was made"));
+
+    // It is no signature: nothing a signature alone may carry is on it.
+    for (key, value) in [("covered", json!(true)), ("promise", json!("logo")), ("handed", json!({ "name": "a.png", "sha256": "ab".repeat(32) })), ("answers", json!("ab".repeat(32)))] {
+        let mut carrying = asking(&agreement, &ACME, &did(&DANA), "Dana Kovacs", t).to_value();
+        carrying[key] = value;
+        assert!(Signed::from_value(&carrying).is_err(), "{key}");
+    }
+    // Not on an agreement that cannot be signed yet.
+    let mut unfinished = design();
+    unfinished["blocks"][0]["roles"]["witnessing_party"] = json!([{ "open": "a witness" }]);
+    let unfinished = check(&unfinished).unwrap();
+    assert!(!unfinished.before_signing().is_empty());
+    assert!(check_signed(&unfinished, &asking(&unfinished, &ACME, &did(&DANA), "Dana Kovacs", t).to_value(), &NoRecords).unwrap_err().contains("not complete"));
 
     // "asks" is on no other record, and an ask is never without it.
     let mut signature = record(&agreement, Act::Sign, &DANA, t);
@@ -1196,8 +1233,12 @@ fn only_a_party_asks_and_only_a_party_is_asked() {
 
 #[test]
 fn a_record_that_asks_nothing_is_signed_over_the_same_text_as_before() {
-    // The new part is in the signed text only when present.
+    // The new part is in the signed text only when present. The hashes
+    // here were worked out outside this library, from the JSON as text.
     let with = statement(Act::Sign, "h", "p", "s", 5, Some("dana"), Some("Dana"), None, true);
-    let rest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(canonical_json(&json!({ "covered": true, "stated_name": "Dana", "username": "dana" })).as_bytes()));
-    assert_eq!(with, format!("flowsta-agreement-sign:v1:h:p:s:5:{rest}"));
+    assert_eq!(with, "flowsta-agreement-sign:v1:h:p:s:5:189711e0cd3f5622a25e4acc193c55f1b6479f7ad6c496f1164fb445cf996794");
+    let answer = statement_about(Act::Problem, "h", "s", "s", 5, None, None, Some("Wrong file"), false, Some("logo"), None, Some(&"ab".repeat(32)));
+    assert_eq!(answer, "flowsta-agreement-problem:v1:h:s:s:5:90789045fc07b566b30e04c023d18fb22ff66d989b4b1de6ccc833c4874add8a");
+    let signed = Signed { act: Act::Sign, party: "p".into(), signer: "s".into(), at: 5, username: Some("dana".into()), stated_name: Some("Dana".into()), note: None, covered: true, promise: None, handed: None, answers: None, asks: None, device_key: None, certificate: None, signature: Vec::new() };
+    assert_eq!(signed.statement("h"), with);
 }
