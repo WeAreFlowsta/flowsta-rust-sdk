@@ -241,6 +241,7 @@ match check(&document) {
 | `summary` | The sentences a person reads before signing. |
 | `statement`, `check_signed` | What a signature on an agreement is over, and the check of one signed record (made, signed, declined, withdrawn, ended, looked at again), by the identity's own key or by a device with its certificate. |
 | `review` | Where the review of an agreement in force stands: when the parties were last asked to look at it again, when they are asked next, and who has. |
+| `Act::AskName`, `names_asked` | One party asks another, before that one signs, to sign with a certain name. The record is signed like any other, changes nothing about where the agreement stands, and binds nobody: the name a party signs with is the one in their own signature. `names_asked` gives the asks still waiting for a party. |
 | `standing` | Where an agreement stands from its records: waiting, partly signed, in force, declined, withdrawn, expired, ending, ended. |
 | `counted` | Whose signature allowance each signature counts on, once the agreement is in force: the signer's own, or the maker's under the agreement's `cover`. Every holder of the records works out the same list, so no server is told who covered whom. |
 | `read_file`, `write_file` | The document with its signed records, as one file. |
