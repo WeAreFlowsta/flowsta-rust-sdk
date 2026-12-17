@@ -1079,7 +1079,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
                 has_rules = true;
                 for did in who {
                     if people.contains(&did) {
-                        r.say(&at, "lists a party as a witness. A witness is told of changes and is not a party.");
+                        r.say(&at, "lists a party as an observer. An observer is told of changes and is not a party.");
                     }
                 }
             }
@@ -1119,7 +1119,7 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
     for block in &blocks {
         if let Block::Witnesses { who } = block {
             if who.iter().any(|did| ai_identities.contains(&did)) {
-                r.say("the witnesses block", "lists an AI. A witness is a person.");
+                r.say("the witnesses block", "lists an AI. An observer is a person.");
             }
         }
     }

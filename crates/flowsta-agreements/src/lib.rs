@@ -23,7 +23,7 @@
 //!
 //! The schema is [`SCHEMA`] (`schema/flowsta.agreement.v1.schema.json`).
 //! The schema describes the shape; [`check`] also checks what a schema
-//! cannot say (a role that an ending names must exist, a witness is not a
+//! cannot say (a role that an ending names must exist, an observer is not a
 //! party) and answers in sentences that can be handed back to whoever, or
 //! whatever, wrote the document.
 //!

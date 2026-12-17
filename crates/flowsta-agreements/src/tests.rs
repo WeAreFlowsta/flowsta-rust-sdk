@@ -177,7 +177,7 @@ fn what_is_wrong_is_said_in_words() {
     refused(|d| d["if_document_and_attachment_disagree"] = json!("attachment"), "nothing is attached");
     refused(|d| d["cover"] = json!({ "when": "always", "up_to": 0 }), "whole number from 1");
     refused(|d| d["custom"] = json!({ "rate": -3 }), "custom.rate: is a number");
-    refused(|d| d["blocks"].as_array_mut().unwrap().push(json!({ "block": "witnesses", "who": [did(&DANA)] })), "lists a party as a witness");
+    refused(|d| d["blocks"].as_array_mut().unwrap().push(json!({ "block": "witnesses", "who": [did(&DANA)] })), "lists a party as an observer");
     refused(|d| d["blocks"].as_array_mut().unwrap().push(json!({ "block": "payment", "amount": 5 })), "amount: is not part of the format");
     // Every problem is listed, not only the first.
     let mut both = design();
