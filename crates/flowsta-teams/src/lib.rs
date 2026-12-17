@@ -29,16 +29,21 @@
 //!   taken away again ([`Act::TakeRole`]); anyone gives up a role of their
 //!   own.
 //! - **A team's agreement is never silent.** Nothing has a default: how
-//!   many must sign each kind of change, what happens when an owner cannot
-//!   act, and what becomes of the team's material when someone leaves or
+//!   many must sign each kind of change, what happens when someone who
+//!   may change the agreement cannot act, and what becomes of the team's material when someone leaves or
 //!   the team ends are all written in the agreement, and [`rules`] refuses
 //!   one that leaves an answer out, saying which. Whoever signs it has read
 //!   every rule the team runs by.
-//! - **A team always has an owner:** a person whose role may change its
-//!   agreement. The agreement says who takes over when an owner cannot act,
-//!   and no change is applied that would leave a team that goes on with no
-//!   owner ([`State::has_owner`]). The last owner hands the role on first,
-//!   or ends the team.
+//! - **Someone can always change the agreement:** a person whose role
+//!   may. No role's name is special. The agreement says who takes over
+//!   when such a person cannot act: the others, counted as removing that
+//!   person is; a person it names; or, while one person alone may change
+//!   it, nobody yet ([`IfSomeoneCannotAct`]). No change is applied that
+//!   would leave a team that goes on with nobody able to
+//!   ([`State::someone_may_change`]). The last such person hands the role
+//!   on first, or ends the team. A wait to replace someone ends when they
+//!   no longer hold that power, and is finished only by people who hold
+//!   the say at that moment.
 //! - **An agreement may say what changes later, and when.** Stages
 //!   ([`Later`]) are rules everyone signed at the start that come into
 //!   force when something happens ([`When`]): a date, read from the
@@ -55,7 +60,7 @@
 //!   own stages.
 //! - **What depends on the agreement's words names the version it was
 //!   signed under.** Someone added, a role given, an AI's renewal, the
-//!   start of a wait to replace an owner and a stage said to have come
+//!   start of a wait to replace someone and a stage said to have come
 //!   each carry the hash of the agreement version, and are refused under
 //!   another. A resume carries where the team stood when it was written
 //!   ([`State::asks_from`]), so it lifts the pause its signer saw and
@@ -68,7 +73,8 @@
 //! - **Leaving is in the rules from the start,** and the same however
 //!   someone goes: whether the team keeps what they added and whether they
 //!   may keep a copy ([`Added`]), and whether they may keep what they had
-//!   already received ([`Rights`]). No rule can reach into a computer, so
+//!   already received ([`Rights`]). An agreement may give its own answers
+//!   for someone removed ([`Rules::on_removal`]). No rule can reach into a computer, so
 //!   these state rights; the person signed them when they joined.
 //! - **A person joins by signing.** The change that adds a person carries
 //!   their own signature: that is their acceptance.
@@ -111,7 +117,8 @@
 //!   people each time ([`How`], [`AskRule`]): who asks (an AI only, or a
 //!   person too), which roles can say yes and how many, whether the
 //!   people who answer for an AI can, how long an ask waits, whether a
-//!   yes can stand for a while, and whether an owner may say yes alone
+//!   yes can stand for a while, and whether one person who may change
+//!   the agreement may say yes alone
 //!   in an emergency. It is never left unsaid for a role an AI can be
 //!   given. A membership lists what may be used now
 //!   ([`Membership::app_may`]) apart from what takes a yes
@@ -145,7 +152,7 @@
 //!   no person able to add members is refused. The last person leaving
 //!   ends the team.
 //! - **A wait is measured by the network's time for its changes,** never
-//!   by a record's own time (an owner who cannot act:
+//!   by a record's own time (someone who cannot act:
 //!   [`Act::ReplaceStart`]).
 //!
 //! # What is signed
