@@ -124,7 +124,7 @@
             "additionalProperties": false,
             "properties": {
               "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-              "ai": { "$ref": "#/$defs/identity", "description": "The AI's own identity, when it has one. It cannot be a party, the maker or a witness." },
+              "ai": { "$ref": "#/$defs/identity", "description": "The AI's own identity, when it has one. It cannot be a party, the maker or an observer." },
               "answers_to": { "$ref": "#/$defs/identity", "description": "A person who is a party." },
               "may": { "type": "string", "minLength": 1, "maxLength": 2000 },
               "until": { "$ref": "#/$defs/moment" }
@@ -147,6 +147,7 @@
       "properties": { "block": { "const": "review" }, "every_days": { "type": "integer", "minimum": 1, "maximum": 3650 } }
     },
     "witnesses": {
+      "description": "Observers: people who can read the agreement and are sent every change. An observer is not a party and does not sign. The block is written \"witnesses\".",
       "type": "object",
       "required": ["block", "who"],
       "additionalProperties": false,

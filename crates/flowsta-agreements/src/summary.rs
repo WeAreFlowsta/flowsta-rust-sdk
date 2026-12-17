@@ -799,7 +799,7 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
             Block::Review { every_days } => s.enforced.push(format!("Every {} each party is asked to look at it again. It stays in force if they do not.", days(*every_days))),
             Block::Witnesses { who } => {
                 let names: Vec<String> = who.iter().map(|did| show.person(did)).collect();
-                s.enforced.push(format!("{} can read this agreement and {} sent every change. A witness is not a party and does not sign.", list(&names), if names.len() == 1 { "is" } else { "are" }));
+                s.enforced.push(format!("{} can read this agreement and {} sent every change. An observer is not a party and does not sign.", list(&names), if names.len() == 1 { "is" } else { "are" }));
             }
             Block::Ending { who: by, notice_days } => {
                 let notice = if *notice_days == 0 { "at once".to_string() } else { format!("with {} of notice", days(*notice_days)) };
