@@ -209,6 +209,24 @@ fn an_ai_can_be_named_and_is_never_a_party() {
 }
 
 #[test]
+fn the_rule_sentences_read_the_roles_as_words() {
+    // Roles are spelled with underscores in the file; nobody is shown that spelling.
+    let spelled = serde_json::to_string(&design()).unwrap().replace("\"client\"", "\"first_party\"").replace("\"contractor\"", "\"second_party\"");
+    let agreement = check(&serde_json::from_str(&spelled).unwrap()).unwrap();
+    struct Names;
+    impl Show for Names {
+        fn person(&self, _: &str) -> String {
+            "@someone".into()
+        }
+    }
+    let enforced = summary(&agreement, &Names).enforced.join("\n");
+    for expect in ["It can be ended by any one of those who are first party and second party, with 14 days of notice.", "A change needs the signature of everyone who is first party and second party (2 people)."] {
+        assert!(enforced.contains(expect), "missing {expect:?} in:\n{enforced}");
+    }
+    assert!(!enforced.contains("first_party") && !enforced.contains("second_party"), "a role is shown as the file spells it:\n{enforced}");
+}
+
+#[test]
 fn the_summary_is_written_from_the_blocks() {
     let mut document = design();
     document["attachments"] = json!([{ "name": "brief.pdf", "sha256": "ab".repeat(32) }]);
