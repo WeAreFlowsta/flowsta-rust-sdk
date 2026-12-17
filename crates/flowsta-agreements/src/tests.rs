@@ -225,8 +225,8 @@ fn the_summary_is_written_from_the_blocks() {
     assert_eq!(s.which_wins, ["If the written clauses and the rules disagree, the written clauses win.", "If this document and an attached file disagree, this document wins."]);
     let enforced = s.enforced.join("\n");
     for expect in [
-        "client: @acme.",
-        "contractor: @dana.",
+        "Client: @acme.",
+        "Contractor: @dana.",
         "It is in force once all 2 parties have signed.",
         "It can be signed until 2027-02-04 09:00 UTC.",
         "It ends on 2027-03-10 00:00 UTC.",
