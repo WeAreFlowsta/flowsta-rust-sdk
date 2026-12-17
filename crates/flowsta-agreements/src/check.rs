@@ -770,6 +770,7 @@ impl Reader<'_> {
                                 match cell {
                                     // An empty cell is a cell: a table has them.
                                     Value::String(text) if text.is_empty() => row.push(String::new()),
+                                    Value::String(text) if text.contains('|') => self.say(format!("{row_at}[{c}]"), "has a | in it. Cells are set side by side with that mark between them: write it another way."),
                                     Value::String(text) => match text_problem(text, MAX_CELL, false) {
                                         Some(why) => self.say(format!("{row_at}[{c}]"), why),
                                         None => row.push(text.clone()),
@@ -1079,8 +1080,13 @@ pub fn check(document: &Value) -> Result<Agreement, Vec<Problem>> {
                     }
                 };
                 if let (Some(term), Some(defined_in)) = (term, defined_in) {
-                    if term.trim() != term || term.chars().count() < 2 || !term.chars().any(char::is_alphanumeric) || term.contains(['*', '[', ']']) {
-                        r.say(here(&at, "term"), "must be the term's own words, at least two characters, with no space around them and no * or square bracket.");
+                    // Letters, numbers, single plain spaces and a few marks:
+                    // nothing unseen, and nothing that reads as a number or
+                    // as a reference to a clause.
+                    let plain = term.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\'' | '&' | '.' | ',' | '/'));
+                    let edges = term.chars().next().is_some_and(char::is_alphanumeric) && term.chars().next_back().is_some_and(char::is_alphanumeric);
+                    if !plain || !edges || term.chars().count() < 2 || term.contains("  ") || !term.chars().any(char::is_alphabetic) || term.to_lowercase().starts_with("clause ") {
+                        r.say(here(&at, "term"), "must be the term's own words: at least two characters, starting and ending with a letter or number, with a letter in it, and only letters, numbers, single spaces and - ' & . , / between. It cannot start with the word \"clause\".");
                     } else if terms.iter().any(|known| known.term.to_lowercase() == term.to_lowercase()) {
                         r.say(at, format!("defines \"{term}\" a second time. A term means one thing."));
                     } else {

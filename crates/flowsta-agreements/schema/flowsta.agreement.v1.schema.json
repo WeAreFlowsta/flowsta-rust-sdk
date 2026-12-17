@@ -52,7 +52,7 @@
         "required": ["term", "defined_in"],
         "additionalProperties": false,
         "properties": {
-          "term": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[^*\\[\\]\\s]([^*\\[\\]\\n\\r]*[^*\\[\\]\\s])?$" },
+          "term": { "type": "string", "minLength": 2, "maxLength": 100, "pattern": "^[\\p{L}\\p{N}]([\\p{L}\\p{N} \\-'&.,/]*[\\p{L}\\p{N}])?$", "description": "Letters, numbers, single spaces and - ' & . , / only, with a letter in it. It cannot start with the word clause." },
           "defined_in": { "type": "string", "pattern": "^[a-z0-9_]{1,40}(\\.[0-9]+)?(\\([a-z0-9]+\\))*$", "description": "The name of a clause or table of the author's own, with a part when it has one: \"fee\" or \"fee.2(a)\". The words there hold the term." }
         }
       }
@@ -209,7 +209,7 @@
         "name": { "$ref": "#/$defs/clause/properties/name" },
         "heading": { "type": "string", "minLength": 1, "maxLength": 200 },
         "header": { "type": "boolean", "default": false, "description": "Whether the first row names the columns." },
-        "rows": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "maxLength": 500 } } }
+        "rows": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "maxLength": 500, "pattern": "^[^|\\n\\r\\t]*$" } } }
       }
     },
     "reserved": {

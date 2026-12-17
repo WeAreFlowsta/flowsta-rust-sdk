@@ -228,7 +228,8 @@ fn target<'a>(names: &[(String, usize)], sections: &'a [Section], name: &str, ta
 /// both). A mark opens at the start of a word and closes at the end of one,
 /// on one line. Everything else is words and is shown as typed: a mark with
 /// no partner, a star between letters or numbers ("2*3*4"), a star with a
-/// space on each side, and a run of four or more.
+/// space on each side, a star among punctuation ("*.*", "(*)"), and a run
+/// of four or more.
 fn emphasis(raw: &str, refs: &[std::ops::Range<usize>]) -> Vec<(usize, usize)> {
     let bytes = raw.as_bytes();
     // (place, length, can open, can close)
@@ -243,9 +244,14 @@ fn emphasis(raw: &str, refs: &[std::ops::Range<usize>]) -> Vec<(usize, usize)> {
         if run <= 3 {
             let before = raw[..at].chars().next_back();
             let after = raw[at + run..].chars().next();
-            let opens = after.is_some_and(|c| !c.is_whitespace()) && !before.is_some_and(char::is_alphanumeric);
-            let closes = before.is_some_and(|c| !c.is_whitespace()) && !after.is_some_and(char::is_alphanumeric);
-            marks.push((at, run, opens, closes));
+            // What a mark stands against is the edge of a word: a letter or
+            // number, or the quote or bracket around one.
+            let opens = after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '"' | '\'' | '(' | '[')) && !before.is_some_and(char::is_alphanumeric);
+            let closes = before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '"' | '\'' | ')' | ']' | '.')) && !after.is_some_and(char::is_alphanumeric);
+            // A star that could be either ("*" in quotes) is a star.
+            if !(opens && closes) {
+                marks.push((at, run, opens, closes));
+            }
         }
         at += run;
     }
@@ -290,36 +296,23 @@ fn pieces_of(raw: &str, names: &[(String, usize)], sections: &[Section], terms: 
     let (mut next_ref, mut next_mark) = (0, 0);
     let words = |pieces: &mut Vec<Piece>, text: &str, bold: bool, italic: bool| {
         // Each use of a defined term, as whole words, is its own piece.
-        let mut rest = text;
-        while !rest.is_empty() {
-            let found = terms
-                .iter()
-                .filter_map(|term| {
-                    let mut from = 0;
-                    while let Some(at) = rest[from..].find(term).map(|at| at + from) {
-                        let alone = !rest[..at].chars().next_back().is_some_and(char::is_alphanumeric) && !rest[at + term.len()..].chars().next().is_some_and(char::is_alphanumeric);
-                        if alone {
-                            return Some((at, *term));
-                        }
-                        from = at + rest[at..].chars().next().map_or(1, char::len_utf8);
-                    }
-                    None
-                })
-                // The first one in the text; of two at one place, the longer.
-                .min_by_key(|(at, term)| (*at, std::cmp::Reverse(term.len())));
-            match found {
-                Some((at, term)) => {
-                    if at > 0 {
-                        pieces.push(Piece { bold, italic, ..Piece::plain(&rest[..at]) });
-                    }
-                    pieces.push(Piece { bold, italic, term: Some(term.to_string()), ..Piece::plain(term) });
-                    rest = &rest[at + term.len()..];
-                }
-                None => {
-                    pieces.push(Piece { bold, italic, ..Piece::plain(rest) });
-                    break;
-                }
+        // Every term is looked for once: the first in the text wins, and of
+        // two at one place the longer.
+        let mut found: Vec<(usize, &str)> = terms.iter().flat_map(|term| uses_of(text, term).into_iter().map(move |at| (at, *term))).collect();
+        found.sort_by_key(|(at, term)| (*at, std::cmp::Reverse(term.len())));
+        let mut done = 0;
+        for (at, term) in found {
+            if at < done {
+                continue;
             }
+            if at > done {
+                pieces.push(Piece { bold, italic, ..Piece::plain(&text[done..at]) });
+            }
+            pieces.push(Piece { bold, italic, term: Some(term.to_string()), ..Piece::plain(term) });
+            done = at + term.len();
+        }
+        if done < text.len() {
+            pieces.push(Piece { bold, italic, ..Piece::plain(&text[done..]) });
         }
     };
     loop {
@@ -356,6 +349,26 @@ fn pieces_of(raw: &str, names: &[(String, usize)], sections: &[Section], terms: 
     pieces
 }
 
+/// Where `term` stands in `text` as whole words: not against a letter or a
+/// number on either side. Each place is past the one before.
+fn uses_of(text: &str, term: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    if term.is_empty() {
+        return found;
+    }
+    let mut from = 0;
+    while let Some(at) = text[from..].find(term).map(|at| at + from) {
+        let end = at + term.len();
+        if !text[..at].chars().next_back().is_some_and(char::is_alphanumeric) && !text[end..].chars().next().is_some_and(char::is_alphanumeric) {
+            found.push(at);
+            from = end;
+        } else {
+            from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    found
+}
+
 fn joined(pieces: &[Piece]) -> String {
     pieces.iter().map(|piece| piece.text.as_str()).collect()
 }
@@ -385,6 +398,17 @@ fn defining_words(section: &Section, line: Option<&Line>, tail: &str) -> String 
     }
 }
 
+/// Whether the words at a term's place hold the term, as whole words in
+/// the text a reader is shown.
+fn holds(section: &Section, line: Option<&Line>, tail: &str, term: &str, names: &[(String, usize)], sections: &[Section]) -> bool {
+    let shown = |line: &Line| !uses_of(&plain_of(&line.text, names, sections), term).is_empty();
+    match (line, &section.table) {
+        (Some(line), _) if !tail.is_empty() => shown(line),
+        (_, Some(table)) => table.rows.iter().flatten().any(|cell| !uses_of(cell, term).is_empty()),
+        _ => section.lines.iter().any(shown),
+    }
+}
+
 /// The defined terms of a checked document that point at nothing, or at
 /// words that do not hold the term.
 pub(crate) fn term_problems(agreement: &Agreement) -> Vec<Problem> {
@@ -398,7 +422,9 @@ pub(crate) fn term_problems(agreement: &Agreement) -> Vec<Problem> {
         let says = match target(&names, &sections, name, tail) {
             None => Some(format!("says \"{}\" is defined in \"{}\", and nothing in this agreement is that. Name the clause that says what the term means.", defined.term, defined.defined_in)),
             Some((section, _)) if !section.written => Some(format!("says \"{}\" is defined in a rule, which nobody wrote. A term is defined in a clause of the author's own words.", defined.term)),
-            Some((section, line)) if !defining_words(section, line, tail).contains(&defined.term) => {
+            // Held as a reader sees those words: whole, and not in a
+            // reference's name or across two cells of a table.
+            Some((section, line)) if !holds(section, line, tail, &defined.term, &names, &sections) => {
                 Some(format!("says \"{}\" is defined in clause {}, and those words do not hold the term. Write the term there as it is spelled here.", defined.term, line.filter(|_| !tail.is_empty()).map_or(section.number.to_string(), |line| line.reference.clone())))
             }
             Some(_) => None,
@@ -431,7 +457,9 @@ pub(crate) fn reference_problems(agreement: &Agreement) -> Vec<Problem> {
             let before = !matches!(text[..place.start].chars().next_back(), None | Some(' ' | '\n' | '\t' | '(' | '"' | '\''));
             let mut following = text[place.end..].chars();
             let after = match following.next() {
-                None | Some(' ' | '\n' | '\t' | ',' | ';' | ':' | '!' | '?' | ')' | '"' | '\'') => false,
+                None | Some(' ' | '\n' | '\t' | '!' | '?' | ')' | '"' | '\'') => false,
+                // A comma or colon, and then no letter or number straight after it.
+                Some(',' | ';' | ':') => following.next().is_some_and(char::is_alphanumeric),
                 // A full stop that ends the sentence.
                 Some('.') => !matches!(following.next(), None | Some(' ' | '\n' | '\t' | ')' | '"' | '\'')),
                 Some(_) => true,
@@ -680,7 +708,7 @@ pub fn summary(agreement: &Agreement, show: &dyn Show) -> Summary {
     let tables: Vec<bool> = agreement.blocks.iter().filter(|block| matches!(block, Block::Clause { .. } | Block::Reserved { .. } | Block::Table { .. })).map(|block| matches!(block, Block::Table { .. })).collect();
     for (written, table) in s.written.iter_mut().zip(tables) {
         if !table {
-            written.text = written.text.lines().map(|line| plain_of(line, &names, &numbered)).collect::<Vec<_>>().join("\n");
+            written.text = written.text.split('\n').map(|line| plain_of(line, &names, &numbered)).collect::<Vec<_>>().join("\n");
         }
     }
     s.references = references;
