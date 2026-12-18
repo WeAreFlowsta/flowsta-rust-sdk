@@ -1558,13 +1558,83 @@ fn a_change_reads_back_as_it_was_written() {
 }
 
 #[test]
+fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
+    let next = |document: &Value, state: &State, by: &[u8; 32], edit: &dyn Fn(&mut Value)| {
+        let mut next = document.clone();
+        next["replaces"] = json!(state.rules.hash);
+        next["made_by"] = json!(did(by));
+        next["made_at"] = json!("2027-03-01T09:00:00Z");
+        next.as_object_mut().unwrap().remove("open_until");
+        edit(&mut next);
+        Act::ChangeAgreement { document: next }
+    };
+    let title = |next: &mut Value| next["title"] = json!("Acme Ltd");
+    // Nothing stated: a new name is a change to the agreement like any other.
+    let (document, _, plain) = team(&[&SAM, &NED], &[&DANA], json!({}));
+    assert_eq!(plain.rules.needed_to_name(), None);
+    assert!(go(&plain, &change(&plain, next(&document, &plain, &SAM, &title), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    // Stated: one of the two who may change the agreement renames it alone.
+    let (document, _, start) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "name": 1 } }));
+    assert_eq!(start.rules.needed_to_name(), Some(flowsta_agreements::Needed::Count(1)));
+    let renamed = next(&document, &start, &SAM, &title);
+    let progress = start.progress(&renamed, &[]);
+    assert_eq!((progress.needed, progress.could_sign.clone()), (1, vec![did(&SAM), did(&NED)]));
+    let changed = go(&start, &change(&start, renamed, &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!((changed.rules.title.as_str(), changed.rules.needed_to_name()), ("Acme Ltd", Some(flowsta_agreements::Needed::Count(1))));
+    // What it calls itself is counted the same way, added, changed or taken out.
+    let calls = |next: &mut Value| next["blocks"][1]["custom"]["is"] = json!("a cooperative");
+    let called = go(&start, &change(&start, next(&document, &start, &NED, &calls), &NED, &[&NED], &NED)).unwrap();
+    assert_eq!(called.rules.is_a.as_deref(), Some("a cooperative"));
+    // Someone who may not change the agreement still may not rename it.
+    assert!(go(&start, &change(&start, next(&document, &start, &DANA, &title), &DANA, &[&DANA], &DANA)).is_err());
+    // A new name with anything else beside it is counted as the whole change it is.
+    let also: [&dyn Fn(&mut Value); 6] = [
+        &|next| next["blocks"][1]["custom"]["roles"]["member"] = json!(["read"]),
+        &|next| next["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]),
+        &|next| next["blocks"][2]["custom"]["needed"]["name"] = json!("all"),
+        &|next| next["blocks"][2]["custom"]["needed"]["remove_member"] = json!(2),
+        &|next| next["blocks"][3]["custom"]["received"] = json!("no_rights"),
+        &|next| next["blocks"].as_array_mut().unwrap().push(json!({ "block": "clause", "text": "Whoever holds the name holds the bank account." })),
+    ];
+    for (at, more) in also.iter().enumerate() {
+        let both = next(&document, &start, &SAM, &|next| {
+            title(next);
+            more(next);
+        });
+        if let Act::ChangeAgreement { document } = &both {
+            assert!(crate::rules::rules(document).is_ok(), "case {at} reads as a team's agreement");
+        }
+        assert!(go(&start, &change(&start, both, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"), "case {at}");
+    }
+    // Words beside the rules changed with no new name are no change of name either.
+    let words = next(&document, &start, &SAM, &|next| next["blocks"].as_array_mut().unwrap().push(json!({ "block": "clause", "text": "Sam decides." })));
+    assert!(go(&start, &change(&start, words, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    // Stating the count, changing it or taking it out is never a change
+    // that only takes powers away, which one owner could make alone here.
+    let (document, _, loose) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "tighten": 1 } }));
+    let states = next(&document, &loose, &SAM, &|next| next["blocks"][2]["custom"]["needed"]["name"] = json!(1));
+    assert!(go(&loose, &change(&loose, states, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    // Where every person signs a new version, the count for a name stands by itself.
+    let (document, _, all) = team(&[&SAM], &[&DANA, &ERIN], json!({ "a_new_agreement_needs": "every_person", "needed": { "name": 1 } }));
+    let renamed = next(&document, &all, &SAM, &title);
+    assert!(all.progress(&renamed, &[did(&SAM)]).complete());
+    assert_eq!(go(&all, &change(&all, renamed, &SAM, &[&SAM], &SAM)).unwrap().rules.title, "Acme Ltd");
+    let other = next(&document, &all, &SAM, &|next| next["blocks"][3]["custom"]["received"] = json!("no_rights"));
+    assert!(go(&all, &change(&all, other, &SAM, &[&SAM], &SAM)).unwrap_err().contains("every person"));
+    // It reads as a count or not at all.
+    let mut wrong = document.clone();
+    wrong["blocks"][2]["custom"]["needed"]["name"] = json!("some");
+    assert!(crate::rules::rules(&wrong).is_err());
+}
+
+#[test]
 fn the_schemas_name_what_the_checker_reads() {
     let list = |value: &Value| -> Vec<String> { value.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect() };
     let schema: Value = serde_json::from_str(crate::AGREEMENT_SCHEMA).expect("the schema is JSON");
     let defs = &schema["$defs"];
     assert_eq!(list(&defs["power"]["enum"]), May::ALL.map(|may| may.as_str().to_string()));
     let mut counted: Vec<String> = defs["who_may"]["properties"]["needed"]["properties"].as_object().unwrap().keys().cloned().collect();
-    let mut kinds: Vec<String> = May::ALL.iter().map(|may| may.as_str().to_string()).chain(["tighten".to_string()]).collect();
+    let mut kinds: Vec<String> = May::ALL.iter().map(|may| may.as_str().to_string()).chain(["tighten".to_string(), "name".to_string()]).collect();
     counted.sort();
     kinds.sort();
     assert_eq!(counted, kinds);
