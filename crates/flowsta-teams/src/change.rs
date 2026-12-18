@@ -514,6 +514,10 @@ impl Proposal {
             "withdraw" => Act::Withdraw { proposal: hash_of(fields(&["proposal"])?, "proposal", what)? },
             "open" => {
                 let shown = fields(&["shows"])?.get("shows").ok_or(format!("{what} shows nothing"))?;
+                // Said before reading it, so a showing inside a showing is never read down.
+                if !["add", "give_role", "change_agreement", "end_team", "sign_for"].contains(&shown["change"]["act"].as_str().unwrap_or("")) {
+                    return Err(format!("{what}: only a change that adds someone, gives a role, changes the agreement, ends the team or signs for it is shown to the team first"));
+                }
                 let shows = Proposal::from_value(shown).map_err(|why| format!("{what} shows a change that does not read: {why}"))?;
                 if !shows.act.hands_out_trust() {
                     return Err(format!("{what}: only a change that adds someone, gives a role, changes the agreement, ends the team or signs for it is shown to the team first"));

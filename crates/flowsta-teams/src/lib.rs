@@ -152,6 +152,11 @@
 //!   longer, or is not made while the objection stands, as the agreement
 //!   says. A change every person in the team signed is made at once, and
 //!   nothing that takes trust away is ever slowed ([`State::showing`]).
+//!   The days are only as strong as the count to remove someone: people
+//!   removed first are no longer among "every person". Not slowed, by
+//!   design: renewing or resuming an AI, resuming a tool, a standing
+//!   yes, and a later stage coming into force (its rules were signed
+//!   when the agreement was).
 //! - What people think of a proposed change is said beside it
 //!   ([`Signal`], [`signals`]): support, a concern, an objection in their
 //!   own words. It signs nothing and counts toward nothing.
