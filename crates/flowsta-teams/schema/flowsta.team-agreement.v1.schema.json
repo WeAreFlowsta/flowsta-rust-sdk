@@ -182,6 +182,50 @@
             "every_person"
           ]
         },
+        "objection": {
+          "description": "Optional. Left out, a change is made as soon as enough have signed it, and an objection is words beside it. Stated, a change that hands out trust (adding someone, giving a role, a new version of the agreement that does more than take powers away, ending the team, signing for it) is first shown to the team and is made once it has been shown for notice_days with no objection standing. With an objection standing it waits until it has been shown for holds_days and then the count decides, or with stops it is not made while the objection stands. An objection stands while its author is a person in the team. Whatever is stated, a change every person in the team has signed is made at once, and nothing that takes trust away is slowed. Days are measured by the network's time. A later stage states it again or it no longer holds from that stage on.",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "notice_days",
+                "holds_days"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "notice_days": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 90
+                },
+                "holds_days": {
+                  "type": "integer",
+                  "description": "No shorter than notice_days.",
+                  "minimum": 1,
+                  "maximum": 90
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "notice_days",
+                "stops"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "notice_days": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 90
+                },
+                "stops": {
+                  "const": true
+                }
+              }
+            }
+          ]
+        },
         "if_someone_cannot_act": {
           "description": "Required. Someone can always change a team's agreement, so it says who takes over when a person who may change it cannot act: the others after a wait, counted as removing that person is (so some role must hold remove_member); a named person after a wait; or \"nobody_yet\", which is an answer only while one person may change the agreement. The wait is measured by the network's time for its changes.",
           "oneOf": [
