@@ -44,7 +44,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     if let Some(choice) = who_may.get("if_someone_cannot_act") {
         stated["if_someone_cannot_act"] = choice.clone();
     }
-    for key in ["pause", "how", "a_new_agreement_needs"] {
+    for key in ["pause", "how", "a_new_agreement_needs", "objection"] {
         if let Some(answer) = who_may.get(key) {
             stated[key] = answer.clone();
         }
@@ -1631,6 +1631,7 @@ fn the_schemas_name_what_the_checker_reads() {
         "roles" => json!(["member"]),
         "until" => json!(T0),
         "document" => json!({}),
+        "shows" => change(&start, Act::EndTeam, &SAM, &[&SAM], &SAM).proposal.to_value(),
         "does" => json!("sign"),
         "tool" => json!("app:proofpoll"),
         "power" => json!("app:proofpoll:vote"),
@@ -1652,7 +1653,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 20);
+    assert_eq!(kinds.len(), 23);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
@@ -3059,6 +3060,17 @@ fn rules_written_out_read_back_as_the_same_rules() {
         stage("dated", json!({ "from": T0 + 90 * DAY_MS }), with_a_say()),
         stage("registered", json!({ "confirmed_by": { "roles": ["owner"], "people": [did(&NED)] }, "needed": "more_than_half" }), with_a_say()),
     ]);
+    let shown = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "objection": { "notice_days": 2, "holds_days": 7 } }));
+    let stopped = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "objection": { "notice_days": 1, "stops": true } }));
+    assert_eq!((rules(&shown).unwrap().0.objection, rules(&stopped).unwrap().0.objection), (Objection::Holds { notice_days: 2, holds_days: 7 }, Objection::Stops { notice_days: 1 }));
+    for document in [&shown, &stopped] {
+        let (read, _) = rules(document).unwrap();
+        let mut again = document.clone();
+        for (block, written) in again["blocks"].as_array_mut().unwrap().iter_mut().skip(1).zip(read.blocks(&|_, _| "As set out here.".to_string())) {
+            *block = written;
+        }
+        assert_eq!(rules(&again).unwrap().0.objection, read.objection);
+    }
     let documents = [
         agreement(&[&SAM, &DANA], &[&ERIN], json!({})),
         group_agreement("The three of us", &dids(&[&SAM, &DANA, &ERIN]), "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[("app:proofpoll:vote".to_string(), "Vote in the team's polls.".to_string())]),
@@ -3100,4 +3112,268 @@ fn a_count_is_set_and_taken_out_before_the_rules_are_written_again() {
     let blocks = held.blocks(&|_, _| "As set out here.".into());
     document["blocks"] = json!([document["blocks"][0].clone(), blocks[0].clone(), blocks[1].clone(), blocks[2].clone()]);
     assert!(rules(&document).unwrap_err().iter().any(|problem| problem.to_string().contains("needed.remove_member")));
+}
+
+/// The same proposal placed after the state's last change: what a change
+/// shown to the team earlier is, when its time has come.
+fn placed(state: &State, proposal: &Proposal, signers: &[&[u8; 32]], placer: &[u8; 32]) -> Entry {
+    let hash = proposal.hash();
+    let at = proposal.at + 1;
+    let signatures = signers.iter().map(|seed| sign(seed, &sign_text(&state.team, &hash, &did(seed), at), at)).collect();
+    let placed = sign(placer, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(placer), at + 1), at + 1);
+    Entry { proposal: proposal.clone(), signatures, previous: state.head.clone(), number: state.number + 1, placed }
+}
+
+fn open(state: &State, proposal: &Proposal, by: &[u8; 32]) -> Entry {
+    change(state, Act::Open { shows: Box::new(proposal.clone()) }, by, &[by], by)
+}
+
+#[test]
+fn a_change_that_hands_out_trust_is_shown_to_the_team_first_where_the_agreement_says() {
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "objection": { "notice_days": 2, "holds_days": 7 } }));
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED);
+    // Signed by enough and never shown: it does not apply.
+    assert!(go(&start, &invite).unwrap_err().contains("has not been shown"));
+    assert_eq!(start.showing(&invite.proposal.act, &invite.proposal.hash(), &dids(&[&SAM, &NED])), Showing::NotShown);
+    // Every person in the team signed it: it is made at once, shown or not.
+    let all = placed(&start, &invite.proposal, &[&SAM, &DANA, &ERIN, &NED], &SAM);
+    assert_eq!(go(&start, &all).unwrap().members.len(), 4);
+    // Only whoever proposed it shows it, once.
+    assert!(go(&start, &open(&start, &invite.proposal, &DANA)).unwrap_err().contains("Whoever proposes a change shows it"));
+    let shows = open(&start, &invite.proposal, &SAM);
+    let shown = go(&start, &shows).unwrap();
+    assert_eq!(shown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: shows.hash(), by: did(&SAM) }]);
+    assert_eq!(shown.showing(&invite.proposal.act, &invite.proposal.hash(), &dids(&[&SAM, &NED])), Showing::Wait { since: shows.hash(), days: 2 });
+    // It is made once it has been shown for the days the agreement states, by the network's time and no other.
+    let accept = placed(&shown, &invite.proposal, &[&SAM, &NED], &NED);
+    assert!(go(&shown, &accept).unwrap_err().contains("has not been found"));
+    let at = |days: u64| vec![(shows.hash(), T0), (accept.hash(), T0 + days * DAY_MS)];
+    assert!(apply(&shown, &accept, &NoRecords, &sealed_at(&at(1))).unwrap_err().contains("for 2 days yet"));
+    let joined = apply(&shown, &accept, &NoRecords, &sealed_at(&at(2))).unwrap();
+    assert!(joined.person(&did(&NED)).is_some() && joined.shown.is_empty());
+    // Nothing that takes trust away is slowed, nor anything one person does alone.
+    assert!(go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).is_ok());
+    assert!(go(&start, &change(&start, Act::Leave, &ERIN, &[&ERIN], &ERIN)).is_ok());
+    let two = go(&start, &placed(&start, &change(&start, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM).proposal, &[&SAM, &DANA, &ERIN], &SAM)).unwrap();
+    assert!(go(&two, &change(&two, take(&ERIN, "editor"), &SAM, &[&SAM], &SAM)).is_ok(), "a role is taken away at once");
+    // Each kind that hands out trust is held: a role given, the team ended, the team signing.
+    for act in [give(&ERIN, "editor"), Act::EndTeam, Act::SignFor { agreement: "ab".repeat(32), does: format::Act::Sign }] {
+        let entry = change(&start, act, &SAM, &[&SAM, &DANA], &SAM);
+        assert!(go(&start, &entry).unwrap_err().contains("has not been shown"), "{}", entry.proposal.act.name());
+        let all = placed(&start, &entry.proposal, &[&SAM, &DANA, &ERIN], &SAM);
+        assert!(go(&start, &all).is_ok(), "{}", entry.proposal.act.name());
+    }
+    // One of the two times found is not enough.
+    assert!(apply(&shown, &accept, &NoRecords, &sealed_at(&[(shows.hash(), T0)])).unwrap_err().contains("has not been found"));
+    assert!(apply(&shown, &accept, &NoRecords, &sealed_at(&[(accept.hash(), T0 + 9 * DAY_MS)])).unwrap_err().contains("has not been found"));
+    // A showing does not stand for good, and showing it again begins its days again.
+    assert!(apply(&shown, &accept, &NoRecords, &sealed_at(&at(2 + SHOWING_LASTS_DAYS))).unwrap_err().contains("too long ago"));
+    let again = open(&shown, &invite.proposal, &SAM);
+    let reshown = go(&shown, &again).unwrap();
+    assert_eq!(reshown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: again.hash(), by: did(&SAM) }]);
+    // Taken back, it is no longer shown, and cannot be shown again.
+    let back = go(&shown, &change(&shown, Act::TakeBack { proposal: invite.proposal.hash() }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(back.shown.is_empty());
+    assert!(go(&back, &open(&back, &invite.proposal, &SAM)).unwrap_err().contains("took that change back"));
+    // Only a change that hands out trust is shown, and a change shown is whole.
+    let removal = change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM).proposal;
+    let mut written = open(&start, &invite.proposal, &SAM).proposal.to_value();
+    assert_eq!(Proposal::from_value(&written).unwrap().to_value(), written);
+    written["change"]["shows"] = removal.to_value();
+    assert!(Proposal::from_value(&written).unwrap_err().contains("is shown to the team first"));
+    written["change"]["shows"] = open(&start, &invite.proposal, &SAM).proposal.to_value();
+    assert!(Proposal::from_value(&written).is_err(), "a showing of a showing");
+    // One person cannot fill the list.
+    let mut full = start.clone();
+    for n in 0..MAX_SHOWN_EACH as u64 {
+        let one = Proposal { at: T0 + 50_000 + n, ..invite.proposal.clone() };
+        full = go(&full, &open(&full, &one, &SAM)).unwrap();
+    }
+    assert!(go(&full, &open(&full, &invite.proposal, &SAM)).unwrap_err().contains("which is the most"));
+    // A team whose agreement says nothing of it: made as soon as enough have signed, and an objection is not placed.
+    let (_, _, plain) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let invite = change(&plain, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED);
+    assert!(go(&plain, &invite).is_ok());
+    let shown = go(&plain, &open(&plain, &invite.proposal, &SAM)).unwrap();
+    assert!(go(&shown, &change(&shown, Act::Object { proposal: invite.proposal.hash() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("holds nothing"));
+}
+
+#[test]
+fn an_objection_holds_a_change_for_the_days_the_agreement_states_or_stops_it() {
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "objection": { "notice_days": 2, "holds_days": 7 } }));
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED).proposal;
+    let hash = invite.hash();
+    let object = |state: &State, by: &[u8; 32]| change(state, Act::Object { proposal: hash.clone() }, by, &[by], by);
+    let withdraw = |state: &State, by: &[u8; 32]| change(state, Act::Withdraw { proposal: hash.clone() }, by, &[by], by);
+    // Nothing to object to until it is shown, and only someone in the team objects.
+    assert!(go(&start, &object(&start, &ERIN)).unwrap_err().contains("not one shown to the team now"));
+    let shows = open(&start, &invite, &SAM);
+    let shown = go(&start, &shows).unwrap();
+    assert!(go(&shown, &object(&shown, &NED)).unwrap_err().contains("not in the team"));
+    // A member with no power at all objects, and the change waits the longer time.
+    let objected = go(&shown, &object(&shown, &ERIN)).unwrap();
+    assert_eq!(objected.objections, vec![(hash.clone(), did(&ERIN))]);
+    assert!(go(&objected, &object(&objected, &ERIN)).unwrap_err().contains("already"));
+    assert_eq!(objected.showing(&invite.act, &hash, &dids(&[&SAM, &NED])), Showing::Wait { since: shows.hash(), days: 7 });
+    let accept = placed(&objected, &invite, &[&SAM, &NED], &NED);
+    let at = |entry: &Entry, days: u64| vec![(shows.hash(), T0), (entry.hash(), T0 + days * DAY_MS)];
+    assert!(apply(&objected, &accept, &NoRecords, &sealed_at(&at(&accept, 6))).unwrap_err().contains("for 7 days yet"));
+    // The hold is one length from when it was shown: a second objection does not extend it, and then the count decides.
+    let twice = go(&objected, &object(&objected, &DANA)).unwrap();
+    let late = placed(&twice, &invite, &[&SAM, &NED], &NED);
+    assert!(apply(&twice, &late, &NoRecords, &sealed_at(&at(&late, 7))).unwrap().person(&did(&NED)).is_some());
+    // Everyone signing still makes it at once, the objector among them.
+    let all = placed(&objected, &invite, &[&SAM, &DANA, &ERIN, &NED], &SAM);
+    assert!(go(&objected, &all).is_ok());
+    // Withdrawn, the shorter time holds again. Only whoever objected withdraws.
+    assert!(go(&objected, &withdraw(&objected, &DANA)).unwrap_err().contains("no objection standing"));
+    let withdrawn = go(&objected, &withdraw(&objected, &ERIN)).unwrap();
+    assert_eq!(withdrawn.showing(&invite.act, &hash, &dids(&[&SAM, &NED])), Showing::Wait { since: shows.hash(), days: 2 });
+    // An objection stands only while its author is a person in the team.
+    let gone = go(&objected, &change(&objected, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(gone.objections.is_empty() && gone.shown.len() == 1);
+    // And a change shown goes with whoever showed it.
+    let left = go(&objected, &change(&objected, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap();
+    assert!(left.shown.is_empty() && left.objections.is_empty());
+    // An objection is placed before the change it is about, when both arrive at one point.
+    assert!(Act::Object { proposal: hash.clone() }.reduces_trust());
+
+    // Where the agreement says an objection stops a change: not while it stands.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "objection": { "notice_days": 1, "stops": true } }));
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED).proposal;
+    let hash = invite.hash();
+    let shows = open(&start, &invite, &SAM);
+    let shown = go(&start, &shows).unwrap();
+    let once = placed(&shown, &invite, &[&SAM, &NED], &NED);
+    assert!(apply(&shown, &once, &NoRecords, &sealed_at(&[(shows.hash(), T0), (once.hash(), T0 + DAY_MS)])).is_ok());
+    let objected = go(&shown, &change(&shown, Act::Object { proposal: hash.clone() }, &ERIN, &[&ERIN], &ERIN)).unwrap();
+    assert_eq!(objected.showing(&invite.act, &hash, &dids(&[&SAM, &NED])), Showing::Stopped { by: vec![did(&ERIN)] });
+    let accept = placed(&objected, &invite, &[&SAM, &NED], &NED);
+    assert!(apply(&objected, &accept, &NoRecords, &sealed_at(&[(shows.hash(), T0), (accept.hash(), T0 + 400 * DAY_MS)])).unwrap_err().contains("not made while an objection stands"));
+    // The way out is the team's own: the objection is withdrawn, or the person is removed, which no objection slows.
+    let removed = go(&objected, &change(&objected, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
+    let after = placed(&removed, &invite, &[&SAM, &NED], &NED);
+    assert!(apply(&removed, &after, &NoRecords, &sealed_at(&[(shows.hash(), T0), (after.hash(), T0 + DAY_MS)])).is_ok());
+    // So "stops" is an answer only where everyone can be removed: else one person could stop every change for good.
+    let mut frozen = agreement(&[&SAM], &[&ERIN], json!({ "objection": { "notice_days": 1, "stops": true }, "if_someone_cannot_act": "nobody_yet" }));
+    frozen["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute"]);
+    frozen["blocks"][2]["custom"]["needed"].as_object_mut().unwrap().remove("remove_member");
+    let problems = rules(&frozen).unwrap_err();
+    assert!(problems.iter().any(|problem| problem.says.contains("stop every change for good")), "{problems:?}");
+    // Read through the whole history: an objection and the change it is about, placed at one point, come out with the objection first.
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "objection": { "notice_days": 1, "holds_days": 5 } }));
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED).proposal;
+    let shows = open(&start, &invite, &SAM);
+    let shown = go(&start, &shows).unwrap();
+    let objects = change(&shown, Act::Object { proposal: invite.hash() }, &ERIN, &[&ERIN], &ERIN);
+    let accept = placed(&shown, &invite, &[&SAM, &NED], &NED);
+    let times = vec![(shows.hash(), T0), (accept.hash(), T0 + 2 * DAY_MS), (objects.hash(), T0 + 2 * DAY_MS)];
+    for entries in [vec![shows.clone(), accept.clone(), objects.clone()], vec![shows.clone(), objects.clone(), accept.clone()]] {
+        let record = read(&document, &records, &entries, &[], &NoRecords, &sealed_at(&times)).unwrap();
+        assert!(record.state.person(&did(&NED)).is_none() && record.state.objections.len() == 1, "the objection goes first, and the change waits");
+    }
+}
+
+#[test]
+fn the_rule_for_showing_a_change_is_read_strictly_and_is_not_loosened_as_a_tightening() {
+    let with = |objection: Value| agreement(&[&SAM, &DANA], &[&ERIN], json!({ "objection": objection }));
+    for bad in [json!("said"), json!({ "notice_days": 2 }), json!({ "notice_days": 8, "holds_days": 7 }), json!({ "notice_days": 0, "holds_days": 0 }), json!({ "notice_days": 0, "holds_days": 3 }), json!({ "notice_days": 0, "stops": true }), json!({ "notice_days": 91, "stops": true }), json!({ "notice_days": 1, "stops": false }), json!({ "notice_days": 1, "holds_days": 2, "stops": true }), json!({ "notice_days": 1, "holds_days": 2, "more": 1 })] {
+        let problems = rules(&with(bad.clone())).unwrap_err();
+        assert!(problems.iter().any(|problem| problem.at.ends_with("objection")), "{bad}: {problems:?}");
+    }
+    // Shortening the time, or dropping the rule, is a change like any other: never counted as only taking powers away.
+    let (stated, _) = rules(&with(json!({ "notice_days": 2, "holds_days": 7 }))).unwrap();
+    let (shorter, _) = rules(&with(json!({ "notice_days": 1, "holds_days": 1 }))).unwrap();
+    let (silent, _) = rules(&agreement(&[&SAM, &DANA], &[&ERIN], json!({}))).unwrap();
+    assert!(stated.tightened_by(&stated.clone()) && !stated.tightened_by(&shorter) && !stated.tightened_by(&silent) && !silent.tightened_by(&stated));
+
+    // A new version that only takes powers away is not held; one that does more is.
+    let document = with(json!({ "notice_days": 2, "holds_days": 7 }));
+    let records = signed(&document, &[&SAM, &DANA, &ERIN]);
+    let start = found(&document, &records, &NoRecords).unwrap();
+    let mut tighter = document.clone();
+    tighter["replaces"] = json!(start.rules.hash);
+    tighter["blocks"][1]["custom"]["roles"]["member"] = json!(["read"]);
+    let mut wider = tighter.clone();
+    wider["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
+    wider["blocks"][2]["custom"]["needed"]["add_member"] = json!(1);
+    let narrows = change(&start, Act::ChangeAgreement { document: tighter }, &SAM, &[&SAM, &DANA], &SAM);
+    let widens = change(&start, Act::ChangeAgreement { document: wider }, &SAM, &[&SAM, &DANA], &SAM);
+    assert_eq!(start.showing(&narrows.proposal.act, &narrows.proposal.hash(), &dids(&[&SAM, &DANA])), Showing::Free);
+    // Taking a counted power from a role can leave it with fewer people: that is shown like any other change.
+    let mut fewer = document.clone();
+    fewer["replaces"] = json!(start.rules.hash);
+    fewer["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]);
+    let takes = change(&start, Act::ChangeAgreement { document: fewer }, &SAM, &[&SAM, &DANA], &SAM);
+    assert_eq!(start.showing(&takes.proposal.act, &takes.proposal.hash(), &dids(&[&SAM, &DANA])), Showing::NotShown);
+    assert!(go(&start, &narrows).is_ok());
+    assert!(go(&start, &widens).unwrap_err().contains("has not been shown"));
+    // What was shown under one version is shown again under the next.
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED).proposal;
+    let shown = go(&start, &open(&start, &invite, &SAM)).unwrap();
+    let changed = go(&shown, &placed(&shown, &narrows.proposal, &[&SAM, &DANA], &SAM)).unwrap();
+    assert!(changed.shown.is_empty());
+}
+
+#[test]
+fn a_signal_is_words_beside_a_change_and_never_a_signature_on_it() {
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM], &SAM).proposal;
+    let hash = invite.hash();
+    let signal = |seed: &[u8; 32], says: Says, words: Option<&str>, at: u64| Signal { team: start.team.clone(), proposal: hash.clone(), says, words: words.map(str::to_string), signed: sign(seed, &signal_text(&start.team, &hash, says, words, &did(seed), at), at) };
+    let concern = signal(&ERIN, Says::Concern, Some("We have not met them."), T0 + 20_000);
+    assert_eq!(Signal::from_value(&concern.to_value()).unwrap(), concern);
+    assert!(concern.holds(&NoRecords).is_ok());
+    // Its words are under the signature, and so is what it says.
+    assert!(Signal { words: Some("I am all for it.".into()), ..concern.clone() }.holds(&NoRecords).is_err());
+    assert!(Signal { says: Says::Support, ..concern.clone() }.holds(&NoRecords).is_err());
+    assert!(Signal { proposal: "ab".repeat(32), ..concern.clone() }.holds(&NoRecords).is_err());
+    // A signature on the change is not a signal, and a signal is not a signature on the change.
+    let agreed = sign(&ERIN, &sign_text(&start.team, &hash, &did(&ERIN), T0 + 20_000), T0 + 20_000);
+    assert!(Signal { signed: agreed, ..concern.clone() }.holds(&NoRecords).is_err());
+    assert!(concern.signed.holds(&sign_text(&start.team, &hash, &did(&ERIN), concern.signed.at), &NoRecords).is_err());
+    // A person's later signal stands in place of their earlier one, whatever order they arrive in. Someone outside the team has none.
+    let support = signal(&ERIN, Says::Support, None, T0 + 30_000);
+    let outside = signal(&NED, Says::Objection, Some("No."), T0 + 30_000);
+    let danas = signal(&DANA, Says::Objection, Some("Not this month."), T0 + 25_000);
+    for given in [vec![concern.clone(), support.clone(), outside.clone(), danas.clone()], vec![danas.clone(), outside.clone(), support.clone(), concern.clone()]] {
+        let mut stand: Vec<(String, Says)> = signals(&start, &given, T0 + 40_000, &NoRecords).into_iter().map(|signal| (signal.signed.signer.clone(), signal.says)).collect();
+        stand.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut expected = vec![(did(&ERIN), Says::Support), (did(&DANA), Says::Objection)];
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(stand, expected);
+    }
+    // Gone from the team, their signal no longer stands.
+    let gone = go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(signals(&gone, &[support.clone(), danas.clone()], T0 + 40_000, &NoRecords).len(), 1);
+    // One dated ahead of now does not stand, so it cannot sit over every later word.
+    let ahead = signal(&ERIN, Says::Objection, None, T0 + 400 * DAY_MS);
+    let given = [ahead, support.clone()];
+    let stand = signals(&start, &given, T0 + 40_000, &NoRecords);
+    assert_eq!((stand.len(), stand[0].says), (1, Says::Support));
+    // Words that would reorder text on a screen are refused, and so is too much of them.
+    let mut long = concern.to_value();
+    long["words"] = json!("a".repeat(MAX_SIGNAL_WORDS + 1));
+    assert!(Signal::from_value(&long).is_err());
+    long["words"] = json!("fine\u{202e}reversed");
+    assert!(Signal::from_value(&long).is_err());
+    // A signal is no entry of the history and no signature there: the team reads the same with any number of them.
+    assert!(go(&start, &change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED)).is_ok());
+}
+
+#[test]
+fn handing_on_the_roles_of_someone_who_cannot_act_waits_at_least_as_long_as_a_change_is_shown() {
+    let (_, _, start) = team(&[&SAM, &DANA, &ERIN], &[], json!({ "needed": { "remove_member": 2, "give_role": 2 }, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 1 }, "objection": { "notice_days": 10, "holds_days": 20 } }));
+    let begins = |takes: Option<String>| change(&start, Act::ReplaceStart { who: did(&SAM), takes, agreement: String::new() }, &DANA, &[&DANA, &ERIN], &DANA);
+    // With nobody taking the roles it is a removal, which nothing slows: the agreement's own day is the wait.
+    let plain = begins(None);
+    let waiting = go(&start, &plain).unwrap();
+    let finish = change(&waiting, Act::ReplaceFinish { start: plain.proposal.hash() }, &DANA, &[&DANA, &ERIN], &DANA);
+    assert!(apply(&waiting, &finish, &NoRecords, &sealed_at(&[(plain.hash(), T0), (finish.hash(), T0 + DAY_MS)])).is_ok());
+    // Handing them to someone hands out trust: the team has the days it is promised.
+    let hands = begins(Some(did(&ERIN)));
+    let waiting = go(&start, &hands).unwrap();
+    let finish = change(&waiting, Act::ReplaceFinish { start: hands.proposal.hash() }, &DANA, &[&DANA, &ERIN], &DANA);
+    assert!(apply(&waiting, &finish, &NoRecords, &sealed_at(&[(hands.hash(), T0), (finish.hash(), T0 + 9 * DAY_MS)])).unwrap_err().contains("wait of 10 days"));
+    assert!(apply(&waiting, &finish, &NoRecords, &sealed_at(&[(hands.hash(), T0), (finish.hash(), T0 + 10 * DAY_MS)])).is_ok());
 }

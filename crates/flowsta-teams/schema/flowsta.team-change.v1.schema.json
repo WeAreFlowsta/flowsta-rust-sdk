@@ -459,6 +459,57 @@
         },
         {
           "type": "object",
+          "description": "Whoever proposes a change shows it to the team: shows is the whole proposed change, one that adds someone, gives a role, changes the agreement, ends the team or signs for it. Where the team's agreement states an objection rule, the days a change must be shown for are measured from this entry, by the network's time. It needs nobody else's signature.",
+          "required": [
+            "act",
+            "shows"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "open"
+            },
+            "shows": {
+              "$ref": "#"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A person in the team objects to a change that was shown: proposal is that change's hash. What it does is the agreement's to say (who_may.custom.objection); where the agreement states no objection rule it is refused. It stands while its author is a person in the team and has not withdrawn it.",
+          "required": [
+            "act",
+            "proposal"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "object"
+            },
+            "proposal": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Whoever objected withdraws the objection: proposal is the change's hash.",
+          "required": [
+            "act",
+            "proposal"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "withdraw"
+            },
+            "proposal": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "The team acts on an agreement it is a party to, by the people whose role may sign for it.",
           "required": [
             "act",

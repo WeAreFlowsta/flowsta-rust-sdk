@@ -22,6 +22,12 @@ pub const YES_LABEL: &str = "flowsta-team-yes:v1:";
 pub const ASK_FORMAT: &str = "flowsta.team-ask.v1";
 /// The format of a yes as it is written.
 pub const YES_FORMAT: &str = "flowsta.team-yes.v1";
+/// What a person signs to say what they think of a proposed change: never
+/// a signature on the change itself.
+pub const SIGNAL_LABEL: &str = "flowsta-team-signal:v1:";
+pub const SIGNAL_FORMAT: &str = "flowsta.team-signal.v1";
+/// The most of a person's own words a signal carries.
+pub const MAX_SIGNAL_WORDS: usize = 500;
 pub const MAX_NOTE: usize = 500;
 pub const MAX_PROGRAM_NAME: usize = 100;
 pub const MAX_RESTS_ON: usize = 200;
@@ -134,6 +140,19 @@ pub enum Act {
     /// true after those people have left, and nobody who has been removed
     /// can sign for the team afterwards.
     SignFor { agreement: String, does: format::Act },
+    /// Whoever proposes a change shows it to the team: `shows` is the
+    /// whole proposal, so that everyone who holds the history can read
+    /// what is coming. Where the team's agreement says a change is shown
+    /// first ([`crate::Objection`]), the time it must be shown for runs
+    /// from here, by the network's time. It needs nobody else's signature.
+    Open { shows: Box<Proposal> },
+    /// A person in the team objects to a change that was shown. `proposal`
+    /// is its hash. What the objection does is the agreement's to say. It
+    /// stands while its author is a person in the team and has not
+    /// withdrawn it.
+    Object { proposal: String },
+    /// Whoever objected withdraws it. `proposal` is the change's hash.
+    Withdraw { proposal: String },
 }
 
 impl Act {
@@ -159,14 +178,26 @@ impl Act {
             Act::ReplaceFinish { .. } => "replace_finish",
             Act::TakeBack { .. } => "take_back",
             Act::SignFor { .. } => "sign_for",
+            Act::Open { .. } => "open",
+            Act::Object { .. } => "object",
+            Act::Withdraw { .. } => "withdraw",
         }
+    }
+
+    /// True for the kinds of change a team may ask to be shown first, and
+    /// that can be objected to: those that hand out trust. Nothing that
+    /// takes trust away is among them, nor replacing someone who cannot
+    /// act. A new version of the agreement that only takes powers away is
+    /// left out where the change is applied.
+    pub fn hands_out_trust(&self) -> bool {
+        matches!(self, Act::Add { .. } | Act::GiveRole { .. } | Act::ChangeAgreement { .. } | Act::EndTeam | Act::SignFor { .. })
     }
 
     /// True for a change that takes trust away. When two changes are placed
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. })
     }
 }
 
@@ -344,8 +375,11 @@ impl Proposal {
             Act::ReplaceCancel { start } | Act::ReplaceFinish { start } => {
                 act.insert("start".into(), json!(start));
             }
-            Act::TakeBack { proposal } => {
+            Act::TakeBack { proposal } | Act::Object { proposal } | Act::Withdraw { proposal } => {
                 act.insert("proposal".into(), json!(proposal));
+            }
+            Act::Open { shows } => {
+                act.insert("shows".into(), shows.to_value());
             }
             Act::SignFor { agreement, does } => {
                 act.insert("agreement".into(), json!(agreement));
@@ -476,6 +510,20 @@ impl Proposal {
             "replace_cancel" => Act::ReplaceCancel { start: hash_of(fields(&["start"])?, "start", what)? },
             "replace_finish" => Act::ReplaceFinish { start: hash_of(fields(&["start"])?, "start", what)? },
             "take_back" => Act::TakeBack { proposal: hash_of(fields(&["proposal"])?, "proposal", what)? },
+            "object" => Act::Object { proposal: hash_of(fields(&["proposal"])?, "proposal", what)? },
+            "withdraw" => Act::Withdraw { proposal: hash_of(fields(&["proposal"])?, "proposal", what)? },
+            "open" => {
+                let shown = fields(&["shows"])?.get("shows").ok_or(format!("{what} shows nothing"))?;
+                // Said before reading it, so a showing inside a showing is never read down.
+                if !["add", "give_role", "change_agreement", "end_team", "sign_for"].contains(&shown["change"]["act"].as_str().unwrap_or("")) {
+                    return Err(format!("{what}: only a change that adds someone, gives a role, changes the agreement, ends the team or signs for it is shown to the team first"));
+                }
+                let shows = Proposal::from_value(shown).map_err(|why| format!("{what} shows a change that does not read: {why}"))?;
+                if !shows.act.hands_out_trust() {
+                    return Err(format!("{what}: only a change that adds someone, gives a role, changes the agreement, ends the team or signs for it is shown to the team first"));
+                }
+                Act::Open { shows: Box::new(shows) }
+            }
             "sign_for" => {
                 let c = fields(&["agreement", "does"])?;
                 let does = format::Act::parse(text(c, "does", what)?).filter(|does| TEAM_ACTS.contains(does)).ok_or(format!("{what}: what a team does with an agreement is one of: {}", TEAM_ACTS.map(format::Act::as_str).join(", ")))?;
@@ -683,5 +731,93 @@ impl Entry {
             number: whole(map, "number", what)?,
             placed: Signature::from_value(map.get("placed").unwrap_or(&Value::Null))?,
         })
+    }
+}
+
+/// What a person says of a proposed change, beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Says {
+    Support,
+    Concern,
+    Objection,
+}
+
+impl Says {
+    pub const ALL: [Says; 3] = [Says::Support, Says::Concern, Says::Objection];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Says::Support => "support",
+            Says::Concern => "concern",
+            Says::Objection => "objection",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Says> {
+        Says::ALL.into_iter().find(|says| says.as_str() == text)
+    }
+}
+
+/// What a person signs for a signal. Their own words are in it by their
+/// hash, so nobody puts other words beside the signature.
+pub fn signal_text(team: &str, proposal: &str, says: Says, words: Option<&str>, by: &str, at: u64) -> String {
+    let words = words.map(|words| hex::encode(Sha256::digest(words.as_bytes()))).unwrap_or_default();
+    format!("{SIGNAL_LABEL}{team}:{proposal}:{}:{words}:{by}:{at}", says.as_str())
+}
+
+/// A person in the team says what they think of a proposed change:
+/// support, a concern, or an objection, with up to
+/// [`MAX_SIGNAL_WORDS`] of their own words. It is kept beside the
+/// proposal and is in nobody's count: it signs nothing, changes nothing
+/// in the team, and is not part of the team's history. An objection
+/// that holds a change is [`Act::Object`], which is. A person's later
+/// signal on the same change stands in place of their earlier one
+/// ([`crate::signals`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signal {
+    pub team: String,
+    /// The hash of the change it is about.
+    pub proposal: String,
+    pub says: Says,
+    pub words: Option<String>,
+    /// Signs [`signal_text`].
+    pub signed: Signature,
+}
+
+impl Signal {
+    pub fn to_value(&self) -> Value {
+        let mut out = Map::new();
+        out.insert("format".into(), json!(SIGNAL_FORMAT));
+        out.insert("team".into(), json!(self.team));
+        out.insert("proposal".into(), json!(self.proposal));
+        out.insert("says".into(), json!(self.says.as_str()));
+        if let Some(words) = &self.words {
+            out.insert("words".into(), json!(words));
+        }
+        out.insert("signed".into(), self.signed.to_value());
+        Value::Object(out)
+    }
+
+    pub fn from_value(value: &Value) -> Result<Signal, String> {
+        let what = "A signal";
+        let map = members(value, what, &["format", "team", "proposal", "says", "words", "signed"])?;
+        if text(map, "format", what)? != SIGNAL_FORMAT {
+            return Err(format!("{what} is not in the format {SIGNAL_FORMAT}"));
+        }
+        let says = Says::parse(text(map, "says", what)?).ok_or(format!("{what} says one of: support, concern, objection"))?;
+        let words = maybe(map, "words", || text(map, "words", what).map(str::to_string))?;
+        if let Some(problem) = words.as_deref().and_then(|words| format::text_problem(words, MAX_SIGNAL_WORDS, true)) {
+            return Err(format!("{what}: its words {problem}"));
+        }
+        Ok(Signal { team: hash_of(map, "team", what)?, proposal: hash_of(map, "proposal", what)?, says, words, signed: Signature::from_value(map.get("signed").unwrap_or(&Value::Null))? })
+    }
+
+    /// Checks that the signal is its signer's, over these words. Whether
+    /// the signer is in the team is [`crate::signals`]' to say.
+    pub fn holds(&self, records: &impl Records) -> Result<(), String> {
+        if self.signed.by_invite().is_some() {
+            return Err("A signal is signed by the person, not with an invite's key.".into());
+        }
+        self.signed.holds(&signal_text(&self.team, &self.proposal, self.says, self.words.as_deref(), &self.signed.signer, self.signed.at), records)
     }
 }

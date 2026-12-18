@@ -2,7 +2,7 @@
 //! who is a member once they are all applied.
 
 use crate::change::{ask_text, head_text, place_text, sign_text, yes_text, Act, Entry, Kind, Signature};
-use crate::rules::{is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Rules, ThoseWhoAnswer, When, WhoMayPause, MAX_LATER, MAX_MEMBERS};
+use crate::rules::{is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Objection, Rules, ThoseWhoAnswer, When, WhoMayPause, MAX_LATER, MAX_MEMBERS};
 use sha2::{Digest, Sha256};
 use flowsta_agreements as format;
 use flowsta_certificates::{Records, CLOCK_ALLOWANCE_MS};
@@ -130,10 +130,51 @@ pub struct State {
     /// it came with (the team's id for one in force from the start). The
     /// last one's rules are [`State::rules`].
     pub happened: Vec<(String, String)>,
+    /// The changes shown to the team that are not made yet, oldest first.
+    pub shown: Vec<Shown>,
+    /// The objections that stand: each a shown change's hash and the
+    /// person who objects.
+    pub objections: Vec<(String, String)>,
     /// The proposals already applied, so none is applied twice.
     done: Vec<String>,
     /// Proposals taken back, each with who took it back.
     taken_back: Vec<(String, String)>,
+}
+
+/// A change shown to the team ([`Act::Open`]) and not made yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// The hash of the change shown.
+    pub proposal: String,
+    /// The hash of the entry that showed it: the time it has been shown
+    /// for is measured from the network's time for this entry.
+    pub entry: String,
+    /// Who proposed it and showed it.
+    pub by: String,
+}
+
+/// How long after its wait ends a change that was shown can still be
+/// made. After that it is shown again.
+pub const SHOWING_LASTS_DAYS: u64 = 30;
+
+/// The most changes one person has shown to the team and not yet made.
+pub const MAX_SHOWN_EACH: usize = 10;
+
+/// What stands between a change and its being made, beside the count:
+/// see [`State::showing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Showing {
+    /// Nothing: the agreement asks nothing of this change, or every
+    /// person in the team has signed it.
+    Free,
+    /// The agreement says it is shown to the team first, and it has not been.
+    NotShown,
+    /// It is made once it has been shown for this many days, measured
+    /// from the network's time for the entry `since`.
+    Wait { since: String, days: u32 },
+    /// These people object, and the agreement says it is not made while
+    /// an objection stands.
+    Stopped { by: Vec<String> },
 }
 
 /// What a member is in a team: the membership their Vault carries.
@@ -519,6 +560,9 @@ impl State {
     /// answers for it.
     fn entered(&self, stage: &Later, at: &str) -> Option<State> {
         let mut next = self.clone();
+        // What was shown under the rules before is shown again under these.
+        next.shown.clear();
+        next.objections.clear();
         next.rules = stage.then.clone();
         next.rules.later = self.rules.later.clone();
         let new = &next.rules;
@@ -582,6 +626,57 @@ impl State {
     fn drop_ended_waits(&mut self) {
         let still: Vec<Replacing> = self.replacing.iter().filter(|r| self.may_change(&r.who)).cloned().collect();
         self.replacing = still;
+    }
+
+    /// Forgets each shown change that is made, taken back, or whose
+    /// proposer is no longer a person in the team; and each objection to
+    /// a change no longer shown, or by someone no longer a person here.
+    fn drop_ended_shows(&mut self) {
+        let shown: Vec<Shown> = self.shown.iter().filter(|shown| !self.done.contains(&shown.proposal) && !self.taken_back.iter().any(|(taken, by)| *taken == shown.proposal && *by == shown.by) && self.person(&shown.by).is_some()).cloned().collect();
+        let objections: Vec<(String, String)> = self.objections.iter().filter(|(proposal, by)| shown.iter().any(|shown| shown.proposal == *proposal) && self.person(by).is_some()).cloned().collect();
+        self.shown = shown;
+        self.objections = objections;
+    }
+
+    /// Whether a new version of the agreement only takes powers away, as
+    /// the count for it is chosen. Never with a later stage in force:
+    /// the rules a new agreement starts from are then not the ones it
+    /// would be compared with.
+    fn tightens(&self, document: &Value) -> bool {
+        self.happened.is_empty() && crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.tightened_by(&new))
+    }
+
+    /// What stands between this change and its being made, beside the
+    /// count, with these people having signed it. `hash` is the
+    /// proposal's.
+    ///
+    /// Only a change that hands out trust is ever held
+    /// ([`Act::hands_out_trust`]), and never a new version of the
+    /// agreement that only takes powers away. Whatever the agreement
+    /// says, a change every person in the team has signed is made at once.
+    pub fn showing(&self, act: &Act, hash: &str, agreed: &[String]) -> Showing {
+        let (notice_days, holds_days) = match self.rules.objection {
+            Objection::Said => return Showing::Free,
+            Objection::Holds { notice_days, holds_days } => (notice_days, Some(holds_days)),
+            Objection::Stops { notice_days } => (notice_days, None),
+        };
+        // A version that only takes powers away is not held, unless it
+        // takes a counted power from a role: what is left of that power
+        // may then rest with fewer people.
+        let only_tightens = |document: &Value| self.tightens(document) && crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.keeps_counted_powers(&new));
+        if !act.hands_out_trust() || matches!(act, Act::ChangeAgreement { document } if only_tightens(document)) {
+            return Showing::Free;
+        }
+        if self.members.iter().filter(|member| member.kind == Kind::Person).all(|person| agreed.contains(&person.did)) {
+            return Showing::Free;
+        }
+        let Some(shown) = self.shown.iter().find(|shown| shown.proposal == hash) else { return Showing::NotShown };
+        let by: Vec<String> = self.objections.iter().filter(|(proposal, by)| proposal == hash && self.person(by).is_some()).map(|(_, by)| by.clone()).collect();
+        match (by.is_empty(), holds_days) {
+            (true, _) => Showing::Wait { since: shown.entry.clone(), days: notice_days },
+            (false, Some(holds_days)) => Showing::Wait { since: shown.entry.clone(), days: holds_days.max(notice_days) },
+            (false, None) => Showing::Stopped { by },
+        }
     }
 
     /// Checks that `agreed` holds enough of the people who may give
@@ -712,7 +807,7 @@ impl State {
                 // With a later stage in force, the rules a new agreement
                 // starts from are not the ones it would be compared with:
                 // it is counted as any other change to the agreement.
-                let tightens = self.happened.is_empty() && crate::rules::rules(document).is_ok_and(|(new, _)| rules.tightened_by(&new));
+                let tightens = self.tightens(document);
                 Ask { needed: stated(if tightens { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) }), ..plain(May::ChangeAgreement) }
             }
             Act::EndTeam => plain(May::EndTeam),
@@ -849,7 +944,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     let at = state.team.clone();
     let state = state.settled(&at);
     if !state.can_go_on() {
@@ -873,6 +968,13 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
 /// from one. Every reader must get the same time for the same change, or
 /// they would disagree on the team: give a time worked out the same way
 /// everywhere from what every reader holds, and `None` until it is found.
+/// It is also asked for how long a change has been shown to the team.
+///
+/// An entry's hash does not cover its signatures, so a copy that does
+/// not hold has the same hash as the one that does. The time given must
+/// be that of the entry that holds and was placed: never of a copy that
+/// was set aside, or a wait could be run down before anyone was shown
+/// anything.
 pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<State, String> {
     let proposal = &entry.proposal;
     let hash = proposal.hash();
@@ -1336,8 +1438,16 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             let (Some(began), Some(now)) = (sealed(&wait.entry), sealed(&entry.hash())) else {
                 return Err("The wait is measured by the network's time for its changes, and one of those times has not been found.".into());
             };
-            if now < began.saturating_add(u64::from(wait.days) * DAY_MS) {
-                return Err(format!("The wait of {} days is not over.", wait.days));
+            // Handing their roles to someone hands out trust: where the
+            // agreement says such a change is shown to the team first,
+            // this wait is never shorter than that.
+            let notice = match rules.objection {
+                Objection::Holds { notice_days, .. } | Objection::Stops { notice_days } if wait.takes.is_some() => notice_days,
+                _ => 0,
+            };
+            let days = wait.days.max(notice);
+            if now < began.saturating_add(u64::from(days) * DAY_MS) {
+                return Err(format!("The wait of {days} days is not over."));
             }
             // Whoever takes over holds every role the person held, beside
             // their own.
@@ -1381,6 +1491,65 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             let at = times.get(needed.saturating_sub(1)).or(times.last()).copied().unwrap_or(proposal.at);
             next.acted.push(Acted { agreement: agreement.clone(), does: *does, at, number: entry.number });
         }
+        Act::Open { shows } => {
+            if shows.team != state.team {
+                return Err("The change shown is for another team.".into());
+            }
+            if shows.by != by {
+                return Err("Whoever proposes a change shows it to the team.".into());
+            }
+            let shown = shows.hash();
+            if state.done.contains(&shown) {
+                return Err("That change is already made.".into());
+            }
+            if state.taken_back.iter().any(|(taken, taker)| *taken == shown && taker == by) {
+                return Err("You took that change back. Propose it again to show it.".into());
+            }
+            // Shown again, its days begin again: a showing that lapsed is renewed this way.
+            next.shown.retain(|have| have.proposal != shown);
+            if next.shown.iter().filter(|have| have.by == by).count() >= MAX_SHOWN_EACH {
+                return Err(format!("You have {MAX_SHOWN_EACH} changes shown to the team that are not made yet, which is the most. Take one back first."));
+            }
+            next.shown.push(Shown { proposal: shown, entry: entry.hash(), by: by.to_string() });
+        }
+        Act::Object { proposal } => {
+            if rules.objection == Objection::Said {
+                return Err("Under this team's agreement an objection is said beside a change and holds nothing, so it is not placed in the team's history.".into());
+            }
+            if !state.shown.iter().any(|shown| shown.proposal == *proposal) {
+                return Err("That change is not one shown to the team now: it was never shown, or it is made or taken back already.".into());
+            }
+            if state.objections.iter().any(|(to, who)| to == proposal && who == by) {
+                return Err("You object to that change already.".into());
+            }
+            next.objections.push((proposal.clone(), by.to_string()));
+        }
+        Act::Withdraw { proposal } => {
+            if !state.objections.iter().any(|(to, who)| to == proposal && who == by) {
+                return Err("You have no objection standing to that change.".into());
+            }
+            next.objections.retain(|(to, who)| !(to == proposal && who == by));
+        }
+    }
+    // A change that hands out trust waits to be shown to the team where
+    // the agreement says so. The agreement in force before it decides.
+    match state.showing(&proposal.act, &hash, &agreed) {
+        Showing::Free => {}
+        Showing::NotShown => return Err("The team's agreement says a change like this is shown to the team before it is made, and this one has not been shown. It is made at once only when every person in the team has signed it.".into()),
+        Showing::Stopped { by } => return Err(format!("{} in the team object to this change, and the team's agreement says it is not made while an objection stands. It is made once they withdraw, or are no longer in the team.", if by.len() == 1 { "One person".to_string() } else { format!("{} people", by.len()) })),
+        Showing::Wait { since, days } => {
+            let (Some(began), Some(now)) = (sealed(&since), sealed(&entry.hash())) else {
+                return Err("How long a change has been shown is measured by the network's time for its entries, and one of those times has not been found.".into());
+            };
+            let ready = began.saturating_add(u64::from(days) * DAY_MS);
+            if now < ready {
+                return Err(format!("This change has not been shown to the team for {days} days yet."));
+            }
+            // A showing does not stand for good: people who joined since never saw it.
+            if now >= ready.saturating_add(SHOWING_LASTS_DAYS * DAY_MS) {
+                return Err(format!("This change was shown to the team too long ago: a showing lasts {SHOWING_LASTS_DAYS} days after its wait ends. Show it again."));
+            }
+        }
     }
     // A wait to replace someone is over once they no longer hold the
     // power it is about: nobody takes the roles of a person for having
@@ -1415,14 +1584,17 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     next.head = entry.hash();
     next.done.push(hash);
     // A new agreement starts its own stages: none of the old one's count.
+    // What was shown under the old one is shown again under the new.
     if matches!(proposal.act, Act::ChangeAgreement { .. }) {
         next.happened.clear();
+        next.shown.clear();
     }
     let at = entry.hash();
     // A stage that comes with this change may take the power from
     // someone a wait is about.
     let mut next = next.settled(&at);
     next.drop_ended_waits();
+    next.drop_ended_shows();
     Ok(next)
 }
 
@@ -1809,4 +1981,28 @@ pub fn signs_for_team<'a>(state: &'a State, agreement: &'a str) -> impl Fn(&str,
         }
         state.acted.iter().find(|a| a.agreement == agreement && a.does == act).map(|a| a.at)
     }
+}
+
+/// The signals that stand on a team's proposals, of those given: each
+/// from a person in the team now, signed by them, and the latest that
+/// person gave on that change. Signals for another team, by someone who
+/// is not a person in this one, dated after `now`, or that do not hold
+/// are left out. They count toward nothing.
+pub fn signals<'a>(state: &State, given: &'a [crate::change::Signal], now: u64, records: &impl Records) -> Vec<&'a crate::change::Signal> {
+    let mut stand: Vec<&crate::change::Signal> = Vec::new();
+    for signal in given {
+        // One dated ahead of now is left out: it would stand over every later word of its author.
+        if signal.team != state.team || signal.signed.at > now.saturating_add(CLOCK_ALLOWANCE_MS) || state.person(&signal.signed.signer).is_none() || signal.holds(records).is_err() {
+            continue;
+        }
+        // The later of two by one person on one change; of two at one
+        // moment, the same one for every reader.
+        let key = |signal: &crate::change::Signal| (signal.signed.at, signal.signed.signature.clone());
+        match stand.iter_mut().find(|have| have.proposal == signal.proposal && have.signed.signer == signal.signed.signer) {
+            Some(have) if key(signal) > key(have) => *have = signal,
+            Some(_) => {}
+            None => stand.push(signal),
+        }
+    }
+    stand
 }

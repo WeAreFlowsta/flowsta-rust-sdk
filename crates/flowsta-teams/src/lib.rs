@@ -145,6 +145,21 @@
 //!   late beside an old one does not undo the history since.
 //! - **A change can be taken back until it is in the history**
 //!   ([`Act::TakeBack`]): an invite sent to the wrong person stops working.
+//! - Where its agreement says so ([`Objection`]), a change that hands out
+//!   trust is shown to the team first ([`Act::Open`]) and is made once it
+//!   has been shown for the days stated, by the network's time. A person
+//!   in the team may object ([`Act::Object`]): the change then waits
+//!   longer, or is not made while the objection stands, as the agreement
+//!   says. A change every person in the team signed is made at once, and
+//!   nothing that takes trust away is ever slowed ([`State::showing`]).
+//!   The days are only as strong as the count to remove someone: people
+//!   removed first are no longer among "every person". Not slowed, by
+//!   design: renewing or resuming an AI, resuming a tool, a standing
+//!   yes, and a later stage coming into force (its rules were signed
+//!   when the agreement was).
+//! - What people think of a proposed change is said beside it
+//!   ([`Signal`], [`signals`]): support, a concern, an objection in their
+//!   own words. It signs nothing and counts toward nothing.
 //! - **A team signs an agreement in its own history** ([`Act::SignFor`]),
 //!   so its signature outlasts the people who made it and nobody removed
 //!   from the team can sign for it.

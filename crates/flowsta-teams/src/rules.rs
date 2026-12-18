@@ -113,6 +113,31 @@ pub const MAX_LIMITS_BYTES: usize = 2000;
 /// The longest an ask waits for its yes, and the longest a yes can stand.
 pub const MAX_ASK_HOURS: u64 = 720;
 
+/// The longest a change is shown to the team before it applies, and the
+/// longest an objection holds one, in days.
+pub const MAX_SHOWN_DAYS: u64 = 90;
+
+/// What a team does before a change that hands out trust applies, and
+/// what an objection to one does. An agreement that says nothing has
+/// [`Objection::Said`]: such a change applies as soon as enough have
+/// signed it, and an objection is words beside it.
+///
+/// Otherwise the change is first shown to the team ([`crate::Act::Open`])
+/// and applies once it has been shown for `notice_days` with no
+/// objection standing. Whatever the agreement says, a change every
+/// person in the team has signed applies at once. Nothing here slows a
+/// change that takes trust away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Objection {
+    /// Nothing waits, and an objection is not placed in the history.
+    Said,
+    /// With an objection standing, the change waits until it has been
+    /// shown for `holds_days`, then the count decides.
+    Holds { notice_days: u32, holds_days: u32 },
+    /// The change does not apply while an objection stands.
+    Stops { notice_days: u32 },
+}
+
 /// Whether the people who answer for an AI can say yes to its ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThoseWhoAnswer {
@@ -358,6 +383,9 @@ pub struct Rules {
     /// agreement says so (`who_may.custom.a_new_agreement_needs`).
     pub a_new_agreement_needs_everyone: bool,
     pub if_someone_cannot_act: IfSomeoneCannotAct,
+    /// Whether a change is shown to the team before it applies, and what
+    /// an objection does (`who_may.custom.objection`).
+    pub objection: Objection,
     /// What becomes of what a person added, when they leave or are removed.
     pub added: Added,
     /// Whether someone who leaves or is removed may keep what others added
@@ -487,6 +515,14 @@ impl Rules {
     /// could remove. An agreement that asks every person to sign a new
     /// version must be so, or one person who never answers could neither
     /// be removed nor have the rules changed around them.
+    /// Whether `new` leaves every role each of the counted powers it holds
+    /// here ([`COUNTED`]). Taking one away can hand what is left of it to
+    /// fewer people, so such a version is shown to the team like any
+    /// other, even where it only takes powers away.
+    pub fn keeps_counted_powers(&self, new: &Rules) -> bool {
+        self.roles.iter().all(|(role, may)| COUNTED.iter().filter(|counted| may.contains(counted)).all(|counted| new.may(role).contains(counted)))
+    }
+
     pub fn everyone_can_be_removed(&self) -> bool {
         let removers: Vec<String> = self.roles.iter().filter(|(_, may)| may.contains(&May::RemoveMember)).map(|(role, _)| role.clone()).collect();
         self.roles.iter().all(|(role, _)| removers.iter().any(|remover| self.covered(&[role], std::slice::from_ref(remover))))
@@ -527,6 +563,9 @@ impl Rules {
             // taking it out takes one away: neither only takes powers away.
             && self.a_new_agreement_needs_everyone == new.a_new_agreement_needs_everyone
             && self.if_someone_cannot_act == new.if_someone_cannot_act
+            // Shortening the time a change is shown, or what an objection
+            // does, is not only taking powers away.
+            && self.objection == new.objection
             && self.added == new.added
             && self.received == new.received
             && self.removed == new.removed
@@ -551,6 +590,7 @@ fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec
     }
 }
 
+const OBJECTION_CHOICES: &str = "{\"notice_days\": days, \"holds_days\": days} (a change is shown to the team for the first before it applies; with an objection standing it waits until it has been shown for the second, which is no shorter) or {\"notice_days\": days, \"stops\": true} (it does not apply while an objection stands), each a whole number of days from 1 to 90. Leave it out and a change applies as soon as enough have signed";
 const CANNOT_ACT_CHOICES: &str = "{\"the_others\": \"remove_count\", \"after_days\": days} (the others replace them after that wait, counted as removing someone is), {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it), or \"nobody_yet\" (only while one person may change the agreement)";
 const REMOVED_CHOICES: &str = "{\"added\": what becomes of what they added, \"received\": \"keep\" or \"no_rights\"}, both stated";
 const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy), \"team_keeps\" (it is the team's alone) or \"goes_with_them\" (it leaves with them and the team does not keep it)";
@@ -718,6 +758,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut needed: Vec<(String, Needed)> = Vec::new();
     let mut if_someone_cannot_act: Option<IfSomeoneCannotAct> = None;
     let mut a_new_agreement_needs_everyone = false;
+    let mut objection = Objection::Said;
     let mut added: Option<Added> = None;
     let mut received: Option<Rights> = None;
     let mut removed: Option<(Added, Rights)> = None;
@@ -836,7 +877,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "pause", "how", "limits", "later"], &mut problems);
+                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "objection", "pause", "how", "limits", "later"], &mut problems);
                         if let Some(stages) = custom.get("later") {
                             later_written = Some((stages.clone(), format!("{at}.later")));
                         }
@@ -943,6 +984,28 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                             Some(_) => {
                                 unread.push("a_new_agreement_needs".into());
                                 say(&mut problems, format!("{at}.a_new_agreement_needs"), "must be \"every_person\": a new version of the agreement then also needs the signature of every person in the team. Leave it out when the count for change_agreement alone decides.")
+                            }
+                        }
+                        match custom.get("objection") {
+                            None => {}
+                            Some(Value::Object(choice)) => {
+                                let within = |key: &str, least: u64| choice.get(key).and_then(Value::as_u64).filter(|days| (least..=MAX_SHOWN_DAYS).contains(days)).map(|days| days as u32);
+                                let read = match (within("notice_days", 1), choice.get("holds_days"), choice.get("stops")) {
+                                    (Some(notice_days), Some(_), None) => within("holds_days", 1).filter(|holds| *holds >= notice_days).map(|holds_days| Objection::Holds { notice_days, holds_days }),
+                                    (Some(notice_days), None, Some(Value::Bool(true))) => Some(Objection::Stops { notice_days }),
+                                    _ => None,
+                                };
+                                match read.filter(|_| choice.keys().all(|key| ["notice_days", "holds_days", "stops"].contains(&key.as_str()))) {
+                                    Some(read) => objection = read,
+                                    None => {
+                                        unread.push("objection".into());
+                                        say(&mut problems, format!("{at}.objection"), format!("must be {OBJECTION_CHOICES}."))
+                                    }
+                                }
+                            }
+                            Some(_) => {
+                                unread.push("objection".into());
+                                say(&mut problems, format!("{at}.objection"), format!("must be {OBJECTION_CHOICES}."))
                             }
                         }
                         match custom.get("if_someone_cannot_act") {
@@ -1178,10 +1241,13 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
+    }
+    if matches!(rules.objection, Objection::Stops { .. }) && !rules.everyone_can_be_removed() {
+        return Err(vec![Problem { at: "who_may.objection".into(), says: STOPS_NOT_REMOVABLE.into() }]);
     }
     if let Some((stages, at)) = later_written {
         let mut problems = Vec::new();
@@ -1288,9 +1354,13 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     if then.a_new_agreement_needs_everyone && !then.everyone_can_be_removed() {
         return Err(NOT_REMOVABLE.into());
     }
+    if matches!(then.objection, Objection::Stops { .. }) && !then.everyone_can_be_removed() {
+        return Err(STOPS_NOT_REMOVABLE.into());
+    }
     Ok(Later { id, when, says, then })
 }
 
+const STOPS_NOT_REMOVABLE: &str = "says a change is not made while an objection stands, while some role could be held by a person nobody may remove: that person could stop every change for good. Give a role that may remove members every power the other roles hold, or say how long an objection holds a change instead.";
 const NOT_REMOVABLE: &str = "asks every person to sign a new version of the agreement while some role could be held by a person nobody may remove. Give a role that may remove members every power the other roles hold, so that someone who never answers can be removed.";
 
 /// The agreement of a group with no setup: one role, `member`, held by
@@ -1449,6 +1519,15 @@ impl Rules {
                 IfSomeoneCannotAct::NobodyYet => Value::from("nobody_yet"),
             },
         );
+        match self.objection {
+            Objection::Said => {}
+            Objection::Holds { notice_days, holds_days } => {
+                who_may.insert("objection".into(), serde_json::json!({ "notice_days": notice_days, "holds_days": holds_days }));
+            }
+            Objection::Stops { notice_days } => {
+                who_may.insert("objection".into(), serde_json::json!({ "notice_days": notice_days, "stops": true }));
+            }
+        }
         let mut pause = Map::new();
         pause.insert("ais".into(), who_value(&self.pause.ais));
         if let Some(tools) = &self.pause.tools {
