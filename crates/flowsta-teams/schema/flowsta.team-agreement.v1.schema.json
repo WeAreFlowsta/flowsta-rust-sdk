@@ -136,7 +136,7 @@
             },
             "name": {
               "$ref": "#/$defs/needed",
-              "description": "A change of agreement that changes only the team's name (title) or what it calls itself (roles.custom.is). Optional: left out, such a change is counted as change_agreement. Stated, it is counted by this number among the people who may change the agreement, and a_new_agreement_needs does not apply to it."
+              "description": "A change of agreement that changes only the team's name (title) or what it calls itself (roles.custom.is). Optional: left out, such a change is counted as change_agreement. Stated, it is counted by this number among the people who may change the agreement, and a_new_agreement_needs does not apply to it. Every other part of the two versions, each block's words included, must be the same. Not used while a later stage is in force. A number higher than change_agreement binds nothing, since any other change beside the name is counted by change_agreement."
             },
             "add_member": {
               "$ref": "#/$defs/needed"

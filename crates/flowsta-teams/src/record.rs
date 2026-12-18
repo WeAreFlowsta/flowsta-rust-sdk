@@ -1270,15 +1270,23 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if !missing.is_empty() {
                 return Err(format!("Under this team's agreement every person in it signs a new version. {} of them {} not.", missing.len(), if missing.len() == 1 { "has" } else { "have" }));
             }
+            // A change of the name alone changes no rule: a wait to
+            // replace someone goes on, and each standing yes stands. So
+            // nobody undoes either by renaming the team.
+            let renames = state.renames(document);
             // A wait to replace someone was started under the version
             // before: whoever is to take over, who may not be in the team
             // yet, agreed to that one. It is started again under this one.
-            next.replacing.clear();
+            if !renames {
+                next.replacing.clear();
+            }
             // A pause of a tool no role holds any more goes with it, so the
             // tool does not come back already paused under a later agreement.
             next.paused_tools.retain(|(tool, _)| new.app_powers.iter().any(|(_, held)| held.iter().any(|power| under(power, tool))));
             // A yes stood under the agreement it was given under.
-            next.standing.clear();
+            if !renames {
+                next.standing.clear();
+            }
             next.rules = new;
             if !next.can_go_on() {
                 return Err("Under the new agreement nobody could add members.".into());
@@ -1608,7 +1616,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // give it: one of them left, was removed, or lost the role.
     let stands: Vec<Standing> = next.standing.iter().filter(|s| next.still_stands(s)).cloned().collect();
     next.standing = stands;
-    if matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) {
+    if matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
         next.asks_from = entry.hash();
     }
     next.number = entry.number;

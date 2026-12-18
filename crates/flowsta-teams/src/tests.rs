@@ -1585,10 +1585,24 @@ fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
     let calls = |next: &mut Value| next["blocks"][1]["custom"]["is"] = json!("a cooperative");
     let called = go(&start, &change(&start, next(&document, &start, &NED, &calls), &NED, &[&NED], &NED)).unwrap();
     assert_eq!(called.rules.is_a.as_deref(), Some("a cooperative"));
+    let with_word = match &change(&start, next(&document, &start, &NED, &calls), &NED, &[&NED], &NED).proposal.act {
+        Act::ChangeAgreement { document } => document.clone(),
+        _ => unreachable!(),
+    };
+    let other_word = |next: &mut Value| next["blocks"][1]["custom"]["is"] = json!("a collective");
+    assert_eq!(go(&called, &change(&called, next(&with_word, &called, &SAM, &other_word), &SAM, &[&SAM], &SAM)).unwrap().rules.is_a.as_deref(), Some("a collective"));
+    let no_word = |next: &mut Value| drop(next["blocks"][1]["custom"].as_object_mut().unwrap().remove("is"));
+    assert_eq!(go(&called, &change(&called, next(&with_word, &called, &SAM, &no_word), &SAM, &[&SAM], &SAM)).unwrap().rules.is_a, None);
     // Someone who may not change the agreement still may not rename it.
-    assert!(go(&start, &change(&start, next(&document, &start, &DANA, &title), &DANA, &[&DANA], &DANA)).is_err());
+    let refused = go(&start, &change(&start, next(&document, &start, &DANA, &title), &DANA, &[&DANA], &DANA)).unwrap_err();
+    assert!(refused.contains("0 of 1 signed") || refused.contains("may not") || refused.contains("0 of"), "{refused}");
     // A new name with anything else beside it is counted as the whole change it is.
-    let also: [&dyn Fn(&mut Value); 6] = [
+    let also: [&dyn Fn(&mut Value); 10] = [
+        // The words of a block of rules, with every rule as it was.
+        &|next| next["blocks"][1]["text"] = json!("Owners run the team and own all it holds."),
+        &|next| next["blocks"][2]["text"] = json!("Sam decides."),
+        &|next| next["blocks"][3]["text"] = json!("Nobody keeps anything."),
+        &|next| next["written_by"] = json!("program"),
         &|next| next["blocks"][1]["custom"]["roles"]["member"] = json!(["read"]),
         &|next| next["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]),
         &|next| next["blocks"][2]["custom"]["needed"]["name"] = json!("all"),
@@ -1614,6 +1628,24 @@ fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
     let (document, _, loose) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "tighten": 1 } }));
     let states = next(&document, &loose, &SAM, &|next| next["blocks"][2]["custom"]["needed"]["name"] = json!(1));
     assert!(go(&loose, &change(&loose, states, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    let (document, _, counts) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "tighten": 1, "name": 2 } }));
+    let raised = next(&document, &counts, &SAM, &|next| next["blocks"][2]["custom"]["needed"]["name"] = json!("all"));
+    assert!(go(&counts, &change(&counts, raised, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    let taken_out = next(&document, &counts, &SAM, &|next| drop(next["blocks"][2]["custom"]["needed"].as_object_mut().unwrap().remove("name")));
+    assert!(go(&counts, &change(&counts, taken_out, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    // Where changes are shown to the team first, a new name is too.
+    let (document, _, shows) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "name": 1 }, "objection": { "notice_days": 2, "holds_days": 7 } }));
+    let renamed = next(&document, &shows, &SAM, &title);
+    let entry = change(&shows, renamed.clone(), &SAM, &[&SAM], &SAM);
+    assert_eq!(shows.showing(&renamed, &entry.proposal.hash(), &[did(&SAM)]), Showing::NotShown);
+    assert!(go(&shows, &entry).is_err());
+    // A wait to replace someone goes on through a new name: whoever is
+    // being replaced cannot end it by renaming the team.
+    let (document, _, waits) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "name": 1 } }));
+    let begun = go(&waits, &change(&waits, Act::ReplaceStart { who: did(&NED), takes: None, agreement: String::new() }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(begun.replacing.len(), 1);
+    let after = go(&begun, &change(&begun, next(&document, &begun, &NED, &title), &NED, &[&NED], &NED)).unwrap();
+    assert_eq!((after.rules.title.as_str(), after.replacing.len(), after.asks_from == begun.asks_from), ("Acme Ltd", 1, true));
     // Where every person signs a new version, the count for a name stands by itself.
     let (document, _, all) = team(&[&SAM], &[&DANA, &ERIN], json!({ "a_new_agreement_needs": "every_person", "needed": { "name": 1 } }));
     let renamed = next(&document, &all, &SAM, &title);
@@ -3152,12 +3184,13 @@ fn rules_written_out_read_back_as_the_same_rules() {
         let (first, founders) = rules(document).unwrap_or_else(|problems| panic!("{problems:?}"));
         let again = rewritten(document);
         let (second, founders_again) = rules(&again).unwrap_or_else(|problems| panic!("written out, it no longer reads: {problems:?}\n{again:#}"));
-        // The hash is the document's, and each stage carries it: all else is the same.
+        // The hash is the document's, and each stage carries it; what
+        // stands for the document's own words follows them: all else is the same.
         let same = |rules: &Rules| {
             let mut rules = rules.clone();
-            rules.hash = String::new();
+            (rules.hash, rules.other) = (String::new(), String::new());
             for stage in &mut rules.later {
-                stage.then.hash = String::new();
+                (stage.then.hash, stage.then.other) = (String::new(), String::new());
             }
             rules
         };

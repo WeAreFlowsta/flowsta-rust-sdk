@@ -358,9 +358,10 @@ pub struct Rules {
     pub hash: String,
     /// The team's name, as the people who started it called it.
     pub title: String,
-    /// What stands for everything in the agreement beside its name, who
-    /// made this version and when, and its three blocks of rules: the
-    /// same in two versions exactly when all of that is the same in both.
+    /// What stands for everything in the agreement beside its name, the
+    /// word for what the team calls itself, and who made this version and
+    /// when: the same in two versions exactly when every other part of
+    /// the two documents is, the words of every block included.
     pub other: String,
     /// What the team calls itself, in its own word: "a cooperative",
     /// "a company", "a collective". Shown beside its name. It changes no
@@ -488,14 +489,17 @@ impl Rules {
     /// How many must sign a change of agreement that changes only the
     /// team's name or what it calls itself, when the agreement states a
     /// count of its own for that. `None` when it does not: such a change
-    /// is then counted as any other change to the agreement.
+    /// is then counted as any other change to the agreement. It is among
+    /// the people who may change the agreement, and it is not used while
+    /// a later stage of the agreement is in force.
     pub fn needed_to_name(&self) -> Option<Needed> {
         self.needed.iter().find(|(key, _)| key == "name").map(|(_, needed)| *needed)
     }
 
     /// True when `new` differs from these rules in the team's name or in
     /// what it calls itself, and in nothing else: every rule, every later
-    /// stage and every other part of the agreement is the same.
+    /// stage as written, and every other part of the agreement, its words
+    /// included, is the same ([`Rules::other`]).
     pub fn renamed_by(&self, new: &Rules) -> bool {
         (self.title != new.title || self.is_a != new.is_a) && Rules { hash: self.hash.clone(), title: self.title.clone(), is_a: self.is_a.clone(), later: self.later.clone(), ..new.clone() } == *self
             && self.later.len() == new.later.len()
@@ -606,19 +610,24 @@ impl Rules {
     }
 }
 
-/// What stands for the parts of an agreement that a change of name
-/// leaves alone and the rules do not read: the whole document without
-/// its name, without what says who made this version, when, and which
-/// one it replaces, and without its three blocks of rules, which the
-/// rules read from them are compared by.
+/// What stands for all of an agreement that a change of name leaves
+/// alone: the whole document, every block with its words and every later
+/// stage, without its name, without the word for what the team calls
+/// itself, and without what says who made this version, when, and which
+/// one it replaces (each of those is checked where a version is put in
+/// place, or binds nothing).
 fn other_of(document: &Value) -> String {
     let mut rest = document.clone();
     if let Some(map) = rest.as_object_mut() {
-        for key in ["title", "replaces", "made_by", "made_at", "open_until", "written_by"] {
+        for key in ["title", "replaces", "made_by", "made_at", "open_until"] {
             map.remove(key);
         }
-        if let Some(Value::Array(blocks)) = map.get_mut("blocks") {
-            blocks.retain(|block| !["roles", "who_may", "keeping"].contains(&block.get("block").and_then(Value::as_str).unwrap_or("")));
+        for block in map.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
+            if block.get("block").and_then(Value::as_str) == Some("roles") {
+                if let Some(custom) = block.get_mut("custom").and_then(Value::as_object_mut) {
+                    custom.remove("is");
+                }
+            }
         }
     }
     format::hash(&rest)
