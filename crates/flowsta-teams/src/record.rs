@@ -655,6 +655,14 @@ impl State {
         self.happened.is_empty() && crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.tightened_by(&new))
     }
 
+    /// Whether a new version of the agreement changes only the team's
+    /// name or what it calls itself, under an agreement that states a
+    /// count of its own for that. Never with a later stage in force, as
+    /// for [`State::tightens`].
+    fn renames(&self, document: &Value) -> bool {
+        self.happened.is_empty() && self.rules.needed_to_name().is_some() && crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.renamed_by(&new))
+    }
+
     /// What stands between this change and its being made, beside the
     /// count, with these people having signed it. `hash` is the
     /// proposal's.
@@ -816,8 +824,18 @@ impl State {
                 // With a later stage in force, the rules a new agreement
                 // starts from are not the ones it would be compared with:
                 // it is counted as any other change to the agreement.
-                let tightens = self.tightens(document);
-                Ask { needed: stated(if tightens { rules.needed_to_tighten() } else { rules.needed(May::ChangeAgreement) }), ..plain(May::ChangeAgreement) }
+                // A change of the name alone is counted by its own
+                // number where the agreement states one. It is never
+                // also one that only takes powers away: that one leaves
+                // the name as it is.
+                let needed = if self.renames(document) {
+                    rules.needed_to_name()
+                } else if self.tightens(document) {
+                    rules.needed_to_tighten()
+                } else {
+                    rules.needed(May::ChangeAgreement)
+                };
+                Ask { needed: stated(needed), ..plain(May::ChangeAgreement) }
             }
             Act::EndTeam => plain(May::EndTeam),
             Act::SignFor { .. } => plain(May::Sign),
@@ -851,9 +869,11 @@ impl State {
 
     /// The people whose signature a new version of the agreement still
     /// needs because the agreement asks every person for it
-    /// ([`Rules::a_new_agreement_needs_everyone`]). Empty when it does not.
-    fn everyone_for_a_new_agreement(&self, agreed: &[String]) -> Vec<String> {
-        if !self.rules.a_new_agreement_needs_everyone {
+    /// ([`Rules::a_new_agreement_needs_everyone`]). Empty when it does
+    /// not, and for a change of the name alone that the agreement counts
+    /// by a number of its own: everyone signed the version that says so.
+    fn everyone_for_a_new_agreement(&self, document: &Value, agreed: &[String]) -> Vec<String> {
+        if !self.rules.a_new_agreement_needs_everyone || self.renames(document) {
             return Vec::new();
         }
         self.members.iter().filter(|member| member.kind == Kind::Person && !agreed.contains(&member.did)).map(|member| member.did.clone()).collect()
@@ -903,8 +923,8 @@ impl State {
             Act::Add { kind: Kind::Ai, answers_to, .. } => answers_to.as_ref(),
             _ => None,
         };
-        if matches!(act, Act::ChangeAgreement { .. }) {
-            let must_sign = self.everyone_for_a_new_agreement(agreed);
+        if let Act::ChangeAgreement { document } = act {
+            let must_sign = self.everyone_for_a_new_agreement(document, agreed);
             return Progress { have, needed, could_sign: could_sign.into_iter().filter(|did| !must_sign.contains(did)).collect(), must_sign, one_must_sign: Vec::new() };
         }
         let one_of: Vec<String> = match act {
@@ -1246,19 +1266,27 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 }
             }
             state.enough(&proposal.act, &agreed)?;
-            let missing = state.everyone_for_a_new_agreement(&agreed);
+            let missing = state.everyone_for_a_new_agreement(document, &agreed);
             if !missing.is_empty() {
                 return Err(format!("Under this team's agreement every person in it signs a new version. {} of them {} not.", missing.len(), if missing.len() == 1 { "has" } else { "have" }));
             }
+            // A change of the name alone changes no rule: a wait to
+            // replace someone goes on, and each standing yes stands. So
+            // nobody undoes either by renaming the team.
+            let renames = state.renames(document);
             // A wait to replace someone was started under the version
             // before: whoever is to take over, who may not be in the team
             // yet, agreed to that one. It is started again under this one.
-            next.replacing.clear();
+            if !renames {
+                next.replacing.clear();
+            }
             // A pause of a tool no role holds any more goes with it, so the
             // tool does not come back already paused under a later agreement.
             next.paused_tools.retain(|(tool, _)| new.app_powers.iter().any(|(_, held)| held.iter().any(|power| under(power, tool))));
             // A yes stood under the agreement it was given under.
-            next.standing.clear();
+            if !renames {
+                next.standing.clear();
+            }
             next.rules = new;
             if !next.can_go_on() {
                 return Err("Under the new agreement nobody could add members.".into());
@@ -1588,7 +1616,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // give it: one of them left, was removed, or lost the role.
     let stands: Vec<Standing> = next.standing.iter().filter(|s| next.still_stands(s)).cloned().collect();
     next.standing = stands;
-    if matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) {
+    if matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
         next.asks_from = entry.hash();
     }
     next.number = entry.number;

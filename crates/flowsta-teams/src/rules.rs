@@ -358,6 +358,11 @@ pub struct Rules {
     pub hash: String,
     /// The team's name, as the people who started it called it.
     pub title: String,
+    /// What stands for everything in the agreement beside its name, the
+    /// word for what the team calls itself, and who made this version and
+    /// when: the same in two versions exactly when every other part of
+    /// the two documents is, the words of every block included.
+    pub other: String,
     /// What the team calls itself, in its own word: "a cooperative",
     /// "a company", "a collective". Shown beside its name. It changes no
     /// rule: what a team may do is in its roles and counts alone.
@@ -375,6 +380,8 @@ pub struct Rules {
     pub open_to_ais: Vec<String>,
     /// How many must sign for a kind of change, as the agreement states.
     /// `tighten` is a change of agreement that only takes powers away.
+    /// `name` is one that changes only the team's name or what it calls
+    /// itself, where the agreement states a count for that.
     needed: Vec<(String, Needed)>,
     /// A new version of the agreement also needs the signature of every
     /// person in the team, whatever role they hold: beside the count
@@ -479,6 +486,26 @@ impl Rules {
         self.needed.iter().find(|(key, _)| key == "tighten").map(|(_, needed)| *needed)
     }
 
+    /// How many must sign a change of agreement that changes only the
+    /// team's name or what it calls itself, when the agreement states a
+    /// count of its own for that. `None` when it does not: such a change
+    /// is then counted as any other change to the agreement. It is among
+    /// the people who may change the agreement, and it is not used while
+    /// a later stage of the agreement is in force.
+    pub fn needed_to_name(&self) -> Option<Needed> {
+        self.needed.iter().find(|(key, _)| key == "name").map(|(_, needed)| *needed)
+    }
+
+    /// True when `new` differs from these rules in the team's name or in
+    /// what it calls itself, and in nothing else: every rule, every later
+    /// stage as written, and every other part of the agreement, its words
+    /// included, is the same ([`Rules::other`]).
+    pub fn renamed_by(&self, new: &Rules) -> bool {
+        (self.title != new.title || self.is_a != new.is_a) && Rules { hash: self.hash.clone(), title: self.title.clone(), is_a: self.is_a.clone(), later: self.later.clone(), ..new.clone() } == *self
+            && self.later.len() == new.later.len()
+            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), title: old.then.title.clone(), is_a: old.then.is_a.clone(), ..new.then.clone() } == old.then)
+    }
+
     /// Everything these roles may do together: a member holds one or more
     /// roles and may do whatever any of them allows.
     pub fn may_of(&self, roles: &[String]) -> Vec<May> {
@@ -553,12 +580,15 @@ impl Rules {
             // read from, which is the one thing that differs between two
             // versions stating the same stages.
             && self.later.len() == new.later.len()
-            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), ..new.then.clone() } == old.then)
+            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), other: old.then.other.clone(), ..new.then.clone() } == old.then)
             && self.roles.len() == new.roles.len()
             && self.roles.iter().all(|(role, may)| new.has_role(role) && new.may(role).iter().all(|m| may.contains(m)) && new.app_may(role).iter().all(|m| self.app_may(role).contains(m)))
             && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
             && May::ALL.into_iter().all(|may| at_least(self.needed(may), new.needed(may)))
             && at_least(self.needed_to_tighten(), new.needed_to_tighten())
+            // A count of its own for a change of name, added, taken out
+            // or changed, is not only taking powers away.
+            && self.needed_to_name() == new.needed_to_name()
             // Adding it hands every person a say they did not have, and
             // taking it out takes one away: neither only takes powers away.
             && self.a_new_agreement_needs_everyone == new.a_new_agreement_needs_everyone
@@ -578,6 +608,29 @@ impl Rules {
             && new.limits == self.limits.iter().filter(|(role, power, _)| new.app_may(role).contains(power)).cloned().collect::<Vec<_>>()
             && new.says == self.says.iter().filter(|(power, _)| new.app_powers.iter().any(|(_, held)| held.contains(power))).cloned().collect::<Vec<_>>()
     }
+}
+
+/// What stands for all of an agreement that a change of name leaves
+/// alone: the whole document, every block with its words and every later
+/// stage, without its name, without the word for what the team calls
+/// itself, and without what says who made this version, when, and which
+/// one it replaces (each of those is checked where a version is put in
+/// place, or binds nothing).
+fn other_of(document: &Value) -> String {
+    let mut rest = document.clone();
+    if let Some(map) = rest.as_object_mut() {
+        for key in ["title", "replaces", "made_by", "made_at", "open_until"] {
+            map.remove(key);
+        }
+        for block in map.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
+            if block.get("block").and_then(Value::as_str) == Some("roles") {
+                if let Some(custom) = block.get_mut("custom").and_then(Value::as_object_mut) {
+                    custom.remove("is");
+                }
+            }
+        }
+    }
+    format::hash(&rest)
 }
 
 fn say(problems: &mut Vec<Problem>, at: impl Into<String>, says: impl Into<String>) {
@@ -736,7 +789,10 @@ pub type Founders = Vec<(String, Vec<String>)>;
 /// and nothing has a default: `who_may` states how many must sign each of
 /// the [`COUNTED`] kinds of change that some role may make, how many must
 /// sign a change that only takes powers away (`tighten`, when some role
-/// may change the agreement), and what happens when someone who may
+/// may change the agreement), optionally how many must sign a change of
+/// the team's name or of what it calls itself and nothing else (`name`;
+/// left out, that is a change to the agreement like any other), and what
+/// happens when someone who may
 /// change it cannot act (someone always can, so "nothing" is not an
 /// answer); `keeping` states
 /// every one of its four answers (`keep_days` is a number of days or
@@ -965,10 +1021,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                             None => {}
                             Some(Value::Object(counts)) => {
                                 for (key, value) in counts {
-                                    let known = key == "tighten" || May::parse(key).is_some();
+                                    let known = key == "tighten" || key == "name" || May::parse(key).is_some();
                                     match needed_of(value).filter(|_| known) {
                                         Some(count) => needed.push((key.clone(), count)),
-                                        None if !known => say(&mut problems, format!("{at}.needed.{key}"), format!("is not a kind of change. The kinds are: tighten, {}.", May::ALL.map(May::as_str).join(", "))),
+                                        None if !known => say(&mut problems, format!("{at}.needed.{key}"), format!("is not a kind of change. The kinds are: tighten, name, {}.", May::ALL.map(May::as_str).join(", "))),
                                         None => {
                                             unread.push(format!("needed.{key}"));
                                             say(&mut problems, format!("{at}.needed.{key}"), "must be a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\").")
@@ -1241,7 +1297,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
