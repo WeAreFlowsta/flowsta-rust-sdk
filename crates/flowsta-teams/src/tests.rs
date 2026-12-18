@@ -3312,6 +3312,9 @@ fn the_rule_for_showing_a_change_is_read_strictly_and_is_not_loosened_as_a_tight
     // What was shown under one version is shown again under the next.
     let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED).proposal;
     let shown = go(&start, &open(&start, &invite, &SAM)).unwrap();
+    // With no objection it is simply forgotten, and shown again.
+    let plain = go(&shown, &placed(&shown, &narrows.proposal, &[&SAM, &DANA], &SAM)).unwrap();
+    assert!(plain.shown.is_empty());
     // An objection to it stands through the new version: nobody objects twice.
     let objected = go(&shown, &change(&shown, Act::Object { proposal: invite.hash() }, &ERIN, &[&ERIN], &ERIN)).unwrap();
     let changed = go(&objected, &placed(&objected, &narrows.proposal, &[&SAM, &DANA], &SAM)).unwrap();
