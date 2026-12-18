@@ -1595,7 +1595,7 @@ fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
     assert_eq!(go(&called, &change(&called, next(&with_word, &called, &SAM, &no_word), &SAM, &[&SAM], &SAM)).unwrap().rules.is_a, None);
     // Someone who may not change the agreement still may not rename it.
     let refused = go(&start, &change(&start, next(&document, &start, &DANA, &title), &DANA, &[&DANA], &DANA)).unwrap_err();
-    assert!(refused.contains("0 of 1 signed") || refused.contains("may not") || refused.contains("0 of"), "{refused}");
+    assert!(refused.contains("0 of 1 signed"), "{refused}");
     // A new name with anything else beside it is counted as the whole change it is.
     let also: [&dyn Fn(&mut Value); 10] = [
         // The words of a block of rules, with every rule as it was.
@@ -1638,7 +1638,8 @@ fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
     let renamed = next(&document, &shows, &SAM, &title);
     let entry = change(&shows, renamed.clone(), &SAM, &[&SAM], &SAM);
     assert_eq!(shows.showing(&renamed, &entry.proposal.hash(), &[did(&SAM)]), Showing::NotShown);
-    assert!(go(&shows, &entry).is_err());
+    let held = go(&shows, &entry).unwrap_err();
+    assert!(held.contains("shown"), "{held}");
     // A wait to replace someone goes on through a new name: whoever is
     // being replaced cannot end it by renaming the team.
     let (document, _, waits) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "name": 1 } }));
