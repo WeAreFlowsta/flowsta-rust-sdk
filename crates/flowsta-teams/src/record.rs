@@ -147,15 +147,13 @@ pub struct Shown {
     /// The hash of the change shown.
     pub proposal: String,
     /// The hash of the entry that showed it: the time it has been shown
-    /// for is measured from the network's time for this entry.
+    /// for is measured from the network's time for this entry. Empty
+    /// once the agreement changed or a stage came: it is shown again
+    /// under the rules that hold now, and the objections to it stand.
     pub entry: String,
     /// Who proposed it and showed it.
     pub by: String,
 }
-
-/// How long after its wait ends a change that was shown can still be
-/// made. After that it is shown again.
-pub const SHOWING_LASTS_DAYS: u64 = 30;
 
 /// The most changes one person has shown to the team and not yet made.
 pub const MAX_SHOWN_EACH: usize = 10;
@@ -561,8 +559,7 @@ impl State {
     fn entered(&self, stage: &Later, at: &str) -> Option<State> {
         let mut next = self.clone();
         // What was shown under the rules before is shown again under these.
-        next.shown.clear();
-        next.objections.clear();
+        next.show_again();
         next.rules = stage.then.clone();
         next.rules.later = self.rules.later.clone();
         let new = &next.rules;
@@ -628,6 +625,14 @@ impl State {
         self.replacing = still;
     }
 
+    /// Every change shown to the team has to be shown again: its days
+    /// begin anew. The objections to it stand; nobody has to object twice.
+    fn show_again(&mut self) {
+        for shown in &mut self.shown {
+            shown.entry.clear();
+        }
+    }
+
     /// Forgets each shown change that is made, taken back, or whose
     /// proposer is no longer a person in the team; and each objection to
     /// a change no longer shown, or by someone no longer a person here.
@@ -670,7 +675,7 @@ impl State {
         if self.members.iter().filter(|member| member.kind == Kind::Person).all(|person| agreed.contains(&person.did)) {
             return Showing::Free;
         }
-        let Some(shown) = self.shown.iter().find(|shown| shown.proposal == hash) else { return Showing::NotShown };
+        let Some(shown) = self.shown.iter().find(|shown| shown.proposal == hash && !shown.entry.is_empty()) else { return Showing::NotShown };
         let by: Vec<String> = self.objections.iter().filter(|(proposal, by)| proposal == hash && self.person(by).is_some()).map(|(_, by)| by.clone()).collect();
         match (by.is_empty(), holds_days) {
             (true, _) => Showing::Wait { since: shown.entry.clone(), days: notice_days },
@@ -1499,13 +1504,19 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("Whoever proposes a change shows it to the team.".into());
             }
             let shown = shows.hash();
+            // Alone in the team there is nobody to show it to, and a change
+            // one person signs is made at once: a showing never begins
+            // before the people it is for are there.
+            if state.members.iter().filter(|member| member.kind == Kind::Person).count() < 2 {
+                return Err("There is nobody else in the team to show a change to yet.".into());
+            }
             if state.done.contains(&shown) {
                 return Err("That change is already made.".into());
             }
             if state.taken_back.iter().any(|(taken, taker)| *taken == shown && taker == by) {
                 return Err("You took that change back. Propose it again to show it.".into());
             }
-            // Shown again, its days begin again: a showing that lapsed is renewed this way.
+            // Shown again, its days begin again.
             next.shown.retain(|have| have.proposal != shown);
             if next.shown.iter().filter(|have| have.by == by).count() >= MAX_SHOWN_EACH {
                 return Err(format!("You have {MAX_SHOWN_EACH} changes shown to the team that are not made yet, which is the most. Take one back first."));
@@ -1545,10 +1556,6 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if now < ready {
                 return Err(format!("This change has not been shown to the team for {days} days yet."));
             }
-            // A showing does not stand for good: people who joined since never saw it.
-            if now >= ready.saturating_add(SHOWING_LASTS_DAYS * DAY_MS) {
-                return Err(format!("This change was shown to the team too long ago: a showing lasts {SHOWING_LASTS_DAYS} days after its wait ends. Show it again."));
-            }
         }
     }
     // A wait to replace someone is over once they no longer hold the
@@ -1587,7 +1594,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // What was shown under the old one is shown again under the new.
     if matches!(proposal.act, Act::ChangeAgreement { .. }) {
         next.happened.clear();
-        next.shown.clear();
+        next.show_again();
     }
     let at = entry.hash();
     // A stage that comes with this change may take the power from

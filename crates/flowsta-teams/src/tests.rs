@@ -3166,8 +3166,9 @@ fn a_change_that_hands_out_trust_is_shown_to_the_team_first_where_the_agreement_
     // One of the two times found is not enough.
     assert!(apply(&shown, &accept, &NoRecords, &sealed_at(&[(shows.hash(), T0)])).unwrap_err().contains("has not been found"));
     assert!(apply(&shown, &accept, &NoRecords, &sealed_at(&[(accept.hash(), T0 + 9 * DAY_MS)])).unwrap_err().contains("has not been found"));
-    // A showing does not stand for good, and showing it again begins its days again.
-    assert!(apply(&shown, &accept, &NoRecords, &sealed_at(&at(2 + SHOWING_LASTS_DAYS))).unwrap_err().contains("too long ago"));
+    // A later time for it never takes a change back out: no time is too late.
+    assert!(apply(&shown, &accept, &NoRecords, &sealed_at(&at(400))).is_ok());
+    // Showing it again begins its days again.
     let again = open(&shown, &invite.proposal, &SAM);
     let reshown = go(&shown, &again).unwrap();
     assert_eq!(reshown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: again.hash(), by: did(&SAM) }]);
@@ -3311,8 +3312,18 @@ fn the_rule_for_showing_a_change_is_read_strictly_and_is_not_loosened_as_a_tight
     // What was shown under one version is shown again under the next.
     let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED).proposal;
     let shown = go(&start, &open(&start, &invite, &SAM)).unwrap();
-    let changed = go(&shown, &placed(&shown, &narrows.proposal, &[&SAM, &DANA], &SAM)).unwrap();
-    assert!(changed.shown.is_empty());
+    // An objection to it stands through the new version: nobody objects twice.
+    let objected = go(&shown, &change(&shown, Act::Object { proposal: invite.hash() }, &ERIN, &[&ERIN], &ERIN)).unwrap();
+    let changed = go(&objected, &placed(&objected, &narrows.proposal, &[&SAM, &DANA], &SAM)).unwrap();
+    assert_eq!(changed.showing(&invite.act, &invite.hash(), &dids(&[&SAM, &NED])), Showing::NotShown);
+    assert_eq!(changed.objections, vec![(invite.hash(), did(&ERIN))]);
+    let again = go(&changed, &open(&changed, &invite, &SAM)).unwrap();
+    assert_eq!((again.shown.len(), again.objections.len()), (1, 1));
+    assert!(matches!(again.showing(&invite.act, &invite.hash(), &dids(&[&SAM, &NED])), Showing::Wait { days, .. } if days > 2), "the objection still makes it wait longer");
+    // Alone in a team there is nobody to show a change to.
+    let (_, _, alone) = team(&[&SAM], &[], json!({ "objection": { "notice_days": 2, "holds_days": 7 } }));
+    let early = change(&alone, add(&NED, "member"), &SAM, &[&SAM], &SAM).proposal;
+    assert!(go(&alone, &open(&alone, &early, &SAM)).unwrap_err().contains("nobody else in the team"));
 }
 
 #[test]
