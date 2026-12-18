@@ -627,7 +627,11 @@ impl State {
 
     /// Every change shown to the team has to be shown again: its days
     /// begin anew. The objections to it stand; nobody has to object twice.
+    /// One nobody objects to is forgotten: showing it again says all there
+    /// is to say, and one that can no longer be made keeps no place.
     fn show_again(&mut self) {
+        let objections = &self.objections;
+        self.shown.retain(|shown| objections.iter().any(|(proposal, _)| *proposal == shown.proposal));
         for shown in &mut self.shown {
             shown.entry.clear();
         }
