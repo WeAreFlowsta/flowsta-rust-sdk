@@ -113,6 +113,8 @@ fn named(state: &State, act: Act) -> Act {
         Act::ResumeAi { ai, since } if since.is_empty() => Act::ResumeAi { ai, since: state.asks_from.clone() },
         Act::ResumeTool { tool, since } if since.is_empty() => Act::ResumeTool { tool, since: state.asks_from.clone() },
         Act::RenewAi { ai, until, agreement } if agreement.is_empty() => Act::RenewAi { ai, until, agreement: state.rules.hash.clone() },
+        Act::RenewRole { member, role, agreement } if agreement.is_empty() => Act::RenewRole { member, role, agreement: state.rules.hash.clone() },
+        Act::EndTerm { member, role, agreement } if agreement.is_empty() => Act::EndTerm { member, role, agreement: state.rules.hash.clone() },
         Act::ReplaceStart { who, takes, agreement } if agreement.is_empty() => Act::ReplaceStart { who, takes, agreement: state.rules.hash.clone() },
         other => other,
     }
@@ -1558,6 +1560,158 @@ fn a_change_reads_back_as_it_was_written() {
 }
 
 #[test]
+fn a_role_can_be_held_for_a_time() {
+    let with_terms = |owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value, terms: Value| {
+        let mut document = agreement(owners, members, who_may);
+        document["blocks"][1]["custom"]["terms"] = terms;
+        let records = signed(&document, &[owners, members].concat());
+        let state = found(&document, &records, &NoRecords).expect("the team is founded");
+        (document, state)
+    };
+    let renew = |member: &[u8; 32], role: &str| Act::RenewRole { member: did(member), role: role.into(), agreement: String::new() };
+    let end = |member: &[u8; 32], role: &str| Act::EndTerm { member: did(member), role: role.into(), agreement: String::new() };
+    let until = T0 + 200 * DAY_MS;
+    let (document, start) = with_terms(&[&SAM, &NED], &[&DANA], json!({}), json!({ "editor": { "days": 365 }, "member": { "until": until } }));
+    assert_eq!(start.rules.term("editor"), Some(Term { length: TermLength::Days(365), lapses: false }));
+    assert_eq!(start.rules.term("member"), Some(Term { length: TermLength::Until(until), lapses: false }));
+    assert_eq!(start.rules.term("owner"), None);
+    // Written out and read again, the terms are the same.
+    {
+        let mut again = document.clone();
+        for (at, block) in start.rules.blocks(&|_, _| "As set out here.".into()).into_iter().enumerate() {
+            again["blocks"][at + 1] = block;
+        }
+        assert_eq!(crate::rules::rules(&again).unwrap().0.terms, start.rules.terms);
+    }
+    // A role held from the start is held since the team's own id; a date holds whenever it was given.
+    assert!(start.held.iter().any(|held| held.member == did(&DANA) && held.role == "member" && held.entry == start.team));
+    assert_eq!(start.term_ends(&did(&DANA), "member", &|_| None), Some(until));
+    assert_eq!(start.term_ends(&did(&SAM), "owner", &|_| Some(T0)), None, "a role with no term never ends");
+    // A role held until a date is not renewed: the date is in the agreement.
+    assert!(go(&start, &change(&start, renew(&DANA, "member"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("Change the date in the agreement"));
+    // Held from the start, a term in days runs from the time given for the team's id, and has no end that reads without one.
+    {
+        let (_, founded) = with_terms(&[&SAM], &[&DANA], json!({}), json!({ "member": { "days": 10 } }));
+        let seals = vec![(founded.team.clone(), T0)];
+        assert_eq!(founded.term_ends(&did(&DANA), "member", &sealed_at(&seals)), Some(T0 + 10 * DAY_MS));
+        assert_eq!(founded.term_ends(&did(&DANA), "member", &|_| None), None);
+        assert_eq!(founded.term_ends(&did(&DANA), "member", &|_| Some(u64::MAX)), Some(u64::MAX), "a time out of range never wraps round to the past");
+    }
+    // A term in days is counted from the network's time for the change that gave the role.
+    let giving = change(&start, give(&DANA, "editor"), &SAM, &[&SAM], &SAM);
+    let given = go(&start, &giving).unwrap();
+    let seals = vec![(giving.hash(), T0 + 5 * DAY_MS)];
+    assert_eq!(given.term_ends(&did(&DANA), "editor", &sealed_at(&seals)), Some(T0 + 370 * DAY_MS));
+    assert_eq!(given.term_ends(&did(&DANA), "editor", &|_| None), None, "not known until that time is found");
+    // Once it has ended she keeps the role: nothing takes it, and nothing can be placed to take it.
+    let late = |entry: &Entry| vec![(giving.hash(), T0 + 5 * DAY_MS), (entry.hash(), T0 + 900 * DAY_MS)];
+    let ending = change(&given, end(&DANA, "editor"), &NED, &[&NED], &NED);
+    assert!(apply(&given, &ending, &NoRecords, &sealed_at(&late(&ending))).unwrap_err().contains("does not say that role ends by itself"));
+    assert!(given.member(&did(&DANA)).unwrap().roles.contains(&"editor".to_string()));
+    // It is renewed by those who could give it, never by its holder; then it runs from the renewal.
+    let own = go(&given, &change(&given, renew(&DANA, "editor"), &DANA, &[&DANA], &DANA)).unwrap_err();
+    assert!(own.contains("not by the person who holds it"), "{own}");
+    let renewing = change(&given, renew(&DANA, "editor"), &SAM, &[&SAM], &SAM);
+    let renewed = go(&given, &renewing).unwrap();
+    let seals = vec![(giving.hash(), T0 + 5 * DAY_MS), (renewing.hash(), T0 + 400 * DAY_MS)];
+    assert_eq!(renewed.term_ends(&did(&DANA), "editor", &sealed_at(&seals)), Some(T0 + 765 * DAY_MS));
+    assert_eq!(renewed.term_ends(&did(&DANA), "member", &sealed_at(&seals)), Some(until), "her other role is untouched");
+    assert!(go(&given, &change(&given, renew(&SAM, "owner"), &NED, &[&NED], &NED)).unwrap_err().contains("nothing to renew"));
+    assert!(go(&given, &change(&given, renew(&NED, "editor"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("do not hold that role"));
+    // Under another version of the agreement it is proposed again.
+    let stale = Act::RenewRole { member: did(&DANA), role: "editor".into(), agreement: "0".repeat(64) };
+    assert!(go(&given, &change(&given, stale, &SAM, &[&SAM], &SAM)).unwrap_err().contains("agreement changed"));
+    // A role taken away is forgotten; given again, it is held from the new giving.
+    let taken = go(&given, &change(&given, take(&DANA, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(!taken.held.iter().any(|held| held.member == did(&DANA) && held.role == "editor"));
+    let again = change(&taken, give(&DANA, "editor"), &SAM, &[&SAM], &SAM);
+    assert!(go(&taken, &again).unwrap().held.iter().any(|held| held.member == did(&DANA) && held.role == "editor" && held.entry == again.hash()));
+
+    // A new version that changes a role's term: the role is held under the new term from that change on.
+    {
+        let (document, start) = with_terms(&[&SAM], &[&DANA], json!({ "needed": { "change_agreement": 1 } }), json!({ "member": { "days": 365 } }));
+        let mut next = document.clone();
+        next["replaces"] = json!(start.rules.hash);
+        next["blocks"][1]["custom"]["terms"] = json!({ "member": { "days": 30 } });
+        let changing = change(&start, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM);
+        let changed = go(&start, &changing).unwrap();
+        assert!(changed.held.iter().any(|held| held.member == did(&DANA) && held.role == "member" && held.entry == changing.hash()));
+        assert!(changed.held.iter().any(|held| held.member == did(&SAM) && held.role == "owner" && held.entry == start.team), "a role whose term did not change is held as before");
+    }
+    // Stating a term, changing it or taking it out is never a change that only takes powers away.
+    {
+        let (document, loose) = with_terms(&[&SAM, &NED], &[&DANA], json!({ "needed": { "tighten": 1 } }), json!({ "editor": { "days": 365 } }));
+        for terms in [json!({ "editor": { "days": 30 } }), json!({ "editor": { "days": 3000 } }), json!({ "editor": { "days": 365, "at_end": "lapses" } }), json!({ "editor": { "days": 365 }, "member": { "days": 10 } }), json!({})] {
+            let mut next = document.clone();
+            next["replaces"] = json!(loose.rules.hash);
+            next["blocks"][1]["custom"]["terms"] = terms.clone();
+            assert!(go(&loose, &change(&loose, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"), "{terms}");
+        }
+    }
+    // Where changes are shown to the team first, a renewal is too.
+    {
+        let (_, shows) = with_terms(&[&SAM, &NED], &[&DANA], json!({ "objection": { "notice_days": 2, "holds_days": 7 } }), json!({ "member": { "days": 365 } }));
+        let act = named(&shows, renew(&DANA, "member"));
+        let entry = change(&shows, act.clone(), &SAM, &[&SAM], &SAM);
+        assert_eq!(shows.showing(&act, &entry.proposal.hash(), &[did(&SAM)]), Showing::NotShown);
+    }
+
+    // A role the agreement says lapses is taken from its holder once its time has ended, by a change anyone places.
+    let (_, start) = with_terms(&[&SAM], &[&DANA, &ERIN], json!({}), json!({ "editor": { "days": 30, "at_end": "lapses" } }));
+    assert_eq!(start.rules.term("editor"), Some(Term { length: TermLength::Days(30), lapses: true }));
+    let giving = change(&start, give(&DANA, "editor"), &SAM, &[&SAM], &SAM);
+    let given = go(&start, &giving).unwrap();
+    let ending = change(&given, end(&DANA, "editor"), &ERIN, &[&ERIN], &ERIN);
+    let at = |now: u64| vec![(giving.hash(), T0), (ending.hash(), now)];
+    assert!(apply(&given, &ending, &NoRecords, &|_| None).unwrap_err().contains("has not been found"));
+    let only_now = vec![(ending.hash(), T0 + 90 * DAY_MS)];
+    assert!(apply(&given, &ending, &NoRecords, &sealed_at(&only_now)).unwrap_err().contains("gave the role has not been found"));
+    assert!(apply(&given, &ending, &NoRecords, &sealed_at(&at(T0 + 30 * DAY_MS - 1))).unwrap_err().contains("has not ended"));
+    let ended = apply(&given, &ending, &NoRecords, &sealed_at(&at(T0 + 30 * DAY_MS))).unwrap();
+    assert_eq!(ended.member(&did(&DANA)).unwrap().roles, ["member"]);
+    assert!(!ended.held.iter().any(|held| held.member == did(&DANA) && held.role == "editor"));
+    assert_eq!(ended.asks_from, ending.hash(), "what was asked of her before is asked again");
+    // Nobody ends a role its holder does not hold, or one under another version.
+    assert!(go(&given, &change(&given, end(&ERIN, "editor"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("do not hold that role"));
+    let stale = Act::EndTerm { member: did(&DANA), role: "editor".into(), agreement: "0".repeat(64) };
+    assert!(go(&given, &change(&given, stale, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("another version"));
+    // Someone who is not in the team places nothing.
+    let outside = apply(&given, &change(&given, end(&DANA, "editor"), &NED, &[&NED], &NED), &NoRecords, &sealed_at(&at(T0 + 90 * DAY_MS))).unwrap_err();
+    assert!(!outside.contains("has not ended") && !outside.contains("not been found"), "{outside}");
+    // Nobody keeps such a role by giving up their others: an only role is never taken that way.
+    let dodge = go(&given, &change(&given, take(&DANA, "member"), &DANA, &[&DANA], &DANA)).unwrap_err();
+    assert!(dodge.contains("ends by itself"), "{dodge}");
+    assert!(go(&given, &change(&given, take(&DANA, "editor"), &DANA, &[&DANA], &DANA)).is_ok(), "the role with the term is given up freely");
+    // A role ending and a renewal placed at the same point: the ending is read first.
+    assert!(end(&DANA, "editor").reduces_trust() && !renew(&DANA, "editor").reduces_trust());
+    // Their only role stays with them, marked as ended, whatever the date.
+    let joining = change(&given, add(&NED, "editor"), &SAM, &[&SAM, &NED], &SAM);
+    let joined = go(&given, &joining).unwrap();
+    let last = change(&joined, end(&NED, "editor"), &ERIN, &[&ERIN], &ERIN);
+    let seals = vec![(joining.hash(), T0), (last.hash(), T0 + 90 * DAY_MS)];
+    assert!(apply(&joined, &last, &NoRecords, &sealed_at(&seals)).unwrap_err().contains("only role they hold"));
+
+    // What does not read as a term, each said in words; and a role that ends by itself is never the only one that keeps the team going.
+    let base = agreement(&[&SAM], &[&DANA], json!({}));
+    let refused = |terms: Value| {
+        let mut document = base.clone();
+        document["blocks"][1]["custom"]["terms"] = terms;
+        crate::rules::rules(&document).err().map(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+    };
+    assert!(refused(json!({ "treasurer": { "days": 30 } })).contains("names a role the agreement does not have"));
+    for wrong in [json!({ "member": { "days": 0 } }), json!({ "member": { "days": 4000 } }), json!({ "member": { "days": 30, "until": T0 } }), json!({ "member": {} }), json!({ "member": { "days": 30, "at_end": "vanishes" } }), json!({ "member": { "days": 30, "more": 1 } }), json!({ "member": 30 }), json!([])] {
+        assert!(refused(wrong.clone()).contains("must be"), "{wrong}");
+    }
+    assert!(refused(json!({ "owner": { "days": 30, "at_end": "lapses" } })).contains("cannot be \"lapses\""));
+    assert_eq!(refused(json!({ "owner": { "days": 30 } })), "", "kept and marked, it can be the only such role");
+    assert_eq!(refused(json!({ "member": { "days": 30, "at_end": "stays" }, "editor": { "until": T0, "at_end": "lapses" } })), "");
+    // A date is in milliseconds, and one a page's numbers can hold.
+    for wrong in [json!(5), json!(1_799_139_600u64), json!(1u64 << 53)] {
+        assert!(refused(json!({ "member": { "until": wrong } })).contains("must be"), "{wrong}");
+    }
+}
+
+#[test]
 fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
     let next = |document: &Value, state: &State, by: &[u8; 32], edit: &dyn Fn(&mut Value)| {
         let mut next = document.clone();
@@ -1756,7 +1910,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 23);
+    assert_eq!(kinds.len(), 25);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }

@@ -118,6 +118,46 @@
             "minLength": 1,
             "maxLength": 200
           }
+        },
+        "terms": {
+          "type": "object",
+          "description": "Roles held for a time, by role name. When the time has ended the holder keeps the role, marked as ended, until it is given again or renewed (renew_role); with at_end \"lapses\" it is taken from them by an end_term change instead, unless it is the only role they hold: then they keep it, marked as ended. A term in days is counted from the network's time for the change that gave the role, and for a role held since the team was founded from the network's time for the founding agreement. A new version or a stage that states another term for a role starts it again for everyone who holds the role; a stage that states no terms has none.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3660
+              },
+              "until": {
+                "type": "integer",
+                "minimum": 1000000000000,
+                "maximum": 9007199254740991,
+                "description": "A moment, in milliseconds since 1970. A renew_role change does not move it: the date is changed in the agreement."
+              },
+              "at_end": {
+                "enum": [
+                  "stays",
+                  "lapses"
+                ],
+                "description": "\"lapses\" is refused for the only role that may change the agreement or the only one that may add members."
+              }
+            },
+            "oneOf": [
+              {
+                "required": [
+                  "days"
+                ]
+              },
+              {
+                "required": [
+                  "until"
+                ]
+              }
+            ]
+          }
         }
       }
     },
