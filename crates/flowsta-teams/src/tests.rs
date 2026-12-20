@@ -1587,6 +1587,16 @@ fn a_role_can_be_held_for_a_time() {
     assert!(start.held.iter().any(|held| held.member == did(&DANA) && held.role == "member" && held.entry == start.team));
     assert_eq!(start.term_ends(&did(&DANA), "member", &|_| None), Some(until));
     assert_eq!(start.term_ends(&did(&SAM), "owner", &|_| Some(T0)), None, "a role with no term never ends");
+    // A role held until a date is not renewed: the date is in the agreement.
+    assert!(go(&start, &change(&start, renew(&DANA, "member"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("Change the date in the agreement"));
+    // Held from the start, a term in days runs from the time given for the team's id, and has no end that reads without one.
+    {
+        let (_, founded) = with_terms(&[&SAM], &[&DANA], json!({}), json!({ "member": { "days": 10 } }));
+        let seals = vec![(founded.team.clone(), T0)];
+        assert_eq!(founded.term_ends(&did(&DANA), "member", &sealed_at(&seals)), Some(T0 + 10 * DAY_MS));
+        assert_eq!(founded.term_ends(&did(&DANA), "member", &|_| None), None);
+        assert_eq!(founded.term_ends(&did(&DANA), "member", &|_| Some(u64::MAX)), Some(u64::MAX), "a time out of range never wraps round to the past");
+    }
     // A term in days is counted from the network's time for the change that gave the role.
     let giving = change(&start, give(&DANA, "editor"), &SAM, &[&SAM], &SAM);
     let given = go(&start, &giving).unwrap();
@@ -1663,8 +1673,17 @@ fn a_role_can_be_held_for_a_time() {
     assert_eq!(ended.asks_from, ending.hash(), "what was asked of her before is asked again");
     // Nobody ends a role its holder does not hold, or one under another version.
     assert!(go(&given, &change(&given, end(&ERIN, "editor"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("do not hold that role"));
+    let stale = Act::EndTerm { member: did(&DANA), role: "editor".into(), agreement: "0".repeat(64) };
+    assert!(go(&given, &change(&given, stale, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("another version"));
     // Someone who is not in the team places nothing.
-    assert!(apply(&given, &change(&given, end(&DANA, "editor"), &NED, &[&NED], &NED), &NoRecords, &sealed_at(&at(T0 + 90 * DAY_MS))).is_err());
+    let outside = apply(&given, &change(&given, end(&DANA, "editor"), &NED, &[&NED], &NED), &NoRecords, &sealed_at(&at(T0 + 90 * DAY_MS))).unwrap_err();
+    assert!(!outside.contains("has not ended") && !outside.contains("not been found"), "{outside}");
+    // Nobody keeps such a role by giving up their others: an only role is never taken that way.
+    let dodge = go(&given, &change(&given, take(&DANA, "member"), &DANA, &[&DANA], &DANA)).unwrap_err();
+    assert!(dodge.contains("ends by itself"), "{dodge}");
+    assert!(go(&given, &change(&given, take(&DANA, "editor"), &DANA, &[&DANA], &DANA)).is_ok(), "the role with the term is given up freely");
+    // A role ending and a renewal placed at the same point: the ending is read first.
+    assert!(end(&DANA, "editor").reduces_trust() && !renew(&DANA, "editor").reduces_trust());
     // Their only role stays with them, marked as ended, whatever the date.
     let joining = change(&given, add(&NED, "editor"), &SAM, &[&SAM, &NED], &SAM);
     let joined = go(&given, &joining).unwrap();
@@ -1680,12 +1699,16 @@ fn a_role_can_be_held_for_a_time() {
         crate::rules::rules(&document).err().map(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
     };
     assert!(refused(json!({ "treasurer": { "days": 30 } })).contains("names a role the agreement does not have"));
-    for wrong in [json!({ "member": { "days": 0 } }), json!({ "member": { "days": 4000 } }), json!({ "member": { "days": 30, "until": 5 } }), json!({ "member": {} }), json!({ "member": { "days": 30, "at_end": "vanishes" } }), json!({ "member": { "days": 30, "more": 1 } }), json!({ "member": 30 }), json!([])] {
+    for wrong in [json!({ "member": { "days": 0 } }), json!({ "member": { "days": 4000 } }), json!({ "member": { "days": 30, "until": T0 } }), json!({ "member": {} }), json!({ "member": { "days": 30, "at_end": "vanishes" } }), json!({ "member": { "days": 30, "more": 1 } }), json!({ "member": 30 }), json!([])] {
         assert!(refused(wrong.clone()).contains("must be"), "{wrong}");
     }
     assert!(refused(json!({ "owner": { "days": 30, "at_end": "lapses" } })).contains("cannot be \"lapses\""));
     assert_eq!(refused(json!({ "owner": { "days": 30 } })), "", "kept and marked, it can be the only such role");
-    assert_eq!(refused(json!({ "member": { "days": 30, "at_end": "stays" }, "editor": { "until": 5, "at_end": "lapses" } })), "");
+    assert_eq!(refused(json!({ "member": { "days": 30, "at_end": "stays" }, "editor": { "until": T0, "at_end": "lapses" } })), "");
+    // A date is in milliseconds, and one a page's numbers can hold.
+    for wrong in [json!(5), json!(1_799_139_600u64), json!(1u64 << 53)] {
+        assert!(refused(json!({ "member": { "until": wrong } })).contains("must be"), "{wrong}");
+    }
 }
 
 #[test]

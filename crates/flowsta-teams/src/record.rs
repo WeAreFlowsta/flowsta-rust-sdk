@@ -674,12 +674,17 @@ impl State {
     /// milliseconds since 1970: `None` where the role has no term, the
     /// member does not hold it, or the network's time for the change that
     /// gave it is not found. `sealed` is the same clock [`apply`] is
-    /// given; for a role held from the start it is asked for the team's id.
+    /// given; for a role held from the start it is asked for the team's
+    /// id, as [`apply`] says.
+    ///
+    /// A new version of the agreement, or a stage, that states another
+    /// term for a role (its length, or what happens at its end) starts
+    /// that term again for everyone who holds the role.
     pub fn term_ends(&self, member: &str, role: &str, sealed: &dyn Fn(&str) -> Option<u64>) -> Option<u64> {
         let held = self.held.iter().find(|held| held.member == member && held.role == role)?;
         match self.rules.term(role)?.length {
             TermLength::Until(until) => Some(until),
-            TermLength::Days(days) => Some(sealed(&held.entry)? + days as u64 * DAY_MS),
+            TermLength::Days(days) => Some(sealed(&held.entry)?.saturating_add(days as u64 * DAY_MS)),
         }
     }
 
@@ -1047,7 +1052,16 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
 /// from one. Every reader must get the same time for the same change, or
 /// they would disagree on the team: give a time worked out the same way
 /// everywhere from what every reader holds, and `None` until it is found.
-/// It is also asked for how long a change has been shown to the team.
+/// It is also asked for how long a change has been shown to the team,
+/// and for when a role held for a number of days was given. Such a term
+/// can run for years, so the time for a change must stay the same for as
+/// long as the team is read.
+///
+/// One thing it is asked for is not a change: the team's id, for a role
+/// or a stage held since the team was founded. Give the network's time
+/// for the founding agreement, worked out the same way as for a change,
+/// and `None` where there is none: a term in days held from the start
+/// then has no end that can be read, which is the safe side.
 ///
 /// An entry's hash does not cover its signatures, so a copy that does
 /// not hold has the same hash as the one that does. The time given must
@@ -1267,6 +1281,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if target.roles.len() == 1 {
                 return Err("That is the only role they hold. Give them another role first, or remove them from the team.".into());
             }
+            // A role that ends by itself stays with someone whose only role
+            // it is: nobody gets to keep one by giving up their others.
+            if by == member && target.roles.iter().filter(|have| *have != role).all(|left| rules.term(left).is_some_and(|term| term.lapses)) {
+                return Err("Every role you would have left ends by itself when its time is up, and an only role is never taken that way. Keep another role, or leave the team.".into());
+            }
             let held: Vec<String> = target.roles.iter().filter(|have| *have != role).cloned().collect();
             if let Some(changed) = next.members.iter_mut().find(|m| m.did == *member) {
                 changed.roles = held.clone();
@@ -1454,6 +1473,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             if rules.term(role).is_none() {
                 return Err("The team's agreement states no time that role is held for, so there is nothing to renew.".into());
+            }
+            if rules.term(role).is_some_and(|term| matches!(term.length, TermLength::Until(_))) {
+                return Err("The team's agreement says that role is held until a date, and a renewal would not move it. Change the date in the agreement.".into());
             }
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} A role is renewed by those who could give it, and not by the person who holds it."))?;
             // Held again from this change: noted below with every role newly held.
@@ -1843,7 +1865,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // has come, the end of a wait): it took time to get that time,
         // and a change made meanwhile must not push it aside.
         let timed = |act: &Act| match act {
-            Act::ReplaceFinish { .. } => true,
+            Act::ReplaceFinish { .. } | Act::EndTerm { .. } => true,
             Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, When::From(_))),
             _ => false,
         };

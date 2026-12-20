@@ -353,6 +353,10 @@ pub struct Later {
 
 /// The longest a role's term runs, in days.
 pub const MAX_TERM_DAYS: u32 = 3660;
+/// The earliest date a role can be held until, in milliseconds since
+/// 1970 (9 September 2001): anything lower is a date written in seconds,
+/// which would read as long past.
+pub const MIN_TERM_MOMENT: u64 = 1_000_000_000_000;
 
 /// How long a role is held for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -677,7 +681,7 @@ fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec
     }
 }
 
-const TERM_SHAPE: &str = "{\"<a role>\": {\"days\": 1 to 3660} or {\"until\": a moment in milliseconds}, each optionally with \"at_end\": \"lapses\" (the role is taken from its holder once the time has ended; left out, they keep it, marked as ended, until it is given again)}";
+const TERM_SHAPE: &str = "{\"<a role>\": {\"days\": 1 to 3660} or {\"until\": a moment in milliseconds since 1970}, each optionally with \"at_end\": \"lapses\" (the role is taken from its holder once the time has ended; left out, they keep it, marked as ended, until it is given again)}";
 const OBJECTION_CHOICES: &str = "{\"notice_days\": days, \"holds_days\": days} (a change is shown to the team for the first before it applies; with an objection standing it waits until it has been shown for the second, which is no shorter) or {\"notice_days\": days, \"stops\": true} (it does not apply while an objection stands), each a whole number of days from 1 to 90. Leave it out and a change applies as soon as enough have signed";
 const CANNOT_ACT_CHOICES: &str = "{\"the_others\": \"remove_count\", \"after_days\": days} (the others replace them after that wait, counted as removing someone is), {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it), or \"nobody_yet\" (only while one person may change the agreement)";
 const REMOVED_CHOICES: &str = "{\"added\": what becomes of what they added, \"received\": \"keep\" or \"no_rights\"}, both stated";
@@ -1194,7 +1198,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                     let read = term.as_object().filter(|term| term.keys().all(|key| ["days", "until", "at_end"].contains(&key.as_str()))).and_then(|term| {
                         let length = match (term.get("days"), term.get("until")) {
                             (Some(days), None) => days.as_u64().filter(|days| (1..=MAX_TERM_DAYS as u64).contains(days)).map(|days| TermLength::Days(days as u32)),
-                            (None, Some(until)) => until.as_u64().filter(|until| *until > 0).map(TermLength::Until),
+                            (None, Some(until)) => until.as_u64().filter(|until| (MIN_TERM_MOMENT..=MAX_MOMENT).contains(until)).map(TermLength::Until),
                             _ => None,
                         }?;
                         let lapses = match term.get("at_end").map(Value::as_str) {
