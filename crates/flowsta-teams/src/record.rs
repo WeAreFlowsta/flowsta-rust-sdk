@@ -2,7 +2,7 @@
 //! who is a member once they are all applied.
 
 use crate::change::{ask_text, head_text, place_text, sign_text, yes_text, Act, Entry, Kind, Signature};
-use crate::rules::{is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Objection, Rules, ThoseWhoAnswer, When, WhoMayPause, MAX_LATER, MAX_MEMBERS};
+use crate::rules::{TermLength, is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Objection, Rules, ThoseWhoAnswer, When, WhoMayPause, MAX_LATER, MAX_MEMBERS};
 use sha2::{Digest, Sha256};
 use flowsta_agreements as format;
 use flowsta_certificates::{Records, CLOCK_ALLOWANCE_MS};
@@ -135,10 +135,25 @@ pub struct State {
     /// The objections that stand: each a shown change's hash and the
     /// person who objects.
     pub objections: Vec<(String, String)>,
+    /// Each role each member holds, with the change that gave it: the
+    /// time a role is held for is counted from the network's time for
+    /// that change ([`State::term_ends`]).
+    pub held: Vec<RoleHeld>,
     /// The proposals already applied, so none is applied twice.
     done: Vec<String>,
     /// Proposals taken back, each with who took it back.
     taken_back: Vec<(String, String)>,
+}
+
+/// A role a member holds, and since which change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleHeld {
+    pub member: String,
+    pub role: String,
+    /// The hash of the change that gave the role, or renewed it, or put
+    /// in place the term it is held for; the team's id for a role held
+    /// from the start.
+    pub entry: String,
 }
 
 /// A change shown to the team ([`Act::Open`]) and not made yet.
@@ -637,6 +652,37 @@ impl State {
         }
     }
 
+    /// Keeps [`State::held`] in step with who holds what: forgets a role
+    /// no longer held, and notes each role newly held as given by the
+    /// change with this hash. `before` are the rules the change started
+    /// from: a role whose term differs under the rules now is held under
+    /// the new term from this change on.
+    fn note_held(&mut self, before: Option<&Rules>, at: &str) {
+        let (members, rules) = (&self.members, &self.rules);
+        let mut held: Vec<RoleHeld> = self.held.iter().filter(|held| before.is_none_or(|before| before.term(&held.role) == rules.term(&held.role)) && members.iter().any(|member| member.did == held.member && member.roles.contains(&held.role))).cloned().collect();
+        for member in members {
+            for role in &member.roles {
+                if !held.iter().any(|held| held.member == member.did && held.role == *role) {
+                    held.push(RoleHeld { member: member.did.clone(), role: role.clone(), entry: at.to_string() });
+                }
+            }
+        }
+        self.held = held;
+    }
+
+    /// When the time this member holds this role for ends, in
+    /// milliseconds since 1970: `None` where the role has no term, the
+    /// member does not hold it, or the network's time for the change that
+    /// gave it is not found. `sealed` is the same clock [`apply`] is
+    /// given; for a role held from the start it is asked for the team's id.
+    pub fn term_ends(&self, member: &str, role: &str, sealed: &dyn Fn(&str) -> Option<u64>) -> Option<u64> {
+        let held = self.held.iter().find(|held| held.member == member && held.role == role)?;
+        match self.rules.term(role)?.length {
+            TermLength::Until(until) => Some(until),
+            TermLength::Days(days) => Some(sealed(&held.entry)? + days as u64 * DAY_MS),
+        }
+    }
+
     /// Forgets each shown change that is made, taken back, or whose
     /// proposer is no longer a person in the team; and each objection to
     /// a change no longer shown, or by someone no longer a person here.
@@ -820,6 +866,9 @@ impl State {
             Act::Remove { member } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
             Act::GiveRole { role, .. } => Ask { covers: vec![role.as_str()], ..plain(May::GiveRole) },
             Act::TakeRole { member, role } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), ..plain(May::GiveRole) },
+            // Holding a role for its time again is counted as giving it
+            // is, and the person it is about has no say.
+            Act::RenewRole { member, role, .. } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), ..plain(May::GiveRole) },
             Act::ChangeAgreement { document } => {
                 // With a later stage in force, the rules a new agreement
                 // starts from are not the ones it would be compared with:
@@ -973,9 +1022,10 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     let at = state.team.clone();
-    let state = state.settled(&at);
+    let mut state = state.settled(&at);
+    state.note_held(None, &at);
     if !state.can_go_on() {
         return Err("Nobody who starts this team may add a member. Give that to at least one of their roles.".into());
     }
@@ -1395,6 +1445,51 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             next.standing.retain(|s| !(s.member == *member && s.power == *power));
         }
+        Act::RenewRole { member, role, agreement } => {
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
+            if !state.member(member).is_some_and(|target| target.roles.contains(role)) {
+                return Err("They do not hold that role.".into());
+            }
+            if rules.term(role).is_none() {
+                return Err("The team's agreement states no time that role is held for, so there is nothing to renew.".into());
+            }
+            state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} A role is renewed by those who could give it, and not by the person who holds it."))?;
+            // Held again from this change: noted below with every role newly held.
+            next.held.retain(|held| !(held.member == *member && held.role == *role));
+        }
+        Act::EndTerm { member, role, agreement } => {
+            if *agreement != rules.hash {
+                return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
+            }
+            let target = state.member(member).filter(|target| target.roles.contains(role)).ok_or("They do not hold that role.")?;
+            if !rules.term(role).is_some_and(|term| term.lapses) {
+                return Err("The team's agreement does not say that role ends by itself. Whoever holds it keeps it, marked as ended, until it is given again.".into());
+            }
+            let Some(now) = sealed(&entry.hash()) else {
+                return Err("A date is read from the network's time for the change that says it has come, and that time has not been found.".into());
+            };
+            let Some(ends) = state.term_ends(member, role, sealed) else {
+                return Err("The network's time for the change that gave the role has not been found.".into());
+            };
+            if now < ends {
+                return Err("The time that role is held for has not ended.".into());
+            }
+            if target.roles.len() == 1 {
+                return Err("That is the only role they hold, so they keep it, marked as ended. Give them another role, or remove them from the team.".into());
+            }
+            let held: Vec<String> = target.roles.iter().filter(|have| *have != role).cloned().collect();
+            if let Some(changed) = next.members.iter_mut().find(|m| m.did == *member) {
+                changed.roles = held.clone();
+            }
+            // Their own AIs never hold more than they do.
+            let lowered: Vec<String> = next.members.iter().filter(|m| m.answers_to.as_deref() == Some(member.as_str()) && !rules.covered(&m.roles, &held)).map(|m| m.did.clone()).collect();
+            next.members.retain(|m| !lowered.contains(&m.did));
+            if !next.can_go_on() || !next.someone_may_change() {
+                return Err("Without that role nobody could add members or change the agreement, so they keep it, marked as ended, until it is given again.".into());
+            }
+        }
         Act::RenewAi { ai, until, agreement } => {
             if *agreement != rules.hash {
                 return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
@@ -1616,7 +1711,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // give it: one of them left, was removed, or lost the role.
     let stands: Vec<Standing> = next.standing.iter().filter(|s| next.still_stands(s)).cloned().collect();
     next.standing = stands;
-    if matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
+    if matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
         next.asks_from = entry.hash();
     }
     next.number = entry.number;
@@ -1632,6 +1727,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // A stage that comes with this change may take the power from
     // someone a wait is about.
     let mut next = next.settled(&at);
+    next.note_held(Some(&state.rules), &at);
     next.drop_ended_waits();
     next.drop_ended_shows();
     Ok(next)

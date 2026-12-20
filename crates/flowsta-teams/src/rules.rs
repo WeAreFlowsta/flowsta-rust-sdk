@@ -351,6 +351,30 @@ pub struct Later {
     pub then: Rules,
 }
 
+/// The longest a role's term runs, in days.
+pub const MAX_TERM_DAYS: u32 = 3660;
+
+/// How long a role is held for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TermLength {
+    /// This many days from when the role was given: counted from the
+    /// network's time for the change that gave it, nobody's own clock.
+    Days(u32),
+    /// Until this moment, in milliseconds since 1970, whenever it was given.
+    Until(u64),
+}
+
+/// A role held for a time (`roles.custom.terms`). When the time has
+/// ended the holder keeps the role and it is marked as ended, until it
+/// is given again or renewed: a team is never left with nobody able to
+/// act because a date passed. With `lapses` the role is taken from its
+/// holder instead, by a change anyone in the team places after the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Term {
+    pub length: TermLength,
+    pub lapses: bool,
+}
+
 /// A team's rules, as one version of its agreement states them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
@@ -373,6 +397,9 @@ pub struct Rules {
     pub later: Vec<Later>,
     /// Each role and what it may do, by name.
     pub roles: Vec<(String, Vec<May>)>,
+    /// The roles held for a time, sorted by role. A role not listed is
+    /// held until it is taken away.
+    pub terms: Vec<(String, Term)>,
     /// The powers of apps' own each role holds ([`is_app_power`]).
     pub app_powers: Vec<(String, Vec<String>)>,
     /// The app powers the agreement lets an AI member hold. None unless
@@ -464,6 +491,11 @@ impl Rules {
     /// same as on leaving unless the agreement says otherwise.
     pub fn on_removal(&self) -> (Added, Rights) {
         self.removed.unwrap_or((self.added, self.received))
+    }
+
+    /// The time this role is held for, where the agreement states one.
+    pub fn term(&self, role: &str) -> Option<Term> {
+        self.terms.iter().find(|(name, _)| name == role).map(|(_, term)| *term)
     }
 
     pub fn has_role(&self, role: &str) -> bool {
@@ -589,6 +621,8 @@ impl Rules {
             // A count of its own for a change of name, added, taken out
             // or changed, is not only taking powers away.
             && self.needed_to_name() == new.needed_to_name()
+            // A term added, lengthened, shortened or taken out is not only taking powers away.
+            && self.terms == new.terms
             // Adding it hands every person a say they did not have, and
             // taking it out takes one away: neither only takes powers away.
             && self.a_new_agreement_needs_everyone == new.a_new_agreement_needs_everyone
@@ -643,6 +677,7 @@ fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec
     }
 }
 
+const TERM_SHAPE: &str = "{\"<a role>\": {\"days\": 1 to 3660} or {\"until\": a moment in milliseconds}, each optionally with \"at_end\": \"lapses\" (the role is taken from its holder once the time has ended; left out, they keep it, marked as ended, until it is given again)}";
 const OBJECTION_CHOICES: &str = "{\"notice_days\": days, \"holds_days\": days} (a change is shown to the team for the first before it applies; with an objection standing it waits until it has been shown for the second, which is no shorter) or {\"notice_days\": days, \"stops\": true} (it does not apply while an objection stands), each a whole number of days from 1 to 90. Leave it out and a change applies as soon as enough have signed";
 const CANNOT_ACT_CHOICES: &str = "{\"the_others\": \"remove_count\", \"after_days\": days} (the others replace them after that wait, counted as removing someone is), {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it), or \"nobody_yet\" (only while one person may change the agreement)";
 const REMOVED_CHOICES: &str = "{\"added\": what becomes of what they added, \"received\": \"keep\" or \"no_rights\"}, both stated";
@@ -825,6 +860,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut pause_tools: Option<WhoMayPause> = None;
     let mut pause_for: Vec<(String, WhoMayPause)> = Vec::new();
     let mut is_a: Option<String> = None;
+    let mut terms_written: Option<(Value, String)> = None;
+    let mut terms: Vec<(String, Term)> = Vec::new();
     let mut later_written: Option<(Value, String)> = None;
     let mut hows: Vec<(String, String, How)> = Vec::new();
     let mut says: Vec<(String, String)> = Vec::new();
@@ -859,7 +896,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 let at = format!("{at}.custom");
                 match kind {
                     "roles" => {
-                        only(custom, &at, &["roles", "open_to_ais", "says", "is"], &mut problems);
+                        only(custom, &at, &["roles", "open_to_ais", "says", "is", "terms"], &mut problems);
+                        if let Some(stated) = custom.get("terms") {
+                            terms_written = Some((stated.clone(), format!("{at}.terms")));
+                        }
                         match custom.get("is") {
                             None => {}
                             Some(word) => match word.as_str().map(str::trim).filter(|text| !text.is_empty()).filter(|text| format::text_problem(text, MAX_IS, false).is_none()) {
@@ -1140,6 +1180,48 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         say(&mut problems, "blocks", "has no roles block. A team's agreement names its roles and what each may do.");
     }
 
+    // The roles held for a time, read once every role is known.
+    if let Some((stated, at)) = &terms_written {
+        match stated.as_object() {
+            None => say(&mut problems, at, format!("must be an object: {TERM_SHAPE}.")),
+            Some(by_role) => {
+                for (role, term) in by_role {
+                    let at = format!("{at}.{role}");
+                    if !roles.iter().any(|(name, _)| name == role) {
+                        say(&mut problems, &at, "names a role the agreement does not have.");
+                        continue;
+                    }
+                    let read = term.as_object().filter(|term| term.keys().all(|key| ["days", "until", "at_end"].contains(&key.as_str()))).and_then(|term| {
+                        let length = match (term.get("days"), term.get("until")) {
+                            (Some(days), None) => days.as_u64().filter(|days| (1..=MAX_TERM_DAYS as u64).contains(days)).map(|days| TermLength::Days(days as u32)),
+                            (None, Some(until)) => until.as_u64().filter(|until| *until > 0).map(TermLength::Until),
+                            _ => None,
+                        }?;
+                        let lapses = match term.get("at_end").map(Value::as_str) {
+                            None | Some(Some("stays")) => false,
+                            Some(Some("lapses")) => true,
+                            _ => return None,
+                        };
+                        Some(Term { length, lapses })
+                    });
+                    match read {
+                        None => say(&mut problems, &at, format!("must be {TERM_SHAPE}.")),
+                        Some(term) => {
+                            // A role that ends by itself is never the only one that keeps the team going.
+                            let only_one = |may: May| roles.iter().filter(|(_, can)| can.contains(&may)).all(|(name, _)| name == role) && roles.iter().any(|(name, can)| name == role && can.contains(&may));
+                            if term.lapses && (only_one(May::ChangeAgreement) || only_one(May::AddMember)) {
+                                say(&mut problems, format!("{at}.at_end"), "cannot be \"lapses\" for the only role that may change the agreement, or the only one that may add members: once it ended nobody could. Leave it out, and whoever holds the role keeps it, marked as ended, until it is given again.");
+                            } else {
+                                terms.push((role.clone(), term));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    terms.sort_by(|a, b| a.0.cmp(&b.0));
+
     // Nothing is left unsaid. Each answer the agreement does not give is a
     // problem of its own, saying where it goes and what to write.
     let place = |block: &str, key: &str| match where_is.iter().find(|(kind, _)| *kind == block) {
@@ -1297,7 +1379,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -1557,6 +1639,20 @@ impl Rules {
         }
         if !self.open_to_ais.is_empty() {
             roles_custom.insert("open_to_ais".into(), Value::from(self.open_to_ais.clone()));
+        }
+        if !self.terms.is_empty() {
+            let written = |term: &Term| {
+                let mut out = Map::new();
+                match term.length {
+                    TermLength::Days(days) => out.insert("days".into(), Value::from(days)),
+                    TermLength::Until(until) => out.insert("until".into(), Value::from(until)),
+                };
+                if term.lapses {
+                    out.insert("at_end".into(), Value::from("lapses"));
+                }
+                Value::Object(out)
+            };
+            roles_custom.insert("terms".into(), Value::Object(self.terms.iter().map(|(role, term)| (role.clone(), written(term))).collect()));
         }
         if !self.says.is_empty() {
             roles_custom.insert("says".into(), Value::Object(self.says.iter().map(|(power, words)| (power.clone(), Value::from(words.as_str()))).collect()));

@@ -112,6 +112,14 @@ pub enum Act {
     /// A person gives an AI's membership a later end date, under the
     /// version of the agreement named.
     RenewAi { ai: String, until: u64, agreement: String },
+    /// A role held for a time is held for that time again, counted from
+    /// this change. Counted as giving the role is; the person it is about
+    /// has no say in it.
+    RenewRole { member: String, role: String, agreement: String },
+    /// A role held for a time whose agreement says it lapses is taken
+    /// from its holder, once the time has ended by the network's time for
+    /// this change. Anyone in the team places it; nothing is counted.
+    EndTerm { member: String, role: String, agreement: String },
     /// Something the agreement says brings a later stage into force has
     /// happened: its date has come, or the people it names confirm it.
     /// `event` is the stage's name in the agreement.
@@ -172,6 +180,8 @@ impl Act {
             Act::StandingYes { .. } => "standing_yes",
             Act::EndStandingYes { .. } => "end_standing_yes",
             Act::RenewAi { .. } => "renew_ai",
+            Act::RenewRole { .. } => "renew_role",
+            Act::EndTerm { .. } => "end_term",
             Act::Happened { .. } => "happened",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
@@ -190,7 +200,7 @@ impl Act {
     /// act. A new version of the agreement that only takes powers away is
     /// left out where the change is applied.
     pub fn hands_out_trust(&self) -> bool {
-        matches!(self, Act::Add { .. } | Act::GiveRole { .. } | Act::ChangeAgreement { .. } | Act::EndTeam | Act::SignFor { .. })
+        matches!(self, Act::Add { .. } | Act::GiveRole { .. } | Act::RenewRole { .. } | Act::ChangeAgreement { .. } | Act::EndTeam | Act::SignFor { .. })
     }
 
     /// True for a change that takes trust away. When two changes are placed
@@ -361,6 +371,11 @@ impl Proposal {
                 act.insert("until".into(), json!(until));
                 act.insert("agreement".into(), json!(agreement));
             }
+            Act::RenewRole { member, role, agreement } | Act::EndTerm { member, role, agreement } => {
+                act.insert("member".into(), json!(member));
+                act.insert("role".into(), json!(role));
+                act.insert("agreement".into(), json!(agreement));
+            }
             Act::Happened { event, agreement } => {
                 act.insert("event".into(), json!(event));
                 act.insert("agreement".into(), json!(agreement));
@@ -469,6 +484,11 @@ impl Proposal {
             "give_role" => {
                 let c = fields(&["member", "role", "agreement"])?;
                 Act::GiveRole { member: did(c, "member", what)?, role: role(c, "role")?, agreement: hash_of(c, "agreement", what)? }
+            }
+            "renew_role" | "end_term" => {
+                let c = fields(&["member", "role", "agreement"])?;
+                let (member, role, agreement) = (did(c, "member", what)?, role(c, "role")?, hash_of(c, "agreement", what)?);
+                if name == "renew_role" { Act::RenewRole { member, role, agreement } } else { Act::EndTerm { member, role, agreement } }
             }
             "take_role" => {
                 let c = fields(&["member", "role"])?;

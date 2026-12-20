@@ -145,6 +145,60 @@
         },
         {
           "type": "object",
+          "description": "A role held for a time is held for that time again, counted from this change. Counted as giving the role is; the member it is about has no say. Refused for a role the agreement states no term for.",
+          "required": [
+            "act",
+            "member",
+            "role",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "renew_role"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "role": {
+              "type": "string",
+              "minLength": 1
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A role whose term has ended, and whose agreement says it lapses, is taken from its holder. Anyone in the team places it once the term has ended by the network's time for this change; nothing is counted. Refused while it is the member's only role or the team could not go on without it.",
+          "required": [
+            "act",
+            "member",
+            "role",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "end_term"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "role": {
+              "type": "string",
+              "minLength": 1
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "A role is taken away from a member who holds more than one, up to the taker's own. The person it is about has no say, unless they propose it themselves: anyone gives up a role of their own.",
           "required": [
             "act",
