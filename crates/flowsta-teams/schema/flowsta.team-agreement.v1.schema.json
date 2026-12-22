@@ -227,7 +227,7 @@
           ]
         },
         "join": {
-          "description": "Optional. Left out, nobody joins by asking: a person is added only when someone in the team invites them. Stated, a person who has the team's link may ask to join, and a holder of one of the roles in let_in lets them in. Every role named must be one the agreement has and one that may add members. It lowers no count and gives no power: letting someone in is adding a member, signed by the person joining and counted as the agreement counts adding a member, and it is shown to the team first where the agreement says changes are. A later stage states it again or it no longer holds from that stage on.",
+          "description": "Optional. It says whose job it is to answer a person who asks to join through a link the team gave out: a holder of one of the roles in let_in. Left out, the agreement names nobody for it, and a program may show such an ask to whoever may add members. Every role named must be one the agreement has and one that may add members. It lowers no count and gives no power: letting someone in is adding a member, signed by the person joining and counted as the agreement counts adding a member, and it is shown to the team first where the agreement says changes are. A later stage states it again or it no longer holds from that stage on.",
           "type": "object",
           "required": [
             "by_link",

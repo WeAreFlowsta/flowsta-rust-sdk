@@ -405,9 +405,10 @@ pub struct Rules {
     /// held until it is taken away.
     pub terms: Vec<(String, Term)>,
     /// The roles whose holders let in a person who asks to join through
-    /// a link, sorted (`who_may.custom.join`). `None` when the team is
-    /// not joined that way. It lowers no count: letting someone in is
-    /// adding a member, counted as the agreement counts that.
+    /// a link, sorted (`who_may.custom.join`). `None` when the agreement
+    /// names nobody for it: a program may then show an ask to whoever
+    /// may add members. It lowers no count: letting someone in is adding
+    /// a member, counted as the agreement counts that.
     pub join: Option<Vec<String>>,
     /// The powers of apps' own each role holds ([`is_app_power`]).
     pub app_powers: Vec<(String, Vec<String>)>,
