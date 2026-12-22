@@ -1266,11 +1266,11 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                     match roles.iter().find(|(name, _)| name == role) {
                         None => {
                             holds = false;
-                            say(&mut problems, format!("{at}.let_in"), format!("names \"{role}\", a role the agreement does not have."));
+                            say(&mut problems, format!("{at}.let_in"), "names a role the agreement does not have.");
                         }
                         Some((_, may)) if !may.contains(&May::AddMember) => {
                             holds = false;
-                            say(&mut problems, format!("{at}.let_in"), format!("names \"{role}\", a role that may not add members: only a role that may add members lets someone in."));
+                            say(&mut problems, format!("{at}.let_in"), "names a role that may not add members: only a role that may add members lets someone in.");
                         }
                         Some(_) => {}
                     }
