@@ -44,7 +44,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     if let Some(choice) = who_may.get("if_someone_cannot_act") {
         stated["if_someone_cannot_act"] = choice.clone();
     }
-    for key in ["pause", "how", "a_new_agreement_needs", "objection"] {
+    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join"] {
         if let Some(answer) = who_may.get(key) {
             stated[key] = answer.clone();
         }
@@ -3531,6 +3531,55 @@ fn an_objection_holds_a_change_for_the_days_the_agreement_states_or_stops_it() {
         let record = read(&document, &records, &entries, &[], &NoRecords, &sealed_at(&times)).unwrap();
         assert!(record.state.person(&did(&NED)).is_none() && record.state.objections.len() == 1, "the objection goes first, and the change waits");
     }
+}
+
+#[test]
+fn joining_by_link_names_roles_that_may_add_members_and_is_never_opened_as_a_tightening() {
+    let with = |join: Value| agreement(&[&SAM, &DANA], &[&ERIN], json!({ "join": join }));
+    for bad in [
+        json!(true),
+        json!({ "by_link": true }),
+        json!({ "by_link": false, "let_in": ["owner"] }),
+        json!({ "by_link": true, "let_in": [] }),
+        json!({ "by_link": true, "let_in": "owner" }),
+        json!({ "by_link": true, "let_in": ["owner", "owner"] }),
+        json!({ "by_link": true, "let_in": [1] }),
+        json!({ "by_link": true, "let_in": ["owner"], "needed": 1 }),
+        // A role the agreement does not have, and one that may not add members.
+        json!({ "by_link": true, "let_in": ["doorkeeper"] }),
+        json!({ "by_link": true, "let_in": ["member"] }),
+        json!({ "by_link": true, "let_in": ["owner", "member"] }),
+        json!({ "by_link": true, "let_in": ["a", "b", "c", "d", "e", "f", "g", "h", "i"] }),
+    ] {
+        let problems = rules(&with(bad.clone())).unwrap_err();
+        assert!(problems.iter().any(|problem| problem.at.contains("join")), "{bad}: {problems:?}");
+    }
+    let (closed, _) = rules(&agreement(&[&SAM, &DANA], &[&ERIN], json!({}))).unwrap();
+    assert_eq!(closed.join, None);
+    let document = with(json!({ "by_link": true, "let_in": ["owner"] }));
+    let (open, _) = rules(&document).unwrap();
+    assert_eq!(open.join, Some(vec!["owner".to_string()]));
+    // It lowers no count: adding a member is counted as it was.
+    assert_eq!(open.needed(May::AddMember), closed.needed(May::AddMember));
+    // Written out and read again, it is the same.
+    {
+        let mut again = document.clone();
+        for (block, written) in again["blocks"].as_array_mut().unwrap().iter_mut().skip(1).zip(open.blocks(&|_, _| "As set out here.".to_string())) {
+            *block = written;
+        }
+        assert_eq!(rules(&again).unwrap().0.join, open.join);
+    }
+    // Closing the team to asks only takes away; opening it does not.
+    assert!(open.tightened_by(&closed) && !closed.tightened_by(&open) && open.tightened_by(&open.clone()));
+    // Another role let in people is more, one fewer is less.
+    let two = |let_in: Value| {
+        let mut document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "join": { "by_link": true, "let_in": let_in } }));
+        document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
+        rules(&document).unwrap().0
+    };
+    let (one, both) = (two(json!(["owner"])), two(json!(["member", "owner"])));
+    assert_eq!(both.join, Some(vec!["member".to_string(), "owner".to_string()]));
+    assert!(both.tightened_by(&one) && !one.tightened_by(&both));
 }
 
 #[test]

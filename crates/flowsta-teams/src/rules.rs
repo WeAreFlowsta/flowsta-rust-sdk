@@ -404,6 +404,11 @@ pub struct Rules {
     /// The roles held for a time, sorted by role. A role not listed is
     /// held until it is taken away.
     pub terms: Vec<(String, Term)>,
+    /// The roles whose holders let in a person who asks to join through
+    /// a link, sorted (`who_may.custom.join`). `None` when the team is
+    /// not joined that way. It lowers no count: letting someone in is
+    /// adding a member, counted as the agreement counts that.
+    pub join: Option<Vec<String>>,
     /// The powers of apps' own each role holds ([`is_app_power`]).
     pub app_powers: Vec<(String, Vec<String>)>,
     /// The app powers the agreement lets an AI member hold. None unless
@@ -631,6 +636,13 @@ impl Rules {
             // taking it out takes one away: neither only takes powers away.
             && self.a_new_agreement_needs_everyone == new.a_new_agreement_needs_everyone
             && self.if_someone_cannot_act == new.if_someone_cannot_act
+            // Opening the team to people who ask through a link, or
+            // letting another role let them in, is not taking away.
+            && match (&self.join, &new.join) {
+                (_, None) => true,
+                (None, Some(_)) => false,
+                (Some(old), Some(new)) => new.iter().all(|role| old.contains(role)),
+            }
             // Shortening the time a change is shown, or what an objection
             // does, is not only taking powers away.
             && self.objection == new.objection
@@ -681,6 +693,9 @@ fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec
     }
 }
 
+/// The most roles an agreement names to let people in.
+pub const MAX_LET_IN: usize = 8;
+const JOIN_SHAPE: &str = "{\"by_link\": true, \"let_in\": [1 to 8 roles that may add members]} (a person who has the team's link asks to join, and a holder of one of these roles lets them in; adding them is counted as adding any member is)";
 const TERM_SHAPE: &str = "{\"<a role>\": {\"days\": 1 to 3660} or {\"until\": a moment in milliseconds since 1970}, each optionally with \"at_end\": \"lapses\" (the role is taken from its holder once the time has ended; left out, they keep it, marked as ended, until it is given again)}";
 const OBJECTION_CHOICES: &str = "{\"notice_days\": days, \"holds_days\": days} (a change is shown to the team for the first before it applies; with an objection standing it waits until it has been shown for the second, which is no shorter) or {\"notice_days\": days, \"stops\": true} (it does not apply while an objection stands), each a whole number of days from 1 to 90. Leave it out and a change applies as soon as enough have signed";
 const CANNOT_ACT_CHOICES: &str = "{\"the_others\": \"remove_count\", \"after_days\": days} (the others replace them after that wait, counted as removing someone is), {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it), or \"nobody_yet\" (only while one person may change the agreement)";
@@ -865,6 +880,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut pause_for: Vec<(String, WhoMayPause)> = Vec::new();
     let mut is_a: Option<String> = None;
     let mut terms_written: Option<(Value, String)> = None;
+    let mut join_written: Option<(Value, String)> = None;
     let mut terms: Vec<(String, Term)> = Vec::new();
     let mut later_written: Option<(Value, String)> = None;
     let mut hows: Vec<(String, String, How)> = Vec::new();
@@ -977,7 +993,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "objection", "pause", "how", "limits", "later"], &mut problems);
+                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "objection", "pause", "how", "limits", "later", "join"], &mut problems);
+                        if let Some(stated) = custom.get("join") {
+                            join_written = Some((stated.clone(), format!("{at}.join")));
+                        }
                         if let Some(stages) = custom.get("later") {
                             later_written = Some((stages.clone(), format!("{at}.later")));
                         }
@@ -1226,6 +1245,43 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     }
     terms.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // Who lets in a person who asks through a link, read once every role
+    // is known: each role named is one the agreement has, and one that
+    // may add members, so the rule gives nobody a power they lack.
+    let mut join: Option<Vec<String>> = None;
+    if let Some((stated, at)) = &join_written {
+        let read = stated.as_object().filter(|join| join.keys().all(|key| ["by_link", "let_in"].contains(&key.as_str())) && join.get("by_link") == Some(&Value::Bool(true))).and_then(|join| {
+            let named = join.get("let_in")?.as_array()?;
+            let mut let_in: Vec<String> = named.iter().map(|role| role.as_str().map(str::to_string)).collect::<Option<_>>()?;
+            let stated = let_in.len();
+            let_in.sort();
+            let_in.dedup();
+            (stated == let_in.len() && (1..=MAX_LET_IN).contains(&stated)).then_some(let_in)
+        });
+        match read {
+            None => say(&mut problems, at, format!("must be {JOIN_SHAPE}.")),
+            Some(let_in) => {
+                let mut holds = true;
+                for role in &let_in {
+                    match roles.iter().find(|(name, _)| name == role) {
+                        None => {
+                            holds = false;
+                            say(&mut problems, format!("{at}.let_in"), format!("names \"{role}\", a role the agreement does not have."));
+                        }
+                        Some((_, may)) if !may.contains(&May::AddMember) => {
+                            holds = false;
+                            say(&mut problems, format!("{at}.let_in"), format!("names \"{role}\", a role that may not add members: only a role that may add members lets someone in."));
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if holds {
+                    join = Some(let_in);
+                }
+            }
+        }
+    }
+
     // Nothing is left unsaid. Each answer the agreement does not give is a
     // problem of its own, saying where it goes and what to write.
     let place = |block: &str, key: &str| match where_is.iter().find(|(kind, _)| *kind == block) {
@@ -1383,7 +1439,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -1675,6 +1731,9 @@ impl Rules {
                 IfSomeoneCannotAct::NobodyYet => Value::from("nobody_yet"),
             },
         );
+        if let Some(let_in) = &self.join {
+            who_may.insert("join".into(), serde_json::json!({ "by_link": true, "let_in": let_in }));
+        }
         match self.objection {
             Objection::Said => {}
             Objection::Holds { notice_days, holds_days } => {

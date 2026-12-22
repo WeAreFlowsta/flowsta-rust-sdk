@@ -226,6 +226,29 @@
             "every_person"
           ]
         },
+        "join": {
+          "description": "Optional. Left out, nobody joins by asking: a person is added only when someone in the team invites them. Stated, a person who has the team's link may ask to join, and a holder of one of the roles in let_in lets them in. Every role named must be one the agreement has and one that may add members. It lowers no count and gives no power: letting someone in is adding a member, signed by the person joining and counted as the agreement counts adding a member, and it is shown to the team first where the agreement says changes are. A later stage states it again or it no longer holds from that stage on.",
+          "type": "object",
+          "required": [
+            "by_link",
+            "let_in"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "by_link": {
+              "const": true
+            },
+            "let_in": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "objection": {
           "description": "Optional. Left out, a change is made as soon as enough have signed it, and an objection is words beside it. Stated, a change that hands out trust (adding someone, giving a role, a new version of the agreement that does more than take powers away, ending the team, signing for it) is first shown to the team and is made once it has been shown for notice_days with no objection standing. With an objection standing it waits until it has been shown for holds_days and then the count decides, or with stops it is not made while the objection stands (allowed only where some role that may remove members holds every power of every role, so no objector is beyond removal). A change can be made for 30 days after its wait ends, then it is shown again. An objection stands while its author is a person in the team. Whatever is stated, a change every person in the team has signed is made at once, and nothing that takes trust away is slowed. Days are measured by the network's time. A later stage states it again or it no longer holds from that stage on.",
           "oneOf": [
