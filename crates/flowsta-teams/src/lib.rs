@@ -157,6 +157,15 @@
 //!   design: renewing or resuming an AI, resuming a tool, a standing
 //!   yes, and a later stage coming into force (its rules were signed
 //!   when the agreement was).
+//! - A rule can hold until a day ([`End`]): a count, whether changes are
+//!   shown first, or joining by link. On that day anyone in the team
+//!   says it has come ([`Act::Ended`]), read from the network's time, and
+//!   the rule is what the agreement said it would be afterwards. Each
+//!   ends by itself. Keeping the rule is a new agreement without the day.
+//! - People can ask that the agreement be looked at again where it says
+//!   how many asking it takes ([`Look`], [`Act::AskAgain`]). Asking changes
+//!   no rule. Those who may change the agreement answer by saying they
+//!   looked ([`Act::Looked`], counted as changing it is) or by changing it.
 //! - What people think of a proposed change is said beside it
 //!   ([`Signal`], [`signals`]): support, a concern, an objection in their
 //!   own words. It signs nothing and counts toward nothing.

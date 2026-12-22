@@ -161,6 +161,21 @@ pub enum Act {
     Object { proposal: String },
     /// Whoever objected withdraws it. `proposal` is the change's hash.
     Withdraw { proposal: String },
+    /// The day a rule holds until has come ([`crate::End`]): from here the
+    /// rule is what the agreement says it is afterwards. Anyone in the
+    /// team places it, once that moment has passed by the network's time
+    /// for this change; nothing is counted. `rule` is the rule's name in
+    /// the agreement, `agreement` the version it is said under.
+    Ended { rule: String, agreement: String },
+    /// A person asks that the agreement be looked at again
+    /// ([`crate::Look`]). Each person asks once, alone. It changes no rule:
+    /// when as many ask as the agreement says, the agreement is marked.
+    /// `rule` is what is asked about: the agreement as a whole.
+    AskAgain { rule: String, agreement: String },
+    /// Those who may change the agreement say they looked at it again and
+    /// leave it as it is. Counted as changing the agreement is, so nobody
+    /// puts the asks of many aside alone. The asks and the mark are cleared.
+    Looked { rule: String, agreement: String },
 }
 
 impl Act {
@@ -191,6 +206,9 @@ impl Act {
             Act::Open { .. } => "open",
             Act::Object { .. } => "object",
             Act::Withdraw { .. } => "withdraw",
+            Act::Ended { .. } => "ended",
+            Act::AskAgain { .. } => "ask_again",
+            Act::Looked { .. } => "looked",
         }
     }
 
@@ -396,6 +414,10 @@ impl Proposal {
             Act::Open { shows } => {
                 act.insert("shows".into(), shows.to_value());
             }
+            Act::Ended { rule, agreement } | Act::AskAgain { rule, agreement } | Act::Looked { rule, agreement } => {
+                act.insert("rule".into(), json!(rule));
+                act.insert("agreement".into(), json!(agreement));
+            }
             Act::SignFor { agreement, does } => {
                 act.insert("agreement".into(), json!(agreement));
                 act.insert("does".into(), json!(does.as_str()));
@@ -530,6 +552,16 @@ impl Proposal {
             "replace_cancel" => Act::ReplaceCancel { start: hash_of(fields(&["start"])?, "start", what)? },
             "replace_finish" => Act::ReplaceFinish { start: hash_of(fields(&["start"])?, "start", what)? },
             "take_back" => Act::TakeBack { proposal: hash_of(fields(&["proposal"])?, "proposal", what)? },
+            "ended" | "ask_again" | "looked" => {
+                let c = fields(&["rule", "agreement"])?;
+                let rule = c.get("rule").and_then(Value::as_str).filter(|id| (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')).ok_or(format!("{what}: rule is not the name of a rule (1 to 64 of a-z, 0-9, _ and .)"))?.to_string();
+                let agreement = hash_of(c, "agreement", what)?;
+                match name {
+                    "ended" => Act::Ended { rule, agreement },
+                    "ask_again" => Act::AskAgain { rule, agreement },
+                    _ => Act::Looked { rule, agreement },
+                }
+            }
             "object" => Act::Object { proposal: hash_of(fields(&["proposal"])?, "proposal", what)? },
             "withdraw" => Act::Withdraw { proposal: hash_of(fields(&["proposal"])?, "proposal", what)? },
             "open" => {
