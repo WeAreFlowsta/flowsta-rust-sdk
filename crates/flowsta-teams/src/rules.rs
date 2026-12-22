@@ -383,7 +383,7 @@ pub struct Term {
 pub const MAX_LIFE: usize = 8;
 /// What stands for the agreement as a whole where a rule is named.
 pub const WHOLE: &str = "agreement";
-const LIFE_SHAPE: &str = "{\"<a rule>\": {\"ends\": {\"at\": a moment in milliseconds since 1970, \"then\": what the rule is from then on}}} for a rule that holds until a day (\"needed.<a kind of change>\" with a count, \"objection\" with what who_may.objection takes or \"said\", \"join\" with \"gone\"), and {\"agreement\": {\"another_look\": {\"from\": \"every_person\" or a role, \"needed\": a whole number from 1, \"all\" or a share}}} for how many people asking has the agreement looked at again";
+const LIFE_SHAPE: &str = "{\"<a rule>\": {\"ends\": {\"at\": a moment in milliseconds since 1970, \"then\": what the rule is from then on}}} for a rule that holds until a day (\"needed.<a kind of change>\" with a count, \"objection\" with what who_may.objection takes or \"said\"), and {\"agreement\": {\"another_look\": {\"from\": \"every_person\" or a role, \"needed\": a whole number from 1, \"all\" or a share} or {\"from\": ..., \"one_in\": a whole number from 2 to 100}}} for how many people asking has the agreement looked at again";
 
 /// What a rule is from the day its time ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,8 +392,6 @@ pub enum Then {
     Needed(Needed),
     /// Whether a change is shown to the team first (`objection`).
     Objection(Objection),
-    /// The rule is no longer there (`join`).
-    Gone,
 }
 
 /// A rule that holds until a moment, and what it is after
@@ -413,7 +411,28 @@ pub struct End {
 pub struct Look {
     /// The role whose holders may ask. `None`: every person in the team.
     pub from: Option<String>,
-    pub needed: Needed,
+    pub needed: Asking,
+}
+
+/// How many of the people who may ask it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asking {
+    /// A number, all of them, or a share (`"needed"`).
+    Needed(Needed),
+    /// One in this many of them, rounded up (`"one_in"`): 10 is one tenth.
+    OneIn(u32),
+}
+
+impl Asking {
+    /// How many of `people` this is: never more than there are, and never
+    /// none while there is someone to ask.
+    pub fn of(self, people: usize) -> usize {
+        let asked = match self {
+            Asking::Needed(needed) => needed.of(people),
+            Asking::OneIn(parts) => people.div_ceil(parts.max(1) as usize),
+        };
+        asked.min(people).max(1)
+    }
 }
 
 /// The life one rule of an agreement has of its own.
@@ -588,7 +607,6 @@ impl Rules {
         match (rule.strip_prefix("needed."), end.then) {
             (Some(kind), Then::Needed(then)) => after.needed.iter_mut().find(|(have, _)| have == kind)?.1 = then,
             (None, Then::Objection(then)) if rule == "objection" => after.objection = then,
-            (None, Then::Gone) if rule == "join" => after.join = None,
             _ => return None,
         }
         for (name, life) in after.life.iter_mut() {
@@ -1416,8 +1434,6 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 needed_of(then).filter(|then| *then != now).map(Then::Needed)
                             } else if rule == "objection" {
                                 objection_of(then).filter(|then| *then != objection).map(Then::Objection)
-                            } else if rule == "join" {
-                                (join.is_some() && then.as_str() == Some("gone")).then_some(Then::Gone)
                             } else {
                                 None
                             }
@@ -1436,7 +1452,12 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 "every_person" => None,
                                 role => Some(roles.iter().find(|(name, _)| name == role)?.0.clone()),
                             };
-                            Some(Look { from, needed: needed_of(look.get("needed")?)? })
+                            let needed = match (look.get("needed"), look.get("one_in")) {
+                                (Some(needed), None) => Asking::Needed(needed_of(needed)?),
+                                (None, Some(parts)) => Asking::OneIn(parts.as_u64().filter(|parts| (2..=100).contains(parts))? as u32),
+                                _ => return None,
+                            };
+                            Some(Look { from, needed })
                         });
                         match asked {
                             Some(look) => read.another_look = Some(look),
@@ -1925,12 +1946,18 @@ impl Rules {
                     let then = match ends.then {
                         Then::Needed(needed) => needed_value(needed),
                         Then::Objection(objection) => objection_value(objection),
-                        Then::Gone => Value::from("gone"),
                     };
                     entry.insert("ends".into(), serde_json::json!({ "at": ends.at, "then": then }));
                 }
                 if let Some(look) = &life.another_look {
-                    entry.insert("another_look".into(), serde_json::json!({ "from": look.from.as_deref().unwrap_or("every_person"), "needed": needed_value(look.needed) }));
+                    let from = look.from.as_deref().unwrap_or("every_person");
+                    entry.insert(
+                        "another_look".into(),
+                        match look.needed {
+                            Asking::Needed(needed) => serde_json::json!({ "from": from, "needed": needed_value(needed) }),
+                            Asking::OneIn(parts) => serde_json::json!({ "from": from, "one_in": parts }),
+                        },
+                    );
                 }
                 Value::Object(entry)
             };

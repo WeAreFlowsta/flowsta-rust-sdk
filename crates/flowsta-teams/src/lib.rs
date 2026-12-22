@@ -157,8 +157,8 @@
 //!   design: renewing or resuming an AI, resuming a tool, a standing
 //!   yes, and a later stage coming into force (its rules were signed
 //!   when the agreement was).
-//! - A rule can hold until a day ([`End`]): a count, whether changes are
-//!   shown first, or joining by link. On that day anyone in the team
+//! - A rule can hold until a day ([`End`]): a count, or whether changes
+//!   are shown first. On that day any person in the team
 //!   says it has come ([`Act::Ended`]), read from the network's time, and
 //!   the rule is what the agreement said it would be afterwards. Each
 //!   ends by itself. Keeping the rule is a new agreement without the day.

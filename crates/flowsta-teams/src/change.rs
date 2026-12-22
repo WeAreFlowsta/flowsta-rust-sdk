@@ -162,7 +162,7 @@ pub enum Act {
     /// Whoever objected withdraws it. `proposal` is the change's hash.
     Withdraw { proposal: String },
     /// The day a rule holds until has come ([`crate::End`]): from here the
-    /// rule is what the agreement says it is afterwards. Anyone in the
+    /// rule is what the agreement says it is afterwards. Any person in the
     /// team places it, once that moment has passed by the network's time
     /// for this change; nothing is counted. `rule` is the rule's name in
     /// the agreement, `agreement` the version it is said under.
@@ -173,8 +173,10 @@ pub enum Act {
     /// `rule` is what is asked about: the agreement as a whole.
     AskAgain { rule: String, agreement: String },
     /// Those who may change the agreement say they looked at it again and
-    /// leave it as it is. Counted as changing the agreement is, so nobody
-    /// puts the asks of many aside alone. The asks and the mark are cleared.
+    /// leave it as it is, once enough have asked. Counted as changing the
+    /// agreement is, every person's signature included where a new
+    /// agreement takes that, so nobody puts the asks of many aside alone.
+    /// The asks and the mark are cleared.
     Looked { rule: String, agreement: String },
 }
 

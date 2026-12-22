@@ -227,7 +227,7 @@
           ]
         },
         "life": {
-          "description": "Optional. The life rules have of their own, keyed by rule, eight at most, and not in an agreement that has later stages. A rule that holds until a day: {\"ends\": {\"at\": a moment in milliseconds since 1970, \"then\": what the rule is from then on}}, for \"needed.<a kind of change>\" (then: a count), \"objection\" (then: what objection takes, or \"said\") and \"join\" (then: \"gone\"). The rule changes when someone in the team places the change \"ended\" after that moment by the network's time; until then it holds. How many people asking has the agreement looked at again: {\"agreement\": {\"another_look\": {\"from\": \"every_person\" or a role, \"needed\": a count}}}. Asking changes no rule: the agreement is marked, and those who may change it say they looked, counted as changing it is, or change it. Adding, moving or taking out any of these is never a change that only takes powers away.",
+          "description": "Optional. The life rules have of their own, keyed by rule, eight at most, and not in an agreement that has later stages. A rule that holds until a day: {\"ends\": {\"at\": a moment in milliseconds since 1970, \"then\": what the rule is from then on}}, for \"needed.<a kind of change>\" (then: a count) and \"objection\" (then: what objection takes, or \"said\"). The rule changes when a person in the team places the change \"ended\" after that moment by the network's time; until then it holds, and a change shown to the team before the showing rule changed is shown again. How many people asking has the agreement looked at again: {\"agreement\": {\"another_look\": {\"from\": \"every_person\" or a role, \"needed\": a count}}}, or with \"one_in\": 10 in place of needed for one in ten of them, rounded up. Asking changes no rule: once enough ask, the agreement is marked, and those who may change it say they looked, counted as changing it is, or change it. Adding, moving or taking out any of these is never a change that only takes powers away.",
           "type": "object",
           "minProperties": 1,
           "maxProperties": 8,
@@ -247,11 +247,14 @@
               },
               "another_look": {
                 "type": "object",
-                "required": ["from", "needed"],
+                "required": ["from"],
+                "minProperties": 2,
+                "maxProperties": 2,
                 "additionalProperties": false,
                 "properties": {
                   "from": { "type": "string" },
-                  "needed": {}
+                  "needed": {},
+                  "one_in": { "type": "integer", "minimum": 2, "maximum": 100 }
                 }
               }
             }

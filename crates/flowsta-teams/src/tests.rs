@@ -3724,7 +3724,7 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
         json!({ "keeping.added": { "ends": { "at": day, "then": "gone" } } }),
         json!({ "objection": { "ends": { "at": day, "then": { "notice_days": 2, "holds_days": 7 } } } }),
         json!({ "objection": { "ends": { "at": day, "then": { "notice_days": 9, "holds_days": 7 } } } }),
-        json!({ "join": { "ends": { "at": day, "then": { "by_link": true, "let_in": ["owner"] } } } }),
+        json!({ "join": { "ends": { "at": day, "then": "gone" } } }),
         // Another look is asked of the agreement as a whole, from every person or a role it has.
         json!({ "needed.remove_member": { "another_look": { "from": "every_person", "needed": 2 } } }),
         json!({ "agreement": { "another_look": { "from": "doorkeeper", "needed": 2 } } }),
@@ -3736,19 +3736,32 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
         assert!(problems.iter().any(|problem| problem.at.contains("life")), "{bad}: {problems:?}");
     }
     // More than eight is too many.
-    let many: serde_json::Map<String, Value> = ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "tighten"].iter().map(|kind| (format!("needed.{kind}"), json!({ "ends": { "at": day, "then": 2 } }))).chain([("objection".to_string(), json!({ "ends": { "at": day, "then": "said" } })), ("join".to_string(), json!({ "ends": { "at": day, "then": "gone" } }))]).collect();
-    assert!(rules(&with(Value::Object(many))).is_err());
+    let many: serde_json::Map<String, Value> = ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "sign", "tighten"].iter().map(|kind| (format!("needed.{kind}"), json!({ "ends": { "at": day, "then": 2 } }))).chain([("objection".to_string(), json!({ "ends": { "at": day, "then": "said" } })), ("needed.name".to_string(), json!({ "ends": { "at": day, "then": 2 } }))]).collect();
+    let mut nine = with(Value::Object(many.clone()));
+    nine["blocks"][2]["custom"]["needed"]["name"] = json!(1);
+    assert!(rules(&nine).unwrap_err().iter().any(|problem| problem.at.ends_with("life")));
+    // Eight is not.
+    let mut eight = nine.clone();
+    eight["blocks"][2]["custom"]["life"].as_object_mut().unwrap().remove("needed.name");
+    assert_eq!(rules(&eight).expect("eight read").0.life.len(), 8);
     // With later stages there is none.
     {
         let mut staged = with(json!({ "objection": { "ends": { "at": day, "then": "said" } } }));
         let blocks = staged["blocks"].as_array().unwrap()[1..].to_vec();
         staged["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "when": { "people": 5 }, "says": "Once there are five of us.", "blocks": blocks }]);
-        assert!(rules(&staged).unwrap_err().iter().any(|problem| problem.at.contains("life") || problem.at.contains("later")));
+        assert!(rules(&staged).unwrap_err().iter().any(|problem| problem.at.ends_with("life") && problem.says.contains("later stages")));
+        // Nor does a stage state one.
+        let mut plain = with(json!({ "agreement": { "another_look": { "from": "every_person", "needed": 2 } } }));
+        plain["blocks"][2]["custom"].as_object_mut().unwrap().remove("life");
+        let mut stage_blocks = blocks.clone();
+        stage_blocks[1]["custom"]["life"] = json!({ "objection": { "ends": { "at": day, "then": "said" } } });
+        plain["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "when": { "people": 5 }, "says": "Once there are five of us.", "blocks": stage_blocks }]);
+        assert!(rules(&plain).is_err());
     }
     let document = with(json!({
         "needed.remove_member": { "ends": { "at": day, "then": 1 } },
         "objection": { "ends": { "at": day + DAY_MS, "then": "said" } },
-        "join": { "ends": { "at": day, "then": "gone" } },
+        "needed.give_role": { "ends": { "at": day, "then": 2 } },
     }));
     let records = signed(&document, &[&SAM, &DANA, &ERIN]);
     let start = found(&document, &records, &NoRecords).expect("the team is founded");
@@ -3765,9 +3778,9 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
     }
     // A day added, moved or taken out is never only taking powers away.
     {
-        let (plain, _) = rules(&with(json!({ "join": { "ends": { "at": day, "then": "gone" } } }))).unwrap();
-        let (moved, _) = rules(&with(json!({ "join": { "ends": { "at": day + DAY_MS, "then": "gone" } } }))).unwrap();
-        let mut none = with(json!({ "join": { "ends": { "at": day, "then": "gone" } } }));
+        let (plain, _) = rules(&with(json!({ "objection": { "ends": { "at": day, "then": "said" } } }))).unwrap();
+        let (moved, _) = rules(&with(json!({ "objection": { "ends": { "at": day + DAY_MS, "then": "said" } } }))).unwrap();
+        let mut none = with(json!({ "objection": { "ends": { "at": day, "then": "said" } } }));
         none["blocks"][2]["custom"].as_object_mut().unwrap().remove("life");
         let (none, _) = rules(&none).unwrap();
         assert!(plain.tightened_by(&plain.clone()) && !plain.tightened_by(&moved) && !plain.tightened_by(&none) && !none.tightened_by(&plain));
@@ -3778,9 +3791,9 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
     assert!(go(&start, &early).unwrap_err().contains("time has not been found"));
     let seals = vec![(early.hash(), day - 1)];
     assert!(apply(&start, &early, &NoRecords, &sealed_at(&seals)).unwrap_err().contains("has not come"));
-    let stale = change(&start, Act::Ended { rule: "join".into(), agreement: "0".repeat(64) }, &ERIN, &[&ERIN], &ERIN);
+    let stale = change(&start, Act::Ended { rule: "objection".into(), agreement: "0".repeat(64) }, &ERIN, &[&ERIN], &ERIN);
     assert!(apply(&start, &stale, &NoRecords, &|_| Some(day)).unwrap_err().contains("another version"));
-    assert!(apply(&start, &change(&start, ended("join"), &NED, &[&NED], &NED), &NoRecords, &|_| Some(day)).is_err());
+    assert!(apply(&start, &change(&start, ended("objection"), &NED, &[&NED], &NED), &NoRecords, &|_| Some(day)).is_err());
     assert!(apply(&start, &change(&start, ended("needed.add_member"), &ERIN, &[&ERIN], &ERIN), &NoRecords, &|_| Some(day)).unwrap_err().contains("no day"));
     // On the day, anyone in the team says so, alone: the count is what the agreement said it would be.
     let seals = vec![(early.hash(), day)];
@@ -3792,8 +3805,21 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
     // Not twice.
     assert!(apply(&after, &change(&after, ended("needed.remove_member"), &SAM, &[&SAM], &SAM), &NoRecords, &|_| Some(day)).unwrap_err().contains("come already"));
     // The other two end each by itself, in either order, and neither undoes the first.
-    let join = apply(&after, &change(&after, ended("join"), &SAM, &[&SAM], &SAM), &NoRecords, &|_| Some(day)).unwrap();
-    assert_eq!((join.rules.join.clone(), join.rules.needed(May::RemoveMember), join.rules.objection), (None, Some(format::Needed::Count(1)), Objection::Holds { notice_days: 2, holds_days: 7 }));
+    let join = apply(&after, &change(&after, ended("needed.give_role"), &SAM, &[&SAM], &SAM), &NoRecords, &|_| Some(day)).unwrap();
+    assert_eq!((join.rules.needed(May::GiveRole), join.rules.needed(May::RemoveMember), join.rules.objection), (Some(format::Needed::Count(2)), Some(format::Needed::Count(1)), Objection::Holds { notice_days: 2, holds_days: 7 }));
+    // In the other order the two come to the same rules.
+    {
+        let first = apply(&start, &change(&start, ended("needed.give_role"), &SAM, &[&SAM], &SAM), &NoRecords, &|_| Some(day)).unwrap();
+        let both = apply(&first, &change(&first, ended("needed.remove_member"), &SAM, &[&SAM], &SAM), &NoRecords, &|_| Some(day)).unwrap();
+        assert_eq!(both.rules, join.rules);
+        // Written out and read again, the rules after an end are the same rules.
+        let mut again = document.clone();
+        for (at, block) in both.rules.blocks(&|_, _| "As set out here.".into()).into_iter().enumerate() {
+            again["blocks"][at + 1] = block;
+        }
+        let (read, _) = crate::rules::rules(&again).unwrap();
+        assert_eq!((read.life.clone(), read.needed(May::GiveRole), read.needed(May::RemoveMember)), (both.rules.life.clone(), both.rules.needed(May::GiveRole), both.rules.needed(May::RemoveMember)));
+    }
     assert!(apply(&join, &change(&join, ended("objection"), &SAM, &[&SAM], &SAM), &NoRecords, &|_| Some(day)).unwrap_err().contains("has not come"));
     let all = apply(&join, &change(&join, ended("objection"), &SAM, &[&SAM], &SAM), &NoRecords, &|_| Some(day + DAY_MS)).unwrap();
     assert_eq!(all.rules.objection, Objection::Said);
@@ -3809,10 +3835,12 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
     assert!(changed.rules_ended.is_empty() && changed.rules.needed(May::RemoveMember) == Some(format::Needed::All));
     // A change that stops while someone objects is not what a rule becomes where someone could not be removed.
     {
-        let mut document = agreement(&[&SAM], &[&ERIN], json!({ "life": { "objection": { "ends": { "at": day, "then": { "notice_days": 2, "stops": true } } } } }));
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({ "pause": { "ais": "every_person", "tools": "every_person" }, "life": { "objection": { "ends": { "at": day, "then": { "notice_days": 2, "stops": true } } } } }));
+        assert!(rules(&document).is_ok(), "{:?}", rules(&document).err());
         document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "read", "contribute", "app:x:y"]);
         with_says(&mut document);
-        assert!(rules(&document).is_err());
+        let problems = rules(&document).unwrap_err();
+        assert!(problems.iter().any(|problem| problem.at == "who_may.life.objection"), "{problems:?}");
     }
 }
 
@@ -3820,19 +3848,24 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
 fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
     let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "change_agreement": "all" }, "life": { "agreement": { "another_look": { "from": "every_person", "needed": "more_than_half" } } } }));
     let look = start.rules.another_look().expect("the agreement takes asks");
-    assert_eq!((look.from.clone(), look.needed), (None, format::Needed::Share(format::Share::parse("more_than_half").unwrap())));
+    assert_eq!((look.from.clone(), look.needed), (None, crate::rules::Asking::Needed(format::Needed::Share(format::Share::parse("more_than_half").unwrap()))));
     assert_eq!(start.may_ask_again().len(), 4);
     assert_eq!(start.asking_again("agreement"), (Vec::new(), 3));
     let ask = || Act::AskAgain { rule: "agreement".into(), agreement: String::new() };
     let looked = || Act::Looked { rule: "agreement".into(), agreement: String::new() };
     // Nothing to answer yet.
-    assert!(go(&start, &change(&start, looked(), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("Nobody has asked"));
+    assert!(go(&start, &change(&start, looked(), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("Not enough people have asked"));
     // Each person asks once, alone; nobody else asks for them, and a stranger does not ask.
     let one = go(&start, &change(&start, ask(), &ERIN, &[&ERIN], &ERIN)).unwrap();
     assert_eq!(one.asking_again("agreement"), (vec![did(&ERIN).leak() as &str], 3));
     assert!(one.to_look.is_empty());
     assert!(go(&one, &change(&one, ask(), &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("asked already"));
     assert!(go(&one, &change(&one, ask(), &[9u8; 32], &[&[9u8; 32]], &[9u8; 32])).is_err());
+    // Nobody asks for someone else: an ask is its proposer's, whoever signs it.
+    let for_ned = go(&one, &change(&one, ask(), &SAM, &[&SAM, &NED], &SAM)).unwrap();
+    assert_eq!(for_ned.look_asks.iter().map(|(_, who)| who.clone()).collect::<Vec<_>>(), vec![did(&ERIN), did(&SAM)]);
+    // Before enough have asked there is nothing to answer.
+    assert!(go(&one, &change(&one, looked(), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("Not enough people have asked"));
     assert!(go(&one, &change(&one, Act::AskAgain { rule: "needed.add_member".into(), agreement: String::new() }, &NED, &[&NED], &NED)).unwrap_err().contains("does not say"));
     assert!(go(&one, &change(&one, Act::AskAgain { rule: "agreement".into(), agreement: "0".repeat(64) }, &NED, &[&NED], &NED)).unwrap_err().contains("another version"));
     let two = go(&one, &change(&one, ask(), &NED, &[&NED], &NED)).unwrap();
@@ -3852,6 +3885,9 @@ fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
     let left = go(&three, &change(&three, Act::Leave, &NED, &[&NED], &NED)).unwrap();
     assert_eq!(left.asking_again("agreement").0.len(), 2);
     assert_eq!(left.to_look.len(), 1);
+    // Two of four asking is not more than half; when one of the others leaves, two of three is, and it is marked then.
+    let fewer = go(&two, &change(&two, Act::Leave, &DANA, &[&DANA], &DANA)).unwrap();
+    assert_eq!((fewer.asking_again("agreement").0.len(), fewer.asking_again("agreement").1, fewer.to_look.len()), (2, 2, 1));
     // A new agreement answers what was asked of the old one.
     let mut next = document.clone();
     next["replaces"] = json!(three.rules.hash);
@@ -3862,6 +3898,43 @@ fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
     let (_, _, by_role) = team(&[&SAM], &[&ERIN, &NED], json!({ "life": { "agreement": { "another_look": { "from": "member", "needed": 2 } } } }));
     assert_eq!(by_role.may_ask_again().len(), 2);
     assert!(go(&by_role, &change(&by_role, ask(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("does not count you"));
+    let first = go(&by_role, &change(&by_role, ask(), &ERIN, &[&ERIN], &ERIN)).unwrap();
+    assert!(first.to_look.is_empty());
+    assert_eq!(go(&first, &change(&first, ask(), &NED, &[&NED], &NED)).unwrap().to_look.len(), 1);
+    // One in ten of the people who may ask, rounded up, and never nobody.
+    {
+        use crate::rules::Asking;
+        assert_eq!([1, 9, 10, 11, 20, 21, 500].map(|people| Asking::OneIn(10).of(people)), [1, 1, 1, 2, 2, 3, 50]);
+        assert_eq!((Asking::OneIn(10).of(0), Asking::Needed(format::Needed::Count(3)).of(1), Asking::Needed(format::Needed::All).of(4)), (1, 1, 4));
+        let (written, _, tenth) = team(&[&SAM], &[&ERIN, &NED], json!({ "life": { "agreement": { "another_look": { "from": "every_person", "one_in": 10 } } } }));
+        assert_eq!(tenth.rules.another_look().unwrap().needed, Asking::OneIn(10));
+        let mut again = written.clone();
+        for (at, block) in tenth.rules.blocks(&|_, _| "As set out here.".into()).into_iter().enumerate() {
+            again["blocks"][at + 1] = block;
+        }
+        assert_eq!(crate::rules::rules(&again).unwrap().0.life, tenth.rules.life);
+        assert_eq!(go(&tenth, &change(&tenth, ask(), &NED, &[&NED], &NED)).unwrap().to_look.len(), 1);
+        for bad in [json!({ "from": "every_person", "one_in": 1 }), json!({ "from": "every_person", "one_in": 101 }), json!({ "from": "every_person", "one_in": 10, "needed": 2 })] {
+            assert!(rules(&agreement(&[&SAM], &[&ERIN], json!({ "life": { "agreement": { "another_look": bad } } }))).is_err());
+        }
+    }
+    // Where a new agreement takes every person's signature, so does saying it was looked at.
+    {
+        let (_, _, every) = team(&[&SAM], &[&ERIN], json!({ "a_new_agreement_needs": "every_person", "life": { "agreement": { "another_look": { "from": "every_person", "needed": 1 } } } }));
+        let asked = go(&every, &change(&every, ask(), &ERIN, &[&ERIN], &ERIN)).unwrap();
+        assert!(go(&asked, &change(&asked, looked(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("every person's signature"));
+        assert!(go(&asked, &change(&asked, looked(), &SAM, &[&SAM, &ERIN], &SAM)).is_ok());
+    }
+    // A change of name alone, passed by its own count, does not put the asks aside.
+    {
+        let (written, _, named) = team(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "name": 1, "change_agreement": "all" }, "life": { "agreement": { "another_look": { "from": "every_person", "needed": 1 } } } }));
+        let asked = go(&named, &change(&named, ask(), &ERIN, &[&ERIN], &ERIN)).unwrap();
+        let mut renamed = written.clone();
+        renamed["replaces"] = json!(asked.rules.hash);
+        renamed["title"] = json!("Acme Two");
+        let after = go(&asked, &change(&asked, Act::ChangeAgreement { document: renamed }, &SAM, &[&SAM], &SAM)).expect("one owner renames it");
+        assert_eq!((after.look_asks.len(), after.to_look.len()), (1, 1));
+    }
     // An agreement that says nothing of it takes no ask.
     let (_, _, plain) = team(&[&SAM], &[&ERIN], json!({}));
     assert!(go(&plain, &change(&plain, ask(), &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("does not say"));
@@ -3870,4 +3943,22 @@ fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
         let proposal = Proposal { team: start.team.clone(), act, by: did(&SAM), at: T0, open_until: None, note: None, using: None, rests_on: None };
         assert_eq!(Proposal::from_value(&proposal.to_value()).unwrap(), proposal);
     }
+}
+
+#[test]
+fn a_change_shown_before_the_showing_rule_changes_is_shown_again_under_the_rule_as_it_is() {
+    let day = T0 + 30 * DAY_MS;
+    // Nothing is shown first until the day; from then a change is shown for 2 days and stops while someone objects.
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({ "life": { "objection": { "ends": { "at": day, "then": { "notice_days": 2, "stops": true } } } } }));
+    assert_eq!(start.rules.objection, Objection::Said);
+    let invite = Proposal { team: start.team.clone(), act: named(&start, add(&NED, "member")), by: did(&SAM), at: T0 + 5000, open_until: None, note: None, using: None, rests_on: None };
+    // Shown long before the day, when nobody could object.
+    let shown = apply(&start, &open(&start, &invite, &SAM), &NoRecords, &|_| Some(T0 + 6000)).unwrap();
+    assert_eq!(shown.shown.len(), 1);
+    let ended = apply(&shown, &change(&shown, Act::Ended { rule: "objection".into(), agreement: String::new() }, &SAM, &[&SAM], &SAM), &NoRecords, &|_| Some(day)).unwrap();
+    assert_eq!(ended.rules.objection, Objection::Stops { notice_days: 2 });
+    // The old showing does not count for the new rule: the change is not made on the strength of it.
+    assert!(ended.shown.is_empty());
+    let why = apply(&ended, &placed(&ended, &invite, &[&SAM, &NED], &SAM), &NoRecords, &|_| Some(day + 1000)).unwrap_err();
+    assert!(why.contains("has not been shown"), "{why}");
 }
