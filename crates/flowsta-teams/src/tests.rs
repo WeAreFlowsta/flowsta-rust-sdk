@@ -3924,6 +3924,11 @@ fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
         let asked = go(&every, &change(&every, ask(), &ERIN, &[&ERIN], &ERIN)).unwrap();
         assert!(go(&asked, &change(&asked, looked(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("every person's signature"));
         assert!(go(&asked, &change(&asked, looked(), &SAM, &[&SAM, &ERIN], &SAM)).is_ok());
+        // And the member who cannot change the agreement is named as one who must sign.
+        let hashed = Act::Looked { rule: "agreement".into(), agreement: asked.rules.hash.clone() };
+        let waiting = asked.progress(&hashed, &[did(&SAM)]);
+        assert_eq!((waiting.must_sign.clone(), waiting.complete()), (vec![did(&ERIN)], false));
+        assert!(asked.progress(&hashed, &[did(&SAM), did(&ERIN)]).complete());
     }
     // A change of name alone, passed by its own count, does not put the asks aside.
     {

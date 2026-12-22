@@ -1017,6 +1017,12 @@ impl State {
             let must_sign = self.everyone_for_a_new_agreement(document, agreed);
             return Progress { have, needed, could_sign: could_sign.into_iter().filter(|did| !must_sign.contains(did)).collect(), must_sign, one_must_sign: Vec::new() };
         }
+        // Saying the agreement was looked at again and stays takes what a
+        // new version of it would: every person, where the agreement says so.
+        if matches!(act, Act::Looked { .. }) && self.rules.a_new_agreement_needs_everyone {
+            let must_sign: Vec<String> = self.members.iter().filter(|member| member.kind == Kind::Person && !agreed.contains(&member.did)).map(|member| member.did.clone()).collect();
+            return Progress { have, needed, could_sign: could_sign.into_iter().filter(|did| !must_sign.contains(did)).collect(), must_sign, one_must_sign: Vec::new() };
+        }
         let one_of: Vec<String> = match act {
             Act::Add { kind: Kind::Ai, answers_to: None, answers_to_role: Some(role), .. } => self.role_holders(role).iter().map(|m| m.did.clone()).collect(),
             _ => Vec::new(),
