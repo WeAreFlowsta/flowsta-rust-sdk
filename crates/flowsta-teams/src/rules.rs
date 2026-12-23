@@ -379,6 +379,69 @@ pub struct Term {
     pub lapses: bool,
 }
 
+/// The most rules of one agreement that carry a life of their own.
+pub const MAX_LIFE: usize = 8;
+/// What stands for the agreement as a whole where a rule is named.
+pub const WHOLE: &str = "agreement";
+const LIFE_SHAPE: &str = "{\"<a rule>\": {\"ends\": {\"at\": a moment in milliseconds since 1970, \"then\": what the rule is from then on}}} for a rule that holds until a day (\"needed.<a kind of change>\" with a count, \"objection\" with what who_may.objection takes or \"said\"), and {\"agreement\": {\"another_look\": {\"from\": \"every_person\" or a role, \"needed\": a whole number from 1, \"all\" or a share} or {\"from\": ..., \"one_in\": a whole number from 2 to 100}}} for how many people asking has the agreement looked at again";
+
+/// What a rule is from the day its time ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// A count (`needed.<kind>`).
+    Needed(Needed),
+    /// Whether a change is shown to the team first (`objection`).
+    Objection(Objection),
+}
+
+/// A rule that holds until a moment, and what it is after
+/// (`who_may.custom.life.<rule>.ends`). It ends when someone in the team
+/// places [`crate::Act::Ended`] after that moment by the network's time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct End {
+    pub at: u64,
+    pub then: Then,
+}
+
+/// How many people asking has the agreement looked at again
+/// (`who_may.custom.life.agreement.another_look`). Asking changes no
+/// rule and forces nothing: the agreement is marked, and those who may
+/// change it say they looked ([`crate::Act::Looked`]) or change it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Look {
+    /// The role whose holders may ask. `None`: every person in the team.
+    pub from: Option<String>,
+    pub needed: Asking,
+}
+
+/// How many of the people who may ask it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asking {
+    /// A number, all of them, or a share (`"needed"`).
+    Needed(Needed),
+    /// One in this many of them, rounded up (`"one_in"`): 10 is one tenth.
+    OneIn(u32),
+}
+
+impl Asking {
+    /// How many of `people` this is: never more than there are, and never
+    /// none while there is someone to ask.
+    pub fn of(self, people: usize) -> usize {
+        let asked = match self {
+            Asking::Needed(needed) => needed.of(people),
+            Asking::OneIn(parts) => people.div_ceil(parts.max(1) as usize),
+        };
+        asked.min(people).max(1)
+    }
+}
+
+/// The life one rule of an agreement has of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Life {
+    pub ends: Option<End>,
+    pub another_look: Option<Look>,
+}
+
 /// A team's rules, as one version of its agreement states them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
@@ -410,6 +473,10 @@ pub struct Rules {
     /// may add members. It lowers no count: letting someone in is adding
     /// a member, counted as the agreement counts that.
     pub join: Option<Vec<String>>,
+    /// The rules that hold until a day, and how many people asking has
+    /// the agreement looked at again, sorted by rule
+    /// (`who_may.custom.life`). Empty when the agreement states neither.
+    pub life: Vec<(String, Life)>,
     /// The powers of apps' own each role holds ([`is_app_power`]).
     pub app_powers: Vec<(String, Vec<String>)>,
     /// The app powers the agreement lets an AI member hold. None unless
@@ -519,6 +586,36 @@ impl Rules {
     /// decided by count.
     pub fn needed(&self, may: May) -> Option<Needed> {
         self.needed.iter().find(|(key, _)| key == may.as_str()).map(|(_, needed)| *needed)
+    }
+
+    /// The life a rule has of its own, when the agreement states one.
+    pub fn life_of(&self, rule: &str) -> Option<&Life> {
+        self.life.iter().find(|(name, _)| name == rule).map(|(_, life)| life)
+    }
+
+    /// How many people asking has the agreement looked at again, when it says.
+    pub fn another_look(&self) -> Option<&Look> {
+        self.life_of(WHOLE).and_then(|life| life.another_look.as_ref())
+    }
+
+    /// These rules once the time of `rule` has ended: the rule is what
+    /// the agreement says it is from then on, and no longer has an end.
+    /// `None` when the agreement states no end for it.
+    pub fn after_end(&self, rule: &str) -> Option<Rules> {
+        let end = self.life_of(rule)?.ends?;
+        let mut after = self.clone();
+        match (rule.strip_prefix("needed."), end.then) {
+            (Some(kind), Then::Needed(then)) => after.needed.iter_mut().find(|(have, _)| have == kind)?.1 = then,
+            (None, Then::Objection(then)) if rule == "objection" => after.objection = then,
+            _ => return None,
+        }
+        for (name, life) in after.life.iter_mut() {
+            if name == rule {
+                life.ends = None;
+            }
+        }
+        after.life.retain(|(_, life)| life.ends.is_some() || life.another_look.is_some());
+        Some(after)
     }
 
     /// How many must sign a change of agreement that only takes powers
@@ -633,6 +730,9 @@ impl Rules {
             && self.needed_to_name() == new.needed_to_name()
             // A term added, lengthened, shortened or taken out is not only taking powers away.
             && self.terms == new.terms
+            // Nor is a day a rule ends on, or how many asking has the
+            // agreement looked at again, added, moved or taken out.
+            && self.life == new.life
             // Adding it hands every person a say they did not have, and
             // taking it out takes one away: neither only takes powers away.
             && self.a_new_agreement_needs_everyone == new.a_new_agreement_needs_everyone
@@ -785,6 +885,28 @@ fn counted_in_words(may: May) -> &'static str {
     }
 }
 
+/// What `who_may.custom.objection` states, or `"said"` for nothing shown first.
+fn objection_of(value: &Value) -> Option<Objection> {
+    if value.as_str() == Some("said") {
+        return Some(Objection::Said);
+    }
+    let choice = value.as_object().filter(|choice| choice.keys().all(|key| ["notice_days", "holds_days", "stops"].contains(&key.as_str())))?;
+    let within = |key: &str| choice.get(key).and_then(Value::as_u64).filter(|days| (1..=MAX_SHOWN_DAYS).contains(days)).map(|days| days as u32);
+    match (within("notice_days"), choice.get("holds_days"), choice.get("stops")) {
+        (Some(notice_days), Some(_), None) => within("holds_days").filter(|holds| *holds >= notice_days).map(|holds_days| Objection::Holds { notice_days, holds_days }),
+        (Some(notice_days), None, Some(Value::Bool(true))) => Some(Objection::Stops { notice_days }),
+        _ => None,
+    }
+}
+
+fn objection_value(objection: Objection) -> Value {
+    match objection {
+        Objection::Said => Value::from("said"),
+        Objection::Holds { notice_days, holds_days } => serde_json::json!({ "notice_days": notice_days, "holds_days": holds_days }),
+        Objection::Stops { notice_days } => serde_json::json!({ "notice_days": notice_days, "stops": true }),
+    }
+}
+
 fn needed_of(value: &Value) -> Option<Needed> {
     match value {
         Value::String(all) if all == "all" => Some(Needed::All),
@@ -882,6 +1004,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut is_a: Option<String> = None;
     let mut terms_written: Option<(Value, String)> = None;
     let mut join_written: Option<(Value, String)> = None;
+    let mut life_written: Option<(Value, String)> = None;
     let mut terms: Vec<(String, Term)> = Vec::new();
     let mut later_written: Option<(Value, String)> = None;
     let mut hows: Vec<(String, String, How)> = Vec::new();
@@ -994,7 +1117,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "objection", "pause", "how", "limits", "later", "join"], &mut problems);
+                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "objection", "pause", "how", "limits", "later", "join", "life"], &mut problems);
+                        if let Some(stated) = custom.get("life") {
+                            life_written = Some((stated.clone(), format!("{at}.life")));
+                        }
                         if let Some(stated) = custom.get("join") {
                             join_written = Some((stated.clone(), format!("{at}.join")));
                         }
@@ -1283,6 +1409,79 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         }
     }
 
+    // The life rules have of their own, read once every rule is known.
+    // A rule that ends names a rule the agreement states, and what it is
+    // afterwards is something that rule could be and is not already.
+    let mut life: Vec<(String, Life)> = Vec::new();
+    if let Some((stated, at)) = &life_written {
+        match stated.as_object().filter(|by_rule| (1..=MAX_LIFE).contains(&by_rule.len())) {
+            None => say(&mut problems, at, format!("must be an object of {MAX_LIFE} rules at most: {LIFE_SHAPE}.")),
+            Some(by_rule) => {
+                for (rule, entry) in by_rule {
+                    let at = format!("{at}.{rule}");
+                    let Some(entry) = entry.as_object().filter(|entry| !entry.is_empty() && entry.keys().all(|key| ["ends", "another_look"].contains(&key.as_str()))) else {
+                        say(&mut problems, &at, format!("must be {LIFE_SHAPE}."));
+                        continue;
+                    };
+                    let mut read = Life::default();
+                    let mut holds = true;
+                    if let Some(ends) = entry.get("ends") {
+                        let moment = ends.as_object().filter(|ends| ends.len() == 2).and_then(|ends| Some((ends.get("at")?.as_u64().filter(|at| (MIN_TERM_MOMENT..=MAX_MOMENT).contains(at))?, ends.get("then")?)));
+                        let then = moment.and_then(|(_, then)| {
+                            if let Some(kind) = rule.strip_prefix("needed.") {
+                                // Only a count the agreement states ends, and it goes to another count.
+                                let now = needed.iter().find(|(have, _)| have == kind).map(|(_, now)| *now)?;
+                                needed_of(then).filter(|then| *then != now).map(Then::Needed)
+                            } else if rule == "objection" {
+                                objection_of(then).filter(|then| *then != objection).map(Then::Objection)
+                            } else {
+                                None
+                            }
+                        });
+                        match (moment, then) {
+                            (Some((at, _)), Some(then)) => read.ends = Some(End { at, then }),
+                            _ => {
+                                holds = false;
+                                say(&mut problems, format!("{at}.ends"), format!("does not read. It names a rule this agreement states, a moment, and what the rule is from then on, which is not what it is now: {LIFE_SHAPE}."));
+                            }
+                        }
+                    }
+                    if let Some(look) = entry.get("another_look") {
+                        let asked = look.as_object().filter(|look| look.len() == 2 && rule == WHOLE).and_then(|look| {
+                            let from = match look.get("from")?.as_str()? {
+                                "every_person" => None,
+                                role => Some(roles.iter().find(|(name, _)| name == role)?.0.clone()),
+                            };
+                            let needed = match (look.get("needed"), look.get("one_in")) {
+                                (Some(needed), None) => Asking::Needed(needed_of(needed)?),
+                                (None, Some(parts)) => Asking::OneIn(parts.as_u64().filter(|parts| (2..=100).contains(parts))? as u32),
+                                _ => return None,
+                            };
+                            Some(Look { from, needed })
+                        });
+                        match asked {
+                            Some(look) => read.another_look = Some(look),
+                            None => {
+                                holds = false;
+                                say(&mut problems, format!("{at}.another_look"), format!("does not read. It is stated for the agreement as a whole, from \"every_person\" or a role the agreement has: {LIFE_SHAPE}."));
+                            }
+                        }
+                    }
+                    if holds {
+                        life.push((rule.clone(), read));
+                    }
+                }
+            }
+        }
+        // A stage brings a whole set of rules with it, and a rule that
+        // ends changes one: an agreement states one or the other.
+        if later_written.is_some() && !life.is_empty() {
+            say(&mut problems, at, "is stated in an agreement that also has later stages. A stage brings a whole set of rules, and a rule's own life changes one: an agreement has one or the other.");
+            life.clear();
+        }
+    }
+    life.sort_by(|a, b| a.0.cmp(&b.0));
+
     // Nothing is left unsaid. Each answer the agreement does not give is a
     // problem of its own, saying where it goes and what to write.
     let place = |block: &str, key: &str| match where_is.iter().find(|(kind, _)| *kind == block) {
@@ -1440,13 +1639,16 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
     }
     if matches!(rules.objection, Objection::Stops { .. }) && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.objection".into(), says: STOPS_NOT_REMOVABLE.into() }]);
+    }
+    if rules.life.iter().any(|(_, life)| matches!(life.ends, Some(End { then: Then::Objection(Objection::Stops { .. }), .. }))) && !rules.everyone_can_be_removed() {
+        return Err(vec![Problem { at: "who_may.life.objection".into(), says: STOPS_NOT_REMOVABLE.into() }]);
     }
     if let Some((stages, at)) = later_written {
         let mut problems = Vec::new();
@@ -1472,6 +1674,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 say(&mut problems, format!("{at}[{n}].when.from"), "is not after the date of a stage listed before it. List the stages in the order they come.");
                             } else if matches!(stage.when, When::People(count) if listed.iter().any(|earlier| matches!(earlier.when, When::People(before) if before >= count))) {
                                 say(&mut problems, format!("{at}[{n}].when.people"), "is not more than the number of a stage listed before it. List the stages in the order they come.");
+                            } else if !stage.then.life.is_empty() {
+                                say(&mut problems, format!("{at}[{n}]"), "states a life for a rule (who_may.custom.life). A stage brings a whole set of rules and states none.");
                             } else {
                                 rules.later.push(stage);
                             }
@@ -1734,6 +1938,30 @@ impl Rules {
         );
         if let Some(let_in) = &self.join {
             who_may.insert("join".into(), serde_json::json!({ "by_link": true, "let_in": let_in }));
+        }
+        if !self.life.is_empty() {
+            let written = |life: &Life| {
+                let mut entry = Map::new();
+                if let Some(ends) = &life.ends {
+                    let then = match ends.then {
+                        Then::Needed(needed) => needed_value(needed),
+                        Then::Objection(objection) => objection_value(objection),
+                    };
+                    entry.insert("ends".into(), serde_json::json!({ "at": ends.at, "then": then }));
+                }
+                if let Some(look) = &life.another_look {
+                    let from = look.from.as_deref().unwrap_or("every_person");
+                    entry.insert(
+                        "another_look".into(),
+                        match look.needed {
+                            Asking::Needed(needed) => serde_json::json!({ "from": from, "needed": needed_value(needed) }),
+                            Asking::OneIn(parts) => serde_json::json!({ "from": from, "one_in": parts }),
+                        },
+                    );
+                }
+                Value::Object(entry)
+            };
+            who_may.insert("life".into(), Value::Object(self.life.iter().map(|(rule, life)| (rule.clone(), written(life))).collect()));
         }
         match self.objection {
             Objection::Said => {}

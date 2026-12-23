@@ -226,6 +226,40 @@
             "every_person"
           ]
         },
+        "life": {
+          "description": "Optional. The life rules have of their own, keyed by rule, eight at most, and not in an agreement that has later stages. A rule that holds until a day: {\"ends\": {\"at\": a moment in milliseconds since 1970, \"then\": what the rule is from then on}}, for \"needed.<a kind of change>\" (then: a count) and \"objection\" (then: what objection takes, or \"said\"). The rule changes when a person in the team places the change \"ended\" after that moment by the network's time; until then it holds, and a change shown to the team before the showing rule changed is shown again. How many people asking has the agreement looked at again: {\"agreement\": {\"another_look\": {\"from\": \"every_person\" or a role, \"needed\": a count}}}, or with \"one_in\": 10 in place of needed for one in ten of them, rounded up. Asking changes no rule: once enough ask, the agreement is marked, and those who may change it say they looked, counted as changing it is, or change it. Adding, moving or taking out any of these is never a change that only takes powers away.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 8,
+          "additionalProperties": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "ends": {
+                "type": "object",
+                "required": ["at", "then"],
+                "additionalProperties": false,
+                "properties": {
+                  "at": { "type": "integer", "minimum": 1000000000000 },
+                  "then": {}
+                }
+              },
+              "another_look": {
+                "type": "object",
+                "required": ["from"],
+                "minProperties": 2,
+                "maxProperties": 2,
+                "additionalProperties": false,
+                "properties": {
+                  "from": { "type": "string" },
+                  "needed": {},
+                  "one_in": { "type": "integer", "minimum": 2, "maximum": 100 }
+                }
+              }
+            }
+          }
+        },
         "join": {
           "description": "Optional. It says whose job it is to answer a person who asks to join through a link the team gave out: a holder of one of the roles in let_in. Left out, the agreement names nobody for it, and a program may show such an ask to whoever may add members. Every role named must be one the agreement has and one that may add members. It lowers no count and gives no power: letting someone in is adding a member, signed by the person joining and counted as the agreement counts adding a member, and it is shown to the team first where the agreement says changes are. A later stage states it again or it no longer holds from that stage on.",
           "type": "object",

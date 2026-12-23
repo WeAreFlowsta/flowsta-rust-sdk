@@ -135,6 +135,19 @@ pub struct State {
     /// The objections that stand: each a shown change's hash and the
     /// person who objects.
     pub objections: Vec<(String, String)>,
+    /// The rules whose day has come since this version of the agreement
+    /// began, each with the hash of the change that said so. Their
+    /// values in [`State::rules`] are the ones the agreement gives for
+    /// afterwards.
+    pub rules_ended: Vec<(String, String)>,
+    /// Who asks that the agreement be looked at again: what is asked
+    /// about and the person, in the order they asked. An ask counts while
+    /// its author is a person in the team who may ask
+    /// ([`State::asking_again`]).
+    pub look_asks: Vec<(String, String)>,
+    /// What is marked to be looked at again, with the hash of the ask
+    /// that made it enough. Cleared by [`Act::Looked`] or a new agreement.
+    pub to_look: Vec<(String, String)>,
     /// Each role each member holds, with the change that gave it: the
     /// time a role is held for is counted from the network's time for
     /// that change ([`State::term_ends`]).
@@ -231,6 +244,26 @@ impl State {
     /// never one of them.
     pub fn holders(&self, may: May) -> Vec<&Member> {
         self.members.iter().filter(|m| m.kind == Kind::Person && m.roles.iter().any(|role| self.rules.may(role).contains(&may))).collect()
+    }
+
+    /// The people who may ask that the agreement be looked at again, as
+    /// it says: every person, or the holders of one role. Empty when the
+    /// agreement does not take such asks.
+    pub fn may_ask_again(&self) -> Vec<&Member> {
+        match self.rules.another_look() {
+            None => Vec::new(),
+            Some(look) => self.members.iter().filter(|m| m.kind == Kind::Person && look.from.as_ref().is_none_or(|role| m.roles.contains(role))).collect(),
+        }
+    }
+
+    /// The asks for another look that count as the team stands: the
+    /// people asking who are still among those who may, and how many of
+    /// them it takes.
+    pub fn asking_again(&self, rule: &str) -> (Vec<&str>, usize) {
+        let may = self.may_ask_again();
+        let asking: Vec<&str> = self.look_asks.iter().filter(|(about, who)| about == rule && may.iter().any(|m| m.did == *who)).map(|(_, who)| who.as_str()).collect();
+        let needed = self.rules.another_look().map_or(0, |look| look.needed.of(may.len()));
+        (asking, needed)
     }
 
     /// The people who hold this role.
@@ -892,6 +925,9 @@ impl State {
                 Ask { needed: stated(needed), ..plain(May::ChangeAgreement) }
             }
             Act::EndTeam => plain(May::EndTeam),
+            // Saying the agreement was looked at again and stays is
+            // counted as changing it is.
+            Act::Looked { .. } => plain(May::ChangeAgreement),
             Act::SignFor { .. } => plain(May::Sign),
             // Replacing someone who cannot act, where the others do it,
             // is counted as removing them is.
@@ -981,6 +1017,12 @@ impl State {
             let must_sign = self.everyone_for_a_new_agreement(document, agreed);
             return Progress { have, needed, could_sign: could_sign.into_iter().filter(|did| !must_sign.contains(did)).collect(), must_sign, one_must_sign: Vec::new() };
         }
+        // Saying the agreement was looked at again and stays takes what a
+        // new version of it would: every person, where the agreement says so.
+        if matches!(act, Act::Looked { .. }) && self.rules.a_new_agreement_needs_everyone {
+            let must_sign: Vec<String> = self.members.iter().filter(|member| member.kind == Kind::Person && !agreed.contains(&member.did)).map(|member| member.did.clone()).collect();
+            return Progress { have, needed, could_sign: could_sign.into_iter().filter(|did| !must_sign.contains(did)).collect(), must_sign, one_must_sign: Vec::new() };
+        }
         let one_of: Vec<String> = match act {
             Act::Add { kind: Kind::Ai, answers_to: None, answers_to_role: Some(role), .. } => self.role_holders(role).iter().map(|m| m.did.clone()).collect(),
             _ => Vec::new(),
@@ -1027,7 +1069,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     let at = state.team.clone();
     let mut state = state.settled(&at);
     state.note_held(None, &at);
@@ -1690,6 +1732,56 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             next.objections.retain(|(to, who)| !(to == proposal && who == by));
         }
+        Act::Ended { rule, agreement } => {
+            if *agreement != rules.hash {
+                return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
+            }
+            let Some(end) = rules.life_of(rule).and_then(|life| life.ends) else {
+                return Err(if state.rules_ended.iter().any(|(ended, _)| ended == rule) { "That rule's day has come already." } else { "The team's agreement gives that rule no day it holds until." }.into());
+            };
+            let Some(now) = sealed(&entry.hash()) else {
+                return Err("A date is read from the network's time for the change that says it has come, and that time has not been found.".into());
+            };
+            if now < end.at {
+                return Err("That day has not come.".into());
+            }
+            next.rules = rules.after_end(rule).ok_or("The rule could not be read as it is after its day.")?;
+            next.rules_ended.push((rule.clone(), entry.hash()));
+            // What was shown under the rule as it was is shown again under
+            // the rule as it is: its days begin anew, as with a new agreement.
+            if rule == "objection" {
+                next.show_again();
+            }
+        }
+        Act::AskAgain { rule, agreement } => {
+            if *agreement != rules.hash {
+                return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
+            }
+            if rules.another_look().is_none() || rule != crate::rules::WHOLE {
+                return Err("The team's agreement does not say that people can ask for it to be looked at again.".into());
+            }
+            if !state.may_ask_again().iter().any(|member| member.did == by) {
+                return Err("The team's agreement does not count you among the people who can ask for another look.".into());
+            }
+            if state.look_asks.iter().any(|(about, who)| about == rule && who == by) {
+                return Err("You have asked already.".into());
+            }
+            next.look_asks.push((rule.clone(), by.to_string()));
+        }
+        Act::Looked { rule, agreement } => {
+            if *agreement != rules.hash {
+                return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
+            }
+            if !state.to_look.iter().any(|(about, _)| about == rule) {
+                return Err("Not enough people have asked for that to be looked at again.".into());
+            }
+            state.enough(&proposal.act, &agreed)?;
+            if rules.a_new_agreement_needs_everyone && state.members.iter().any(|member| member.kind == Kind::Person && !agreed.contains(&member.did)) {
+                return Err("A new version of this team's agreement needs every person's signature, and so does saying it was looked at again and stays.".into());
+            }
+            next.look_asks.retain(|(about, _)| about != rule);
+            next.to_look.retain(|(about, _)| about != rule);
+        }
     }
     // A change that hands out trust waits to be shown to the team where
     // the agreement says so. The agreement in force before it decides.
@@ -1741,9 +1833,34 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     next.done.push(hash);
     // A new agreement starts its own stages: none of the old one's count.
     // What was shown under the old one is shown again under the new.
-    if matches!(proposal.act, Act::ChangeAgreement { .. }) {
+    if let Act::ChangeAgreement { document } = &proposal.act {
         next.happened.clear();
         next.show_again();
+        // A new agreement has its own days.
+        next.rules_ended.clear();
+        // It answers what was asked of the old one, unless it was passed
+        // by a count of its own (a change of name alone, or one that only
+        // takes powers away): fewer people than answer an ask.
+        if state.renames(document) || state.tightens(document) || next.rules.another_look().is_none() {
+            if next.rules.another_look().is_none() {
+                next.look_asks.clear();
+                next.to_look.clear();
+            }
+        } else {
+            next.look_asks.clear();
+            next.to_look.clear();
+        }
+    }
+    // Someone who is no longer in the team no longer asks. The agreement
+    // is marked as soon as the asks that count are enough, whatever
+    // change made them so, and stays marked until it is answered.
+    let still: Vec<(String, String)> = next.look_asks.iter().filter(|(_, who)| next.person(who).is_some()).cloned().collect();
+    next.look_asks = still;
+    if next.rules.another_look().is_some() && !next.to_look.iter().any(|(about, _)| about == crate::rules::WHOLE) {
+        let (asking, needed) = next.asking_again(crate::rules::WHOLE);
+        if !asking.is_empty() && asking.len() >= needed {
+            next.to_look.push((crate::rules::WHOLE.to_string(), entry.hash()));
+        }
     }
     let at = entry.hash();
     // A stage that comes with this change may take the power from
@@ -1865,7 +1982,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // has come, the end of a wait): it took time to get that time,
         // and a change made meanwhile must not push it aside.
         let timed = |act: &Act| match act {
-            Act::ReplaceFinish { .. } | Act::EndTerm { .. } => true,
+            Act::ReplaceFinish { .. } | Act::EndTerm { .. } | Act::Ended { .. } => true,
             Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, When::From(_))),
             _ => false,
         };
