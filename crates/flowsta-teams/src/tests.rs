@@ -4275,6 +4275,12 @@ fn whoever_takes_over_fills_no_step_for_their_own_seat() {
     let why = begin(&[&SAM, &ERIN]).unwrap_err();
     assert!(why.contains("0 of 1 of the role \"member\""), "{why}");
     assert_eq!(begin(&[&SAM, &NED]).unwrap().replacing.len(), 1);
+    // The same for the steps removing is counted by: Erin fills none of them for the replacement that seats her.
+    let (_, _, removing) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "remove_member": { "steps": [{ "of": "owner", "needed": 1 }, { "of": "member", "needed": 1 }] } } }));
+    let begin_removing = |signers: &[&[u8; 32]]| go(&removing, &change(&removing, Act::ReplaceStart { who: did(&DANA), takes: Some(did(&ERIN)), agreement: String::new() }, &SAM, signers, &SAM));
+    let why = begin_removing(&[&SAM, &ERIN]).unwrap_err();
+    assert!(why.contains("0 of 1 of the role \"member\"") && why.contains("counted as removing them is"), "{why}");
+    assert!(begin_removing(&[&SAM, &NED]).is_ok());
     // With nobody named to take over, only the count for removing is taken.
     assert!(go(&start, &change(&start, Act::ReplaceStart { who: did(&DANA), takes: None, agreement: String::new() }, &SAM, &[&SAM], &SAM)).is_ok());
 }
@@ -4303,4 +4309,20 @@ fn a_team_where_everyone_signs_keeps_removing_free_of_people_who_confirm() {
     let counted = json!({ "steps": [{ "of": "owner", "needed": 1 }, { "of": "member", "needed": 1 }] });
     assert!(rules(&agreement(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "a_new_agreement_needs": "every_person", "needed": { "remove_member": counted } }))).is_ok());
     assert!(rules(&agreement(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "remove_member": confirmed } }))).is_ok());
+}
+
+#[test]
+fn where_everyone_signs_one_step_of_removing_holds_what_every_role_holds() {
+    // Members hold something owners do not. The two steps together hold everything, and neither does alone:
+    // a lone member's step would be passed over and the owners' step could not remove them.
+    let steps = json!({ "steps": [{ "of": "owner", "needed": 1 }, { "of": "member", "needed": 1 }] });
+    let split = |who_may: Value| {
+        let mut document = agreement(&[&SAM, &DANA], &[&ERIN, &NED], who_may);
+        document["blocks"][1]["custom"]["roles"]["owner"] = json!(OWNER.iter().filter(|may| **may != "pool").collect::<Vec<_>>());
+        document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "pool"]);
+        rules(&document)
+    };
+    let problems = split(json!({ "a_new_agreement_needs": "every_person", "needed": { "remove_member": steps.clone() } })).unwrap_err();
+    assert!(problems.iter().any(|problem| problem.to_string().contains("one step is of a role that holds every power")), "{problems:?}");
+    assert!(split(json!({ "needed": { "remove_member": steps } })).is_ok());
 }

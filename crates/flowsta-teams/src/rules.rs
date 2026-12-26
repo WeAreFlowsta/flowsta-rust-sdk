@@ -769,8 +769,8 @@ impl Rules {
     }
 
     pub fn everyone_can_be_removed(&self) -> bool {
-        // Counted by steps, removing is judged on the steps together:
-        // the roles they name hold every power of the person removed.
+        // Counted by steps, removing is judged on the roles of the steps
+        // that are counted on the day.
         // A step of people who confirm is never passed over and its
         // number is never made smaller, so someone in it could be a
         // person nobody may remove: with such a step the answer is no.
@@ -778,8 +778,10 @@ impl Rules {
             if path.steps.iter().any(|step| matches!(step.of, StepOf::Confirmed(_))) {
                 return false;
             }
-            let named = path.counted_roles();
-            return self.roles.iter().all(|(role, _)| self.covered(&[role], &named));
+            // One step's role holds every power of every role: a step
+            // whose only holder is the person removed is passed over, and
+            // the steps left must still hold what that person holds.
+            return path.counted_roles().iter().any(|step| self.roles.iter().all(|(role, _)| self.covered(&[role], std::slice::from_ref(step))));
         }
         let removers: Vec<String> = self.roles.iter().filter(|(_, may)| may.contains(&May::RemoveMember)).map(|(role, _)| role.clone()).collect();
         self.roles.iter().all(|(role, _)| removers.iter().any(|remover| self.covered(&[role], std::slice::from_ref(remover))))
@@ -1922,8 +1924,8 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     Ok(Later { id, when, says, then })
 }
 
-const STOPS_NOT_REMOVABLE: &str = "says a change is not made while an objection stands, while some role could be held by a person nobody may remove: that person could stop every change for good. Give a role that may remove members every power the other roles hold, or say how long an objection holds a change instead. Where removing a member is counted by steps, every step counts the holders of a role, and none is of people who confirm.";
-const NOT_REMOVABLE: &str = "asks every person to sign a new version of the agreement while some role could be held by a person nobody may remove. Give a role that may remove members every power the other roles hold, so that someone who never answers can be removed. Where removing a member is counted by steps, every step counts the holders of a role, and none is of people who confirm.";
+const STOPS_NOT_REMOVABLE: &str = "says a change is not made while an objection stands, while some role could be held by a person nobody may remove: that person could stop every change for good. Give a role that may remove members every power the other roles hold, or say how long an objection holds a change instead. Where removing a member is counted by steps, every step counts the holders of a role, none is of people who confirm, and one step is of a role that holds every power the other roles hold.";
+const NOT_REMOVABLE: &str = "asks every person to sign a new version of the agreement while some role could be held by a person nobody may remove. Give a role that may remove members every power the other roles hold, so that someone who never answers can be removed. Where removing a member is counted by steps, every step counts the holders of a role, none is of people who confirm, and one step is of a role that holds every power the other roles hold.";
 
 /// The agreement of a group with no setup: one role, `member`, held by
 /// everyone, who may each invite, read and contribute. Two members remove

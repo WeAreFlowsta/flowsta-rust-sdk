@@ -1027,10 +1027,11 @@ impl State {
             Act::SignFor { .. } => plain(May::Sign),
             // Replacing someone who cannot act, where the others do it,
             // is counted as removing them is.
-            Act::ReplaceStart { who, .. } if matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) => Ask { covers: self.member(who).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(who.as_str()), ..plain(May::RemoveMember) },
+            // Whoever takes their roles fills no step of it.
+            Act::ReplaceStart { who, takes, .. } if matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) => Ask { covers: self.member(who).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(who.as_str()), about: takes.as_deref(), ..plain(May::RemoveMember) },
             Act::ReplaceFinish { start } if matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::TheOthers { .. }) => {
                 let wait = self.replacing.iter().find(|r| r.start == *start)?;
-                Ask { covers: self.member(&wait.who).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(wait.who.as_str()), ..plain(May::RemoveMember) }
+                Ask { covers: self.member(&wait.who).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(wait.who.as_str()), about: wait.takes.as_deref(), ..plain(May::RemoveMember) }
             }
             _ => return None,
         })
