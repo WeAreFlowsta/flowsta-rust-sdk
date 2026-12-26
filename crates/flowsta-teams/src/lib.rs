@@ -162,6 +162,16 @@
 //!   says it has come ([`Act::Ended`]), read from the network's time, and
 //!   the rule is what the agreement said it would be afterwards. Each
 //!   ends by itself. Keeping the rule is a new agreement without the day.
+//! - A kind of change can be counted by steps in place of one number
+//!   ([`Path`]): "more than half of the members, and every director".
+//!   Every step must have its number among its own people: the holders
+//!   of one role, or people named to confirm that something outside the
+//!   team happened, a poll's result say. Being counted in a step gives
+//!   nobody anything they may do alone, and the steps have no order. A
+//!   role is given, and a person removed, only by steps whose roles
+//!   together hold every power of that role. A team is never left with
+//!   a step for adding a member or for changing its agreement that its
+//!   people could not complete. [`Progress::steps`] says how each stands.
 //! - People can ask that the agreement be looked at again where it says
 //!   how many asking it takes ([`Look`], [`Act::AskAgain`]). Asking changes
 //!   no rule. Those who may change the agreement answer by saying they

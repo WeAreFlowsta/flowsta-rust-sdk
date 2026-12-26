@@ -442,6 +442,70 @@ pub struct Life {
     pub another_look: Option<Look>,
 }
 
+/// The most steps a kind of change is counted by.
+pub const MAX_STEPS: usize = 6;
+/// The kinds of change an agreement may count by steps. Signing for the
+/// team is not one: it is counted among the people who may sign.
+pub const PATH_KINDS: [&str; 7] = ["add_member", "remove_member", "give_role", "change_agreement", "end_team", "tighten", "name"];
+
+/// Whose signatures one step counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepOf {
+    /// The people who hold this role. The role does not need to hold the
+    /// power the change takes: a step says who is counted, and gives
+    /// nobody anything they may do alone.
+    Role(String),
+    /// People the agreement names, by role or by name, who confirm that
+    /// something outside the team happened (a poll's result, say). Never
+    /// "every person".
+    Confirmed(WhoMayPause),
+}
+
+/// One step of a path: who is counted, how many of them, and for a step
+/// that confirms something, what they confirm, in the agreement's words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub of: StepOf,
+    pub needed: Needed,
+    pub says: Option<String>,
+}
+
+/// A kind of change counted by steps: every step must have its number,
+/// each among its own people (`who_may.custom.needed.<kind>.steps`). All
+/// signatures arrive together, so the steps have no order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Path {
+    pub steps: Vec<Step>,
+}
+
+impl Path {
+    /// The roles whose holders the steps count, sorted: the `of` steps.
+    /// Roles named only to confirm are not among them: a confirming
+    /// step can have its number without any one of them signing, so it
+    /// says nothing of what the signers hold.
+    pub fn counted_roles(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.steps.iter().filter_map(|step| if let StepOf::Role(role) = &step.of { Some(role.clone()) } else { None }).collect();
+        all.sort();
+        all
+    }
+
+    /// Every role the steps name, sorted, each once.
+    pub fn roles(&self) -> Vec<String> {
+        let mut all: Vec<String> = self
+            .steps
+            .iter()
+            .flat_map(|step| match &step.of {
+                StepOf::Role(role) => vec![role.clone()],
+                StepOf::Confirmed(WhoMayPause::Named { roles, .. }) => roles.clone(),
+                StepOf::Confirmed(WhoMayPause::EveryPerson) => Vec::new(),
+            })
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+}
+
 /// A team's rules, as one version of its agreement states them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
@@ -487,6 +551,9 @@ pub struct Rules {
     /// `name` is one that changes only the team's name or what it calls
     /// itself, where the agreement states a count for that.
     needed: Vec<(String, Needed)>,
+    /// The kinds of change counted by steps, sorted by kind. A kind is
+    /// here or in `needed`, never in both.
+    paths: Vec<(String, Path)>,
     /// A new version of the agreement also needs the signature of every
     /// person in the team, whatever role they hold: beside the count
     /// among those who may change it, never in place of it. It gives
@@ -586,6 +653,18 @@ impl Rules {
     /// decided by count.
     pub fn needed(&self, may: May) -> Option<Needed> {
         self.needed.iter().find(|(key, _)| key == may.as_str()).map(|(_, needed)| *needed)
+    }
+
+    /// The steps a kind of change is counted by (a power's name,
+    /// `tighten` or `name`), when the agreement states steps for it in
+    /// place of one count. [`Rules::needed`] is then `None` for it.
+    pub fn path(&self, kind: &str) -> Option<&Path> {
+        self.paths.iter().find(|(key, _)| key == kind).map(|(_, path)| path)
+    }
+
+    /// Every kind of change the agreement counts by steps.
+    pub fn all_paths(&self) -> &[(String, Path)] {
+        &self.paths
     }
 
     /// The life a rule has of its own, when the agreement states one.
@@ -690,6 +769,20 @@ impl Rules {
     }
 
     pub fn everyone_can_be_removed(&self) -> bool {
+        // Counted by steps, removing is judged on the roles of the steps
+        // that are counted on the day.
+        // A step of people who confirm is never passed over and its
+        // number is never made smaller, so someone in it could be a
+        // person nobody may remove: with such a step the answer is no.
+        if let Some(path) = self.path(May::RemoveMember.as_str()) {
+            if path.steps.iter().any(|step| matches!(step.of, StepOf::Confirmed(_))) {
+                return false;
+            }
+            // One step's role holds every power of every role: a step
+            // whose only holder is the person removed is passed over, and
+            // the steps left must still hold what that person holds.
+            return path.counted_roles().iter().any(|step| self.roles.iter().all(|(role, _)| self.covered(&[role], std::slice::from_ref(step))));
+        }
         let removers: Vec<String> = self.roles.iter().filter(|(_, may)| may.contains(&May::RemoveMember)).map(|(role, _)| role.clone()).collect();
         self.roles.iter().all(|(role, _)| removers.iter().any(|remover| self.covered(&[role], std::slice::from_ref(remover))))
     }
@@ -728,6 +821,9 @@ impl Rules {
             // A count of its own for a change of name, added, taken out
             // or changed, is not only taking powers away.
             && self.needed_to_name() == new.needed_to_name()
+            // Steps added, taken out or altered are not only taking
+            // powers away: who is counted changes.
+            && self.paths == new.paths
             // A term added, lengthened, shortened or taken out is not only taking powers away.
             && self.terms == new.terms
             // Nor is a day a rule ends on, or how many asking has the
@@ -916,6 +1012,53 @@ fn needed_of(value: &Value) -> Option<Needed> {
     }
 }
 
+const PATH_SHAPE: &str = "{\"steps\": [1 to 6 steps]}, each step {\"of\": a role, \"needed\": how many of its holders} or {\"confirmed_by\": {\"roles\": [...], \"people\": [...]}, \"needed\": how many of them, \"says\": what they confirm, in words}";
+
+/// A kind of change counted by steps, as an agreement writes it.
+fn path_of(value: &Value, kind: &str) -> Result<Path, String> {
+    if !PATH_KINDS.contains(&kind) {
+        return Err(format!("cannot be counted by steps: state one count. The kinds that can are: {}.", PATH_KINDS.join(", ")));
+    }
+    let object = value.as_object().ok_or_else(|| format!("must be a count or {PATH_SHAPE}."))?;
+    if object.contains_key("in_order") {
+        return Err("states \"in_order\", which no agreement can: the signatures for a change arrive together, so its steps have no order. Leave it out.".into());
+    }
+    let steps = object.get("steps").and_then(Value::as_array).filter(|steps| object.len() == 1 && (1..=MAX_STEPS).contains(&steps.len())).ok_or_else(|| format!("must be a count or {PATH_SHAPE}."))?;
+    let mut read: Vec<Step> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let at = index + 1;
+        let step = step.as_object().ok_or_else(|| format!("step {at} must be {{\"of\": a role, \"needed\": how many}} or {{\"confirmed_by\": who, \"needed\": how many, \"says\": what they confirm}}."))?;
+        let needed = step.get("needed").and_then(needed_of).ok_or_else(|| format!("step {at} does not say how many: \"needed\" must be a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\")."))?;
+        let one = match (step.get("of"), step.get("confirmed_by")) {
+            (Some(Value::String(role)), None) if step.len() == 2 && !role.is_empty() => {
+                if read.iter().any(|have| matches!(&have.of, StepOf::Role(named) if named == role)) {
+                    return Err(format!("counts the role \"{role}\" in two steps. A role is counted in one."));
+                }
+                Step { of: StepOf::Role(role.clone()), needed, says: None }
+            }
+            (None, Some(who)) if step.len() == 3 => {
+                let who = who_may_pause(who).filter(|who| matches!(who, WhoMayPause::Named { .. })).ok_or_else(|| format!("step {at}: \"confirmed_by\" must name who confirms: {{\"roles\": [roles of the team], \"people\": [their ids]}}, at least one of the two."))?;
+                let says = step.get("says").and_then(Value::as_str).map(str::trim).filter(|says| format::text_problem(says, MAX_STAGE_SAYS, false).is_none()).ok_or_else(|| format!("step {at}: \"says\" must be what they confirm, in words: one line, at most {MAX_STAGE_SAYS} characters."))?;
+                // Adding a member and changing the agreement must always
+                // be possible: a role can be given to someone else when a
+                // person cannot act, a name cannot.
+                if matches!(&who, WhoMayPause::Named { people, .. } if !people.is_empty()) && (kind == "add_member" || kind == "change_agreement") {
+                    return Err(format!("step {at} names people to confirm. For adding a member and for changing the agreement, name roles only: a role can be given to someone else when a person cannot act, and a name cannot."));
+                }
+                if let (WhoMayPause::Named { roles, people }, Needed::Count(count)) = (&who, needed) {
+                    if roles.is_empty() && count as usize > people.len() {
+                        return Err(format!("step {at} needs {count} to confirm and names only {}. Name more people, a role, or a smaller number.", people.len()));
+                    }
+                }
+                Step { of: StepOf::Confirmed(who), needed, says: Some(says.to_string()) }
+            }
+            _ => return Err(format!("step {at} must be {{\"of\": a role, \"needed\": how many}} or {{\"confirmed_by\": who, \"needed\": how many, \"says\": what they confirm}}, and nothing else.")),
+        };
+        read.push(one);
+    }
+    Ok(Path { steps: read })
+}
+
 fn days_of(value: Option<&Value>, at: &str, problems: &mut Vec<Problem>) -> u32 {
     match value.and_then(Value::as_u64).filter(|days| (1..=MAX_WAIT_DAYS).contains(days)) {
         Some(days) => days as u32,
@@ -989,6 +1132,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut app_powers: Vec<(String, Vec<String>)> = Vec::new();
     let mut open_to_ais: Vec<String> = Vec::new();
     let mut needed: Vec<(String, Needed)> = Vec::new();
+    let mut paths: Vec<(String, Path)> = Vec::new();
     let mut if_someone_cannot_act: Option<IfSomeoneCannotAct> = None;
     let mut a_new_agreement_needs_everyone = false;
     let mut objection = Objection::Said;
@@ -1212,6 +1356,16 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                             Some(Value::Object(counts)) => {
                                 for (key, value) in counts {
                                     let known = key == "tighten" || key == "name" || May::parse(key).is_some();
+                                    if known && value.is_object() {
+                                        match path_of(value, key) {
+                                            Ok(path) => paths.push((key.clone(), path)),
+                                            Err(why) => {
+                                                unread.push(format!("needed.{key}"));
+                                                say(&mut problems, format!("{at}.needed.{key}"), why)
+                                            }
+                                        }
+                                        continue;
+                                    }
                                     match needed_of(value).filter(|_| known) {
                                         Some(count) => needed.push((key.clone(), count)),
                                         None if !known => say(&mut problems, format!("{at}.needed.{key}"), format!("is not a kind of change. The kinds are: tighten, name, {}.", May::ALL.map(May::as_str).join(", "))),
@@ -1489,13 +1643,20 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         None => format!("the {block} block (missing), custom.{key}"),
     };
     let asked = |key: &str| !unread.iter().any(|have| have == key);
+    // Every role a step names is a role of the team.
+    for (kind, path) in &paths {
+        if let Some(role) = path.roles().into_iter().find(|role| !roles.iter().any(|(have, _)| have == role)) {
+            say(&mut problems, place("who_may", &format!("needed.{kind}")), format!("has a step that counts the role \"{role}\", which the agreement does not have."));
+        }
+    }
+    paths.sort_by(|a, b| a.0.cmp(&b.0));
     for may in COUNTED {
         let key = format!("needed.{}", may.as_str());
-        if roles.iter().any(|(_, can)| can.contains(&may)) && !needed.iter().any(|(have, _)| have == may.as_str()) && asked(&key) {
+        if roles.iter().any(|(_, can)| can.contains(&may)) && !needed.iter().any(|(have, _)| have == may.as_str()) && !paths.iter().any(|(have, _)| have == may.as_str()) && asked(&key) {
             say(&mut problems, place("who_may", &key), format!("is missing. A role here may {}, so the agreement says how many of the people who may must sign it: a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\").", counted_in_words(may)));
         }
     }
-    if roles.iter().any(|(_, can)| can.contains(&May::ChangeAgreement)) && !needed.iter().any(|(have, _)| have == "tighten") && asked("needed.tighten") {
+    if roles.iter().any(|(_, can)| can.contains(&May::ChangeAgreement)) && !needed.iter().any(|(have, _)| have == "tighten") && !paths.iter().any(|(have, _)| have == "tighten") && asked("needed.tighten") {
         say(&mut problems, place("who_may", "needed.tighten"), "is missing. Say how many must sign a change to the agreement that only takes powers away: a whole number from 1, \"all\", or a share (\"more_than_half\", \"two_thirds\", \"three_quarters\").");
     }
     if if_someone_cannot_act.is_none() && asked("if_someone_cannot_act") {
@@ -1639,7 +1800,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -1763,8 +1924,8 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     Ok(Later { id, when, says, then })
 }
 
-const STOPS_NOT_REMOVABLE: &str = "says a change is not made while an objection stands, while some role could be held by a person nobody may remove: that person could stop every change for good. Give a role that may remove members every power the other roles hold, or say how long an objection holds a change instead.";
-const NOT_REMOVABLE: &str = "asks every person to sign a new version of the agreement while some role could be held by a person nobody may remove. Give a role that may remove members every power the other roles hold, so that someone who never answers can be removed.";
+const STOPS_NOT_REMOVABLE: &str = "says a change is not made while an objection stands, while some role could be held by a person nobody may remove: that person could stop every change for good. Give a role that may remove members every power the other roles hold, or say how long an objection holds a change instead. Where removing a member is counted by steps, every step counts the holders of a role, none is of people who confirm, and one step is of a role that holds every power the other roles hold.";
+const NOT_REMOVABLE: &str = "asks every person to sign a new version of the agreement while some role could be held by a person nobody may remove. Give a role that may remove members every power the other roles hold, so that someone who never answers can be removed. Where removing a member is counted by steps, every step counts the holders of a role, none is of people who confirm, and one step is of a role that holds every power the other roles hold.";
 
 /// The agreement of a group with no setup: one role, `member`, held by
 /// everyone, who may each invite, read and contribute. Two members remove
@@ -1815,6 +1976,18 @@ fn needed_value(needed: Needed) -> Value {
         Needed::Count(count) => Value::from(count),
         Needed::Share(share) => Value::from(share.as_str()),
     }
+}
+
+fn path_value(path: &Path) -> Value {
+    let steps: Vec<Value> = path
+        .steps
+        .iter()
+        .map(|step| match &step.of {
+            StepOf::Role(role) => serde_json::json!({ "of": role, "needed": needed_value(step.needed) }),
+            StepOf::Confirmed(who) => serde_json::json!({ "confirmed_by": who_value(who), "needed": needed_value(step.needed), "says": step.says.as_deref().unwrap_or_default() }),
+        })
+        .collect();
+    serde_json::json!({ "steps": steps })
 }
 
 fn who_value(who: &WhoMayPause) -> Value {
@@ -1868,8 +2041,22 @@ impl Rules {
     /// reads.
     pub fn set_needed(&mut self, kind: &str, needed: Option<Needed>) {
         self.needed.retain(|(key, _)| key != kind);
+        self.paths.retain(|(key, _)| key != kind);
         if let Some(needed) = needed {
             self.needed.push((kind.to_string(), needed));
+        }
+    }
+
+    /// States the steps a kind of change is counted by, in place of any
+    /// one count for it, or with `None` states nothing for it. As with
+    /// [`Rules::set_needed`], [`rules`] decides whether what was written
+    /// reads.
+    pub fn set_path(&mut self, kind: &str, path: Option<Path>) {
+        self.needed.retain(|(key, _)| key != kind);
+        self.paths.retain(|(key, _)| key != kind);
+        if let Some(path) = path {
+            self.paths.push((kind.to_string(), path));
+            self.paths.sort_by(|a, b| a.0.cmp(&b.0));
         }
     }
 
@@ -1924,7 +2111,7 @@ impl Rules {
         }
 
         let mut who_may = Map::new();
-        who_may.insert("needed".into(), Value::Object(self.needed.iter().map(|(kind, needed)| (kind.clone(), needed_value(*needed))).collect()));
+        who_may.insert("needed".into(), Value::Object(self.needed.iter().map(|(kind, needed)| (kind.clone(), needed_value(*needed))).chain(self.paths.iter().map(|(kind, path)| (kind.clone(), path_value(path)))).collect()));
         if self.a_new_agreement_needs_everyone {
             who_may.insert("a_new_agreement_needs".into(), Value::from("every_person"));
         }
