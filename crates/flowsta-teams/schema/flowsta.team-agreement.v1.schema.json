@@ -44,6 +44,90 @@
       "pattern": "^app:[a-z0-9._-]{1,64}:[a-z0-9_]{1,40}(:[a-z0-9_]{1,40})?$",
       "description": "A power an app defines for itself: app:<the app's id>:<word>, as app:proofpoll:vote; or one part of a tool the app runs: app:<the app's id>:<the tool's id>:<part>, as app:your-own-ai:gcloud:deploy_staging. Only that app gives it a meaning."
     },
+    "counted": {
+      "description": "How a kind of change is counted: one count among the people whose role holds the power, or steps. With steps, every step must have its number among its own people. A step counts the holders of one role (\"of\"), who do not need to hold the power themselves and gain nothing they may do alone, or people named to confirm that something outside the team happened (\"confirmed_by\", with \"says\" stating what). The steps have no order. The person a change is about is counted in no step. Giving a role, or removing someone, by steps takes steps whose roles together hold every power of that role. A team is never left with a step for add_member or change_agreement that its people could not complete.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/needed"
+        },
+        {
+          "type": "object",
+          "required": [
+            "steps"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 6,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "of",
+                      "needed"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "of": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "A role of the team. Each role is counted in one step."
+                      },
+                      "needed": {
+                        "$ref": "#/$defs/needed"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "confirmed_by",
+                      "needed",
+                      "says"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "confirmed_by": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "additionalProperties": false,
+                        "properties": {
+                          "roles": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "people": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "description": "Who confirms: roles of the team, people by id, or both. At least one, none listed twice. For add_member and change_agreement, roles only. The number is never made smaller for a person named who is not in the team."
+                      },
+                      "needed": {
+                        "$ref": "#/$defs/needed"
+                      },
+                      "says": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500,
+                        "description": "What they confirm, in words: one line."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
     "needed": {
       "oneOf": [
         {
@@ -171,28 +255,28 @@
           "additionalProperties": false,
           "properties": {
             "tighten": {
-              "$ref": "#/$defs/needed",
+              "$ref": "#/$defs/counted",
               "description": "A change of agreement that only takes away: the same roles each with no new power, no count lowered, nothing else changed. Required when some role may change the agreement."
             },
             "name": {
-              "$ref": "#/$defs/needed",
+              "$ref": "#/$defs/counted",
               "description": "A change of agreement that changes only the team's name (title) or what it calls itself (roles.custom.is). Optional: left out, such a change is counted as change_agreement. Stated, it is counted by this number among the people who may change the agreement, and a_new_agreement_needs does not apply to it. Every other part of the two versions, each block's words included, must be the same. Not used while a later stage is in force. A number higher than change_agreement binds nothing, since any other change beside the name is counted by change_agreement."
             },
             "add_member": {
-              "$ref": "#/$defs/needed"
+              "$ref": "#/$defs/counted"
             },
             "remove_member": {
-              "$ref": "#/$defs/needed"
+              "$ref": "#/$defs/counted"
             },
             "give_role": {
-              "$ref": "#/$defs/needed",
+              "$ref": "#/$defs/counted",
               "description": "Giving a member a role, and taking one away from someone else."
             },
             "change_agreement": {
-              "$ref": "#/$defs/needed"
+              "$ref": "#/$defs/counted"
             },
             "end_team": {
-              "$ref": "#/$defs/needed"
+              "$ref": "#/$defs/counted"
             },
             "delegate": {
               "$ref": "#/$defs/needed"

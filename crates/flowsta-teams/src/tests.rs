@@ -1,6 +1,7 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use flowsta_agreements as format;
+use format::Needed;
 use flowsta_certificates::{public_key, Capability, DeviceCertificate, NoRecords};
 use serde_json::{json, Value};
 
@@ -1846,6 +1847,14 @@ fn the_schemas_name_what_the_checker_reads() {
     assert_eq!((read.keep_days, read.added, read.received, read.when_ended, read.open_to_ais.len()), (Some(2555), Added::GoesWithThem, Rights::NoRights, Rights::NoRights, 1));
     // The schema requires every answer the checker requires, and lists the same choices.
     assert_eq!(list(&defs["who_may"]["required"]), ["needed", "if_someone_cannot_act", "pause"]);
+    // The kinds the schema lets be counted by steps are the checker's, with its most steps.
+    let counts = defs["who_may"]["properties"]["needed"]["properties"].as_object().expect("the counts are listed");
+    let mut by_steps: Vec<&str> = counts.iter().filter(|(_, value)| value["$ref"] == "#/$defs/counted").map(|(kind, _)| kind.as_str()).collect();
+    by_steps.sort();
+    let mut kinds = PATH_KINDS.to_vec();
+    kinds.sort();
+    assert_eq!(by_steps, kinds);
+    assert_eq!(defs["counted"]["oneOf"][1]["properties"]["steps"]["maxItems"], json!(MAX_STEPS));
     // How a power is held: the schema requires what the checker requires, with the same choices and bounds.
     let asks = &defs["how"]["oneOf"][1];
     assert_eq!(read.how("member", "app:proofpoll:vote"), &How::Ask(AskRule { everyone: false, yes_from: vec!["owner".into()], needed: format::Needed::Count(1), those_who_answer: ThoseWhoAnswer::AtMostOne, waits_hours: 24, standing_yes_hours: Some(8), emergency: false }));
@@ -3966,4 +3975,292 @@ fn a_change_shown_before_the_showing_rule_changes_is_shown_again_under_the_rule_
     assert!(ended.shown.is_empty());
     let why = apply(&ended, &placed(&ended, &invite, &[&SAM, &NED], &SAM), &NoRecords, &|_| Some(day + 1000)).unwrap_err();
     assert!(why.contains("has not been shown"), "{why}");
+}
+
+/// A new version of `document` that replaces the one in force.
+fn next_version(state: &State, document: &Value, edit: &dyn Fn(&mut Value)) -> Act {
+    let mut next = document.clone();
+    next["replaces"] = json!(state.rules.hash);
+    edit(&mut next);
+    Act::ChangeAgreement { document: next }
+}
+
+#[test]
+fn an_agreement_can_count_a_change_by_steps() {
+    let steps = json!({ "steps": [{ "of": "member", "needed": "more_than_half" }, { "of": "owner", "needed": "all" }] });
+    let document = agreement(&[&SAM, &DANA], &[&ERIN, &NED, &MIA], json!({ "needed": { "change_agreement": steps } }));
+    let (read, _) = rules(&document).expect("an agreement with steps reads");
+    let path = read.path("change_agreement").expect("the steps are read");
+    assert_eq!(path.steps.len(), 2);
+    assert_eq!(path.steps[0], Step { of: StepOf::Role("member".into()), needed: Needed::Share(format::Share::MoreThanHalf), says: None });
+    assert_eq!(path.roles(), ["member", "owner"]);
+    // A kind is counted by steps or by one number, never both.
+    assert_eq!(read.needed(May::ChangeAgreement), None);
+    assert_eq!(read.needed(May::AddMember), Some(Needed::Count(1)));
+    // Written out again, it reads the same.
+    let mut again = document.clone();
+    for block in read.blocks(&|_, _| String::new()) {
+        let kind = block["block"].clone();
+        if let Some(have) = again["blocks"].as_array_mut().unwrap().iter_mut().find(|have| have["block"] == kind) {
+            have["custom"] = block["custom"].clone();
+        }
+    }
+    assert_eq!(rules(&again).expect("what was written reads").0.all_paths(), read.all_paths());
+    // One count stated for it takes the steps away, and the other way round.
+    let mut edited = read.clone();
+    edited.set_needed("change_agreement", Some(Needed::All));
+    assert!(edited.path("change_agreement").is_none() && edited.needed(May::ChangeAgreement) == Some(Needed::All));
+    edited.set_path("change_agreement", Some(path.clone()));
+    assert!(edited.path("change_agreement").is_some() && edited.needed(May::ChangeAgreement).is_none());
+
+    let refused = |steps: Value, kind: &str| {
+        let mut needed = serde_json::Map::new();
+        needed.insert(kind.to_string(), steps);
+        rules(&agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": needed }))).unwrap_err().iter().map(|problem| format!("{} {}", problem.at, problem.says)).collect::<Vec<_>>().join(" | ")
+    };
+    // No order: the signatures arrive together.
+    assert!(refused(json!({ "steps": [{ "of": "owner", "needed": 1 }], "in_order": true }), "change_agreement").contains("in_order"));
+    // A step counts a role the team has, once.
+    assert!(refused(json!({ "steps": [{ "of": "board", "needed": 1 }] }), "change_agreement").contains("does not have"));
+    assert!(refused(json!({ "steps": [{ "of": "owner", "needed": 1 }, { "of": "owner", "needed": 2 }] }), "change_agreement").contains("two steps"));
+    // One to six steps, each saying how many.
+    assert!(refused(json!({ "steps": [] }), "change_agreement").contains("steps"));
+    let seven: Vec<Value> = (0..7).map(|_| json!({ "of": "owner", "needed": 1 })).collect();
+    assert!(refused(json!({ "steps": seven }), "change_agreement").contains("steps"));
+    assert!(refused(json!({ "steps": [{ "of": "owner" }] }), "change_agreement").contains("how many"));
+    assert!(refused(json!({ "steps": [{ "of": "owner", "needed": 1, "says": "x" }] }), "change_agreement").contains("nothing else"));
+    // Signing for the team is counted among those who may sign.
+    assert!(refused(json!({ "steps": [{ "of": "owner", "needed": 1 }] }), "sign").contains("cannot be counted by steps"));
+    // People who confirm are named, and the agreement says what they confirm.
+    assert!(refused(json!({ "steps": [{ "confirmed_by": "every_person", "needed": 1, "says": "The poll passed." }] }), "end_team").contains("must name who confirms"));
+    assert!(refused(json!({ "steps": [{ "confirmed_by": { "people": [did(&ERIN)] }, "needed": 1 }] }), "end_team").contains("nothing else"));
+    assert!(refused(json!({ "steps": [{ "confirmed_by": { "people": [did(&ERIN)] }, "needed": 2, "says": "The poll passed." }] }), "end_team").contains("names only 1"));
+    // A count that is counted by steps cannot end on a day.
+    let with_life = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "add_member": { "steps": [{ "of": "owner", "needed": 1 }] } }, "life": { "needed.add_member": { "ends": { "at": T0 + 90 * DAY_MS, "then": 2 } } } }));
+    assert!(rules(&with_life).is_err());
+}
+
+#[test]
+fn every_step_has_its_number_among_its_own_people() {
+    let steps = json!({ "steps": [{ "of": "member", "needed": "more_than_half" }, { "of": "owner", "needed": "all" }] });
+    let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED, &MIA], json!({ "needed": { "change_agreement": steps } }));
+    let looser = next_version(&start, &document, &|d| d["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "pool"]));
+    // Both owners are not enough: the members' step has nobody yet.
+    let why = go(&start, &change(&start, looser.clone(), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
+    assert!(why.contains("Not every step") && why.contains("0 of 2 of the role \"member\""), "{why}");
+    // Nor are the members without every owner.
+    let why = go(&start, &change(&start, looser.clone(), &SAM, &[&SAM, &ERIN, &NED, &MIA], &SAM)).unwrap_err();
+    assert!(why.contains("1 of 2 of the role \"owner\""), "{why}");
+    // More signatures in one step never make up for another.
+    let waiting = start.progress(&looser, &[did(&SAM), did(&ERIN), did(&NED), did(&MIA)]);
+    assert_eq!((waiting.have, waiting.needed, waiting.complete()), (3, 4, false));
+    assert_eq!(waiting.steps.iter().map(|step| (step.have, step.needed)).collect::<Vec<_>>(), [(3, 2), (1, 2)]);
+    assert_eq!(waiting.could_sign, [did(&DANA)]);
+    // Two of the three members and both owners: every step has its number.
+    let made = go(&start, &change(&start, looser.clone(), &SAM, &[&SAM, &DANA, &ERIN, &NED], &SAM)).unwrap();
+    assert!(made.rules.may("member").contains(&May::Pool));
+    assert!(start.progress(&looser, &[did(&SAM), did(&DANA), did(&ERIN), did(&NED)]).complete());
+    // Being counted in a step gives a member nothing to do alone.
+    assert!(!start.may_change(&did(&ERIN)));
+    // A change counted by one number has no steps to show.
+    assert!(start.progress(&add(&BOT, "member"), &[did(&SAM)]).steps.is_empty());
+    // Altering the steps is never "only taking powers away".
+    let other_steps = next_version(&start, &document, &|d| d["blocks"][2]["custom"]["needed"]["change_agreement"]["steps"][0]["needed"] = json!("two_thirds"));
+    let why = go(&start, &change(&start, other_steps, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
+    assert!(why.contains("Not every step"), "{why}");
+}
+
+#[test]
+fn a_role_is_given_by_a_path_only_when_its_steps_together_hold_it() {
+    // The members alone never seat an owner.
+    let low = json!({ "steps": [{ "of": "member", "needed": 1 }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "give_role": low } }));
+    let why = go(&start, &change(&start, give(&ERIN, "owner"), &NED, &[&NED, &ERIN], &NED)).unwrap_err();
+    assert!(why.contains("Nobody in the team may do this"), "{why}");
+    // They can give what the step's role holds itself.
+    assert!(go(&start, &change(&start, give(&SAM, "member"), &NED, &[&NED, &SAM], &NED)).is_ok());
+    // With the owners in the path, the members' step and the owners' step seat one together.
+    let both = json!({ "steps": [{ "of": "member", "needed": 1 }, { "of": "owner", "needed": 1 }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "give_role": both } }));
+    let why = go(&start, &change(&start, give(&ERIN, "owner"), &NED, &[&NED, &ERIN], &NED)).unwrap_err();
+    assert!(why.contains("0 of 1 of the role \"owner\""), "{why}");
+    let seated = go(&start, &change(&start, give(&ERIN, "owner"), &NED, &[&NED, &ERIN, &SAM], &NED)).unwrap();
+    assert!(seated.may_change(&did(&ERIN)));
+    // A step with nobody in it is never passed: nobody can make the change.
+    let empty = json!({ "steps": [{ "of": "editor", "needed": 1 }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "give_role": empty } }));
+    let why = go(&start, &change(&start, give(&ERIN, "editor"), &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err();
+    assert!(why.contains("Nobody in the team may do this"), "{why}");
+}
+
+#[test]
+fn the_person_a_change_is_about_is_not_counted_in_its_steps() {
+    let steps = json!({ "steps": [{ "of": "member", "needed": "all" }, { "of": "owner", "needed": 1 }] });
+    // The only member is the one removed: that step is passed over, the owners' step decides.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": steps.clone() } }));
+    let waiting = start.progress(&Act::Remove { member: did(&ERIN) }, &[]);
+    assert_eq!(waiting.steps.iter().map(|step| (step.passed_over, step.needed)).collect::<Vec<_>>(), [(true, 0), (false, 1)]);
+    assert!(go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap().member(&did(&ERIN)).is_none());
+    // With other members, they are all counted, and the one removed has no say.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED, &MIA], json!({ "needed": { "remove_member": steps } }));
+    let why = go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM, &NED, &ERIN], &SAM)).unwrap_err();
+    assert!(why.contains("1 of 2 of the role \"member\""), "{why}");
+    assert!(go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM, &NED, &MIA], &SAM)).is_ok());
+    // A share is of the step's people with the one removed among them: two of three, so both others.
+    let share = json!({ "steps": [{ "of": "member", "needed": "more_than_half" }, { "of": "owner", "needed": 1 }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED, &MIA], json!({ "needed": { "remove_member": share } }));
+    assert!(go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("1 of 2 of the role \"member\""));
+    // When every step's only person is the one removed, nobody can.
+    let alone = json!({ "steps": [{ "of": "member", "needed": 1 }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": alone } }));
+    let why = go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
+    assert!(why.contains("Nobody in the team may do this"), "{why}");
+}
+
+#[test]
+fn no_change_leaves_a_step_the_team_could_not_complete() {
+    let adding = json!({ "steps": [{ "of": "member", "needed": 2 }, { "of": "owner", "needed": 1 }] });
+    // A team is not started with a step its people could not complete.
+    let short = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "add_member": adding.clone() } }));
+    let why = found(&short, &signed(&short, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap_err();
+    assert!(why.contains("could not complete one of them"), "{why}");
+    // Nor does a member leave, or get removed, when the step would then be short.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "add_member": adding } }));
+    let why = go(&start, &change(&start, Act::Leave, &NED, &[&NED], &NED)).unwrap_err();
+    assert!(why.contains("step for adding a member"), "{why}");
+    let why = go(&start, &change(&start, Act::Remove { member: did(&NED) }, &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(why.contains("step for adding a member"), "{why}");
+    // Adding by the steps works, and with a third member one may leave.
+    let why = go(&start, &change(&start, add(&MIA, "member"), &SAM, &[&SAM, &MIA], &SAM)).unwrap_err();
+    assert!(why.contains("0 of 2 of the role \"member\""), "{why}");
+    let three = go(&start, &change(&start, add(&MIA, "member"), &SAM, &[&SAM, &MIA, &ERIN, &NED], &SAM)).unwrap();
+    assert!(go(&three, &change(&three, Act::Leave, &NED, &[&NED], &NED)).is_ok());
+    // The same for the steps a new version of the agreement is counted by.
+    let changing = json!({ "steps": [{ "of": "member", "needed": 2 }, { "of": "owner", "needed": "all" }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "change_agreement": changing } }));
+    let why = go(&start, &change(&start, Act::Leave, &NED, &[&NED], &NED)).unwrap_err();
+    assert!(why.contains("step for changing the agreement"), "{why}");
+}
+
+#[test]
+fn a_step_can_be_people_who_confirm_something_from_outside() {
+    let ending = json!({ "steps": [{ "of": "owner", "needed": "all" }, { "confirmed_by": { "people": [did(&ERIN)] }, "needed": 1, "says": "The members' poll to end the team passed." }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "end_team": ending } }));
+    let why = go(&start, &change(&start, Act::EndTeam, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
+    assert!(why.contains("0 of 1 of the people who confirm"), "{why}");
+    // Another member is not the person named.
+    assert!(go(&start, &change(&start, Act::EndTeam, &SAM, &[&SAM, &DANA, &NED], &SAM)).is_err());
+    let waiting = start.progress(&Act::EndTeam, &[did(&SAM), did(&DANA)]);
+    assert_eq!(waiting.steps[1].says.as_deref(), Some("The members' poll to end the team passed."));
+    assert_eq!(waiting.could_sign, [did(&ERIN)]);
+    assert!(go(&start, &change(&start, Act::EndTeam, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap().ended);
+    // Adding a member and changing the agreement must always be possible, so their steps name roles, never people.
+    for kind in ["change_agreement", "add_member"] {
+        let mut needed = serde_json::Map::new();
+        needed.insert(kind.to_string(), json!({ "steps": [{ "of": "owner", "needed": 1 }, { "confirmed_by": { "people": [did(&ERIN)] }, "needed": 1, "says": "The poll passed." }] }));
+        let why = rules(&agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": needed }))).unwrap_err();
+        assert!(why.iter().any(|problem| problem.says.contains("name roles only")), "{why:?}");
+    }
+    // A role confirming is fine there, and its holders must be enough to confirm.
+    let by_role = json!({ "steps": [{ "of": "owner", "needed": "all" }, { "confirmed_by": { "roles": ["member"] }, "needed": 2, "says": "The poll passed." }] });
+    let short = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "change_agreement": by_role } }));
+    assert!(found(&short, &signed(&short, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap_err().contains("could not complete one of them"));
+    // What they confirm is words a person reads: nothing hidden in it.
+    let hidden = json!({ "steps": [{ "confirmed_by": { "people": [did(&ERIN)] }, "needed": 1, "says": "The poll \u{202E}passed." }] });
+    assert!(rules(&agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "end_team": hidden } }))).is_err());
+    // Written out and read again, a confirming step is the same.
+    let (read, _) = rules(&agreement(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "end_team": ending } }))).unwrap();
+    let mut again = agreement(&[&SAM, &DANA], &[&ERIN, &NED], json!({}));
+    for block in read.blocks(&|_, _| String::new()) {
+        let kind = block["block"].clone();
+        if let Some(have) = again["blocks"].as_array_mut().unwrap().iter_mut().find(|have| have["block"] == kind) {
+            have["custom"] = block["custom"].clone();
+        }
+    }
+    assert_eq!(rules(&again).expect("what was written reads").0.all_paths(), read.all_paths());
+}
+
+#[test]
+fn people_named_to_confirm_are_never_counted_around() {
+    // Two are named and both must confirm. One of them never joined: the number stays two, so it cannot be done.
+    let both = json!({ "steps": [{ "of": "owner", "needed": 1 }, { "confirmed_by": { "people": [did(&ERIN), did(&MIA)] }, "needed": "all", "says": "Both auditors agree." }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "end_team": both.clone() } }));
+    let why = go(&start, &change(&start, Act::EndTeam, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err();
+    assert!(why.contains("1 of 2 of the people who confirm"), "{why}");
+    let waiting = start.progress(&Act::EndTeam, &[did(&SAM), did(&ERIN)]);
+    assert_eq!((waiting.steps[1].have, waiting.steps[1].needed, waiting.complete()), (1, 2, false));
+    // A named person who is removed does not make the step smaller either.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &MIA], json!({ "needed": { "end_team": both } }));
+    let fewer = go(&start, &change(&start, Act::Remove { member: did(&MIA) }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(go(&fewer, &change(&fewer, Act::EndTeam, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err().contains("1 of 2 of the people who confirm"));
+    // Nor is a confirming step passed over when its only person is the one the change is about.
+    let removing = json!({ "steps": [{ "of": "owner", "needed": 1 }, { "confirmed_by": { "people": [did(&ERIN)] }, "needed": 1, "says": "The auditor agrees." }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "remove_member": removing } }));
+    let why = go(&start, &change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
+    assert!(why.contains("Nobody in the team may do this"), "{why}");
+    assert!(go(&start, &change(&start, Act::Remove { member: did(&NED) }, &SAM, &[&SAM, &ERIN], &SAM)).is_ok());
+}
+
+#[test]
+fn a_lower_body_alone_never_seats_or_removes_a_higher_one() {
+    let steps = json!({ "steps": [{ "of": "member", "needed": "all" }, { "of": "owner", "needed": 1 }] });
+    // One owner, two members, and an editor who can also add members and change the agreement,
+    // so nothing but the steps stands between the members and the owner.
+    let mut document = agreement(&[&SAM], &[&ERIN, &NED], json!({ "needed": { "remove_member": steps.clone(), "give_role": steps, "change_agreement": 1, "tighten": 1 } }));
+    document["blocks"][0]["roles"]["editor"] = json!([did(&DANA)]);
+    document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "change_agreement", "read", "contribute"]);
+    let start = found(&document, &signed(&document, &[&SAM, &ERIN, &NED, &DANA]), &NoRecords).expect("the team is founded");
+    // The owner's step would be passed over, as its only person is the one it is about.
+    // The members' step alone does not hold what an owner holds: nobody can.
+    for act in [Act::Remove { member: did(&SAM) }, take(&SAM, "owner")] {
+        let why = go(&start, &change(&start, act.clone(), &ERIN, &[&ERIN, &NED], &ERIN)).unwrap_err();
+        assert!(why.contains("Nobody in the team may do this"), "{why}");
+        assert_eq!(start.progress(&act, &[did(&ERIN), did(&NED)]).needed, 0);
+    }
+    // Nor do they seat one of themselves: the owner's step is counted and waits for the owner.
+    let why = go(&start, &change(&start, give(&ERIN, "owner"), &NED, &[&NED, &ERIN], &NED)).unwrap_err();
+    assert!(why.contains("0 of 1 of the role \"owner\""), "{why}");
+    // The person given a role fills no step for their own seat: the other member is all of that step.
+    let seat = start.progress(&give(&ERIN, "owner"), &[did(&ERIN), did(&SAM)]);
+    assert_eq!(seat.steps.iter().map(|step| (step.have, step.needed)).collect::<Vec<_>>(), [(0, 1), (1, 1)]);
+    assert!(go(&start, &change(&start, give(&ERIN, "owner"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("0 of 1 of the role \"member\""));
+    assert!(go(&start, &change(&start, give(&ERIN, "owner"), &SAM, &[&SAM, &ERIN, &NED], &SAM)).unwrap().may_change(&did(&ERIN)));
+    // Removing a member still works: both steps are counted, and together they hold what a member holds.
+    assert!(go(&start, &change(&start, Act::Remove { member: did(&NED) }, &SAM, &[&SAM, &ERIN], &SAM)).is_ok());
+
+    // Roles named only to confirm say nothing of what the signers hold: a member confirming seats nobody.
+    let confirm = json!({ "steps": [{ "confirmed_by": { "roles": ["member", "owner"] }, "needed": 1, "says": "The poll passed." }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "give_role": confirm.clone(), "remove_member": confirm } }));
+    let why = go(&start, &change(&start, give(&ERIN, "owner"), &NED, &[&NED, &ERIN], &NED)).unwrap_err();
+    assert!(why.contains("Nobody in the team may do this"), "{why}");
+    let why = go(&start, &change(&start, Act::Remove { member: did(&SAM) }, &NED, &[&NED, &ERIN], &NED)).unwrap_err();
+    assert!(why.contains("Nobody in the team may do this"), "{why}");
+    // An agreement that asks every person to sign a new version needs everyone removable by people who are counted.
+    let unremovable = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": { "steps": [{ "confirmed_by": { "roles": ["owner"] }, "needed": 1, "says": "The poll passed." }] } }, "a_new_agreement_needs": "every_person" }));
+    assert!(rules(&unremovable).is_err());
+}
+
+#[test]
+fn steps_hold_through_the_other_ways_a_team_changes() {
+    let adding = json!({ "steps": [{ "of": "editor", "needed": 1 }, { "of": "owner", "needed": 1 }] });
+    let mut document = agreement(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "add_member": adding, "tighten": { "steps": [{ "of": "owner", "needed": "all" }] } } }));
+    document["blocks"][0]["roles"]["editor"] = json!([did(&NED)]);
+    let start = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN, &NED]), &NoRecords).expect("the team is founded");
+    // Taking the role a step counts from its last holder is refused.
+    let why = go(&start, &change(&start, take(&NED, "editor"), &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(why.contains("step for adding a member"), "{why}");
+    // So is a new version whose own steps the team could not complete.
+    let short = next_version(&start, &document, &|d| d["blocks"][2]["custom"]["needed"]["add_member"]["steps"][0]["needed"] = json!(2));
+    let why = go(&start, &change(&start, short, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
+    assert!(why.contains("step for adding a member"), "{why}");
+    // Adding someone straight in as an owner takes steps that hold what an owner holds: here they do, with the owner's step.
+    assert!(go(&start, &change(&start, add(&MIA, "owner"), &NED, &[&NED, &MIA], &NED)).unwrap_err().contains("0 of 1 of the role \"owner\""));
+    assert!(go(&start, &change(&start, add(&MIA, "owner"), &NED, &[&NED, &MIA, &SAM], &NED)).is_ok());
+    // A version that only takes powers away is counted by the steps stated for that.
+    let tighter = next_version(&start, &document, &|d| d["blocks"][1]["custom"]["roles"]["member"] = json!(["read"]));
+    let why = go(&start, &change(&start, tighter.clone(), &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(why.contains("1 of 2 of the role \"owner\""), "{why}");
+    assert!(go(&start, &change(&start, tighter, &SAM, &[&SAM, &DANA], &SAM)).is_ok());
+    // Being counted in a step lets nobody pause what only named people may, or confirm, or change the agreement alone.
+    assert!(!start.may_change(&did(&NED)) && !start.holders(May::RemoveMember).iter().any(|m| m.did == did(&NED)));
 }
