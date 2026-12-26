@@ -4326,3 +4326,37 @@ fn where_everyone_signs_one_step_of_removing_holds_what_every_role_holds() {
     assert!(problems.iter().any(|problem| problem.to_string().contains("one step is of a role that holds every power")), "{problems:?}");
     assert!(split(json!({ "needed": { "remove_member": steps } })).is_ok());
 }
+
+#[test]
+fn joining_straight_into_a_role_that_runs_the_team_takes_the_steps_for_giving_it() {
+    // Any one owner adds a member. Giving a role takes one member and one owner.
+    let steps = json!({ "steps": [{ "of": "member", "needed": 1 }, { "of": "owner", "needed": 1 }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "give_role": steps } }));
+    // Giving a role there takes one owner and one editor; a member is in no step and holds no counted power.
+    let plain_steps = json!({ "steps": [{ "of": "owner", "needed": 2 }] });
+    let (_, _, apart) = team(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "give_role": plain_steps } }));
+    // Joining as a plain member takes only what adding a member takes.
+    assert!(go(&apart, &change(&apart, add(&MIA, "member"), &SAM, &[&SAM, &MIA], &SAM)).is_ok());
+    assert!(apart.progress(&named(&apart, add(&MIA, "member")), &[did(&SAM), did(&MIA)]).steps.is_empty());
+    // Joining as an editor, who may add members, takes the steps for giving that role too.
+    let why = go(&start, &change(&start, add(&MIA, "editor"), &SAM, &[&SAM, &MIA], &SAM)).unwrap_err();
+    assert!(why.contains("0 of 1 of the role \"member\"") && why.contains("Joining straight into this role"), "{why}");
+    let waiting = start.progress(&named(&start, add(&MIA, "editor")), &[did(&SAM), did(&MIA)]);
+    assert_eq!(waiting.steps.iter().map(|step| (step.have, step.needed)).collect::<Vec<_>>(), [(1, 1), (0, 1), (1, 1)]);
+    assert_eq!((waiting.have, waiting.needed, waiting.complete(), waiting.could_sign.clone()), (2, 3, false, vec![did(&ERIN)]));
+    let all = [did(&SAM), did(&MIA), did(&ERIN)];
+    assert!(start.progress(&named(&start, add(&MIA, "editor")), &all).complete());
+    let joined = go(&start, &change(&start, add(&MIA, "editor"), &SAM, &[&SAM, &MIA, &ERIN], &SAM)).unwrap();
+    assert!(joined.holders(May::AddMember).iter().any(|m| m.did == did(&MIA)));
+    // A role that only votes in a step is guarded too: the owners do not fill the members' step with people of their choosing.
+    let votes = json!({ "steps": [{ "of": "member", "needed": "more_than_half" }, { "of": "owner", "needed": 1 }] });
+    let (_, _, voting) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "give_role": votes } }));
+    let why = go(&voting, &change(&voting, add(&MIA, "member"), &SAM, &[&SAM, &MIA], &SAM)).unwrap_err();
+    assert!(why.contains("0 of 2 of the role \"member\"") && why.contains("Joining straight into this role"), "{why}");
+    assert!(go(&voting, &change(&voting, add(&MIA, "member"), &SAM, &[&SAM, &MIA, &ERIN, &NED], &SAM)).is_ok());
+    // An editor is in no step there, and holds a counted power: guarded all the same.
+    assert!(go(&voting, &change(&voting, add(&MIA, "editor"), &SAM, &[&SAM, &MIA], &SAM)).is_err());
+    // Where giving a role is counted by one number, joining into a role is as it was.
+    let (_, _, plain) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    assert!(go(&plain, &change(&plain, add(&MIA, "editor"), &SAM, &[&SAM, &MIA], &SAM)).is_ok());
+}

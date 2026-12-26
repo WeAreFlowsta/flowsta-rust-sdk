@@ -2,7 +2,7 @@
 //! who is a member once they are all applied.
 
 use crate::change::{ask_text, head_text, place_text, sign_text, yes_text, Act, Entry, Kind, Signature};
-use crate::rules::{TermLength, is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Objection, Path, Rules, Step, StepOf, ThoseWhoAnswer, When, WhoMayPause, MAX_LATER, MAX_MEMBERS};
+use crate::rules::{TermLength, is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Objection, Path, Rules, Step, StepOf, ThoseWhoAnswer, When, WhoMayPause, COUNTED, MAX_LATER, MAX_MEMBERS};
 use sha2::{Digest, Sha256};
 use flowsta_agreements as format;
 use flowsta_certificates::{Records, CLOCK_ALLOWANCE_MS};
@@ -939,7 +939,10 @@ pub struct Progress {
 /// How one step of a change counted by steps stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepProgress {
-    /// Whose signatures the step counts.
+    /// Whose signatures the step counts. For someone joining straight
+    /// into a role that is given by steps, where adding a member is
+    /// counted by one number, that number is the first step here: the
+    /// roles that may add a member, with nothing to confirm.
     pub of: StepOf,
     /// What they confirm, for a step that confirms something.
     pub says: Option<String>,
@@ -1127,6 +1130,25 @@ impl State {
         steps
     }
 
+    /// Where the agreement counts giving a role by steps: the giving of
+    /// each role this change adds someone straight into that has a say
+    /// in the team. That is a role holding a counted power ([`COUNTED`]),
+    /// or one whose holders a step counts, now or in a later stage: a
+    /// role that only votes in a step is guarded as one that acts, or
+    /// those who add members could fill it and carry its step. Such an
+    /// addition takes the steps for giving the role too. Empty for any
+    /// other change, and for a role with no such say: joining as a
+    /// plain member takes only what adding a member takes.
+    fn seats(&self, act: &Act) -> Vec<Act> {
+        let Act::Add { member, roles, agreement, .. } = act else { return Vec::new() };
+        if self.rules.path(May::GiveRole.as_str()).is_none() {
+            return Vec::new();
+        }
+        let in_a_step = |rules: &Rules, role: &String| rules.all_paths().iter().any(|(_, path)| path.roles().contains(role));
+        let has_a_say = |role: &String| self.rules.may(role).iter().any(|may| COUNTED.contains(may)) || in_a_step(&self.rules, role) || self.rules.later.iter().any(|stage| stage.then.may(role).iter().any(|may| COUNTED.contains(may)) || in_a_step(&stage.then, role));
+        roles.iter().filter(|role| has_a_say(role)).map(|role| Act::GiveRole { member: member.clone(), role: role.clone(), agreement: agreement.clone() }).collect()
+    }
+
     /// The steps of a change the agreement counts by steps, as they
     /// stand with these people having signed. Empty for any other.
     fn step_progress(&self, act: &Act, agreed: &[String]) -> Vec<StepProgress> {
@@ -1204,11 +1226,46 @@ impl State {
                 }
             }
         }
-        let steps = self.step_progress(act, agreed);
-        let (have, needed, could_sign) = match self.ask(act).filter(|_| !self.alone(act, agreed)) {
+        let mut steps = self.step_progress(act, agreed);
+        let (mut have, mut needed, mut could_sign) = match self.ask(act).filter(|_| !self.alone(act, agreed)) {
             Some(ask) => self.count(&ask, agreed),
             None => (0, 0, Vec::new()),
         };
+        // Joining straight into a role that is given by steps takes
+        // those steps too. The count for adding a member, where it is
+        // one number, is then shown as a step of its own before them.
+        let seats = self.seats(act);
+        // Nobody can add this member at all: no step of giving a role changes that.
+        if !seats.is_empty() && needed == 0 {
+            return Progress { have: 0, needed: 0, could_sign: Vec::new(), must_sign: Vec::new(), one_must_sign: Vec::new(), steps: Vec::new() };
+        }
+        if !seats.is_empty() {
+            if steps.is_empty() {
+                let roles: Vec<String> = self.rules.roles.iter().filter(|(_, may)| may.contains(&May::AddMember)).map(|(role, _)| role.clone()).collect();
+                steps.push(StepProgress { of: StepOf::Confirmed(WhoMayPause::Named { roles, people: Vec::new() }), says: None, have: have.min(needed), needed, could_sign: could_sign.clone(), passed_over: false });
+            }
+            // Who could still sign is asked step by step here: nobody
+            // more is needed for a part that has its number.
+            if have >= needed {
+                could_sign.clear();
+            }
+            have = have.min(needed);
+            for seat in &seats {
+                let seat_steps = self.step_progress(seat, agreed);
+                // A role nobody can give by its steps: the change cannot be made.
+                if seat_steps.is_empty() {
+                    return Progress { have: 0, needed: 0, could_sign: Vec::new(), must_sign: Vec::new(), one_must_sign: Vec::new(), steps: Vec::new() };
+                }
+                for step in seat_steps.iter().filter(|step| !step.passed_over) {
+                    have += step.have.min(step.needed);
+                    needed += step.needed;
+                    could_sign.extend(step.could_sign.iter().filter(|_| step.have < step.needed).cloned());
+                }
+                steps.extend(seat_steps);
+            }
+            could_sign.sort();
+            could_sign.dedup();
+        }
         let must: Option<&String> = match act {
             Act::Add { member, kind: Kind::Person, .. } => Some(member),
             Act::Add { kind: Kind::Ai, answers_to, .. } => answers_to.as_ref(),
@@ -1460,6 +1517,13 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 }
             }
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody gives a role that may do more than their own."))?;
+            // Joining straight into a role that helps run the team is
+            // also counted as giving that role is, where the agreement
+            // counts giving a role by steps: the count for adding a
+            // member does not stand in for those steps.
+            for seat in state.seats(&proposal.act) {
+                state.enough(&seat, &agreed).map_err(|why| format!("{why} Joining straight into this role is counted as giving it is, beside what adding a member takes."))?;
+            }
             let mut held = roles.clone();
             held.sort();
             next.members.push(Member { did: member.clone(), kind: *kind, roles: held, answers_to: answers_to.clone(), answers_to_role: answers_to_role.clone(), until: *until, paused: None, since: entry.number });
