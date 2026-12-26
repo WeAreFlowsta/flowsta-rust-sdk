@@ -1131,17 +1131,22 @@ impl State {
     }
 
     /// Where the agreement counts giving a role by steps: the giving of
-    /// each role this change adds someone straight into that holds a
-    /// power counted in the team ([`COUNTED`]). Such an addition takes
-    /// those steps too. Empty for any other change, and for roles that
-    /// hold no such power: joining as a plain member takes only what
-    /// adding a member takes.
+    /// each role this change adds someone straight into that has a say
+    /// in the team. That is a role holding a counted power ([`COUNTED`]),
+    /// or one whose holders a step counts, now or in a later stage: a
+    /// role that only votes in a step is guarded as one that acts, or
+    /// those who add members could fill it and carry its step. Such an
+    /// addition takes the steps for giving the role too. Empty for any
+    /// other change, and for a role with no such say: joining as a
+    /// plain member takes only what adding a member takes.
     fn seats(&self, act: &Act) -> Vec<Act> {
         let Act::Add { member, roles, agreement, .. } = act else { return Vec::new() };
         if self.rules.path(May::GiveRole.as_str()).is_none() {
             return Vec::new();
         }
-        roles.iter().filter(|role| self.rules.may(role).iter().any(|may| COUNTED.contains(may))).map(|role| Act::GiveRole { member: member.clone(), role: role.clone(), agreement: agreement.clone() }).collect()
+        let in_a_step = |rules: &Rules, role: &String| rules.all_paths().iter().any(|(_, path)| path.roles().contains(role));
+        let has_a_say = |role: &String| self.rules.may(role).iter().any(|may| COUNTED.contains(may)) || in_a_step(&self.rules, role) || self.rules.later.iter().any(|stage| stage.then.may(role).iter().any(|may| COUNTED.contains(may)) || in_a_step(&stage.then, role));
+        roles.iter().filter(|role| has_a_say(role)).map(|role| Act::GiveRole { member: member.clone(), role: role.clone(), agreement: agreement.clone() }).collect()
     }
 
     /// The steps of a change the agreement counts by steps, as they
@@ -1230,6 +1235,10 @@ impl State {
         // those steps too. The count for adding a member, where it is
         // one number, is then shown as a step of its own before them.
         let seats = self.seats(act);
+        // Nobody can add this member at all: no step of giving a role changes that.
+        if !seats.is_empty() && needed == 0 {
+            return Progress { have: 0, needed: 0, could_sign: Vec::new(), must_sign: Vec::new(), one_must_sign: Vec::new(), steps: Vec::new() };
+        }
         if !seats.is_empty() {
             if steps.is_empty() {
                 let roles: Vec<String> = self.rules.roles.iter().filter(|(_, may)| may.contains(&May::AddMember)).map(|(role, _)| role.clone()).collect();
