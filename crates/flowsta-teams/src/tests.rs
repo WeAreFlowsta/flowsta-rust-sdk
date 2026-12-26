@@ -4264,3 +4264,43 @@ fn steps_hold_through_the_other_ways_a_team_changes() {
     // Being counted in a step lets nobody pause what only named people may, or confirm, or change the agreement alone.
     assert!(!start.may_change(&did(&NED)) && !start.holders(May::RemoveMember).iter().any(|m| m.did == did(&NED)));
 }
+
+#[test]
+fn whoever_takes_over_fills_no_step_for_their_own_seat() {
+    // Giving a role takes one member and one owner. Dana is replaced and Erin takes her roles.
+    let steps = json!({ "steps": [{ "of": "member", "needed": 1 }, { "of": "owner", "needed": 1 }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "give_role": steps } }));
+    let begin = |signers: &[&[u8; 32]]| go(&start, &change(&start, Act::ReplaceStart { who: did(&DANA), takes: Some(did(&ERIN)), agreement: String::new() }, &SAM, signers, &SAM));
+    // Erin's own signature is not the members' step: the other member's is.
+    let why = begin(&[&SAM, &ERIN]).unwrap_err();
+    assert!(why.contains("0 of 1 of the role \"member\""), "{why}");
+    assert_eq!(begin(&[&SAM, &NED]).unwrap().replacing.len(), 1);
+    // With nobody named to take over, only the count for removing is taken.
+    assert!(go(&start, &change(&start, Act::ReplaceStart { who: did(&DANA), takes: None, agreement: String::new() }, &SAM, &[&SAM], &SAM)).is_ok());
+}
+
+#[test]
+fn a_named_person_outside_the_team_is_counted_beside_a_roles_holders() {
+    // All of the members and the auditor confirm. The auditor never joined: the number stays two.
+    let both = json!({ "steps": [{ "of": "owner", "needed": 1 }, { "confirmed_by": { "roles": ["member"], "people": [did(&MIA)] }, "needed": "all", "says": "The members and the auditor agree." }] });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "end_team": both.clone() } }));
+    let why = go(&start, &change(&start, Act::EndTeam, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err();
+    assert!(why.contains("1 of 2 of the people who confirm"), "{why}");
+    // With the auditor in the team it is two of two.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN, &MIA], json!({ "needed": { "end_team": both } }));
+    assert_eq!(start.progress(&Act::EndTeam, &[did(&SAM), did(&ERIN)]).steps[1].needed, 2);
+    assert!(go(&start, &change(&start, Act::EndTeam, &SAM, &[&SAM, &ERIN, &MIA], &SAM)).unwrap().ended);
+}
+
+#[test]
+fn a_team_where_everyone_signs_keeps_removing_free_of_people_who_confirm() {
+    // Someone in a confirming step could be a person nobody may remove, and then stop every new version.
+    let confirmed = json!({ "steps": [{ "of": "owner", "needed": 1 }, { "confirmed_by": { "roles": ["member"] }, "needed": 1, "says": "A member agrees." }] });
+    let stuck = agreement(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "a_new_agreement_needs": "every_person", "needed": { "remove_member": confirmed.clone() } }));
+    let problems = rules(&stuck).unwrap_err();
+    assert!(problems.iter().any(|problem| problem.to_string().contains("none is of people who confirm")), "{problems:?}");
+    // Steps that count roles are fine, and so is the confirming step where not everyone signs a new version.
+    let counted = json!({ "steps": [{ "of": "owner", "needed": 1 }, { "of": "member", "needed": 1 }] });
+    assert!(rules(&agreement(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "a_new_agreement_needs": "every_person", "needed": { "remove_member": counted } }))).is_ok());
+    assert!(rules(&agreement(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "needed": { "remove_member": confirmed } }))).is_ok());
+}

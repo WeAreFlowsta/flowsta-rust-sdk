@@ -783,9 +783,15 @@ impl State {
     /// Checks that `agreed` holds enough of the people who may give
     /// roles to hand on every role `who` holds: the count for giving a
     /// role, for each, among people who hold all of it themselves.
-    fn enough_to_hand_on(&self, who: &str, agreed: &[String]) -> Result<(), String> {
+    ///
+    /// Counted by steps, the person who takes the roles is counted in no
+    /// step, as a person given a role is not: nobody fills a step for
+    /// their own seat.
+    fn enough_to_hand_on(&self, who: &str, takes: Option<&str>, agreed: &[String]) -> Result<(), String> {
         for role in self.member(who).map(|m| m.roles.clone()).unwrap_or_default() {
-            self.enough(&Act::TakeRole { member: who.to_string(), role }, agreed).map_err(|why| format!("{why} Handing their roles to someone is counted as giving a role is. Leave out who takes them to replace the person and give the roles afterward."))?;
+            let act = Act::TakeRole { member: who.to_string(), role };
+            let Some(ask) = self.ask(&act) else { continue };
+            self.enough_of(&Ask { about: takes, ..ask }, agreed).map_err(|why| format!("{why} Handing their roles to someone is counted as giving a role is. Leave out who takes them to replace the person and give the roles afterward."))?;
         }
         Ok(())
     }
@@ -968,10 +974,11 @@ struct Ask<'a> {
     needed: HowMany<'a>,
     covers: Vec<&'a str>,
     except: Option<&'a str>,
-    /// The person given a role. They are counted in no step of a change
-    /// counted by steps: a candidate does not fill a step for their own
-    /// seat. With one number they count as before, where they hold
-    /// every power of the role already.
+    /// The person given a role, or who takes the roles of someone
+    /// replaced. They are counted in no step of a change counted by
+    /// steps: a candidate does not fill a step for their own seat. With
+    /// one number they count as before, where they hold every power of
+    /// the role already.
     about: Option<&'a str>,
 }
 
@@ -1073,25 +1080,29 @@ impl State {
     ///   it can have its number without any one role signing. So a lower
     ///   body alone never seats or removes a higher one.
     ///
-    /// The person a change is about, and the person given a role, are
-    /// counted in no step. A step of a role whose only holder is that
-    /// person is passed over when another step remains. A share is of
+    /// The person a change is about, the person given a role, and the
+    /// person who takes the roles of someone replaced, are counted in no
+    /// step. A step of a role held only by them is passed over when
+    /// another step remains. A share is of
     /// the people in the step, that person included, as for one count.
     /// A confirming step's number is never made smaller for someone who
     /// is not in the team, or who is the person the change is about.
     fn steps(&self, path: &Path, ask: &Ask<'_>, agreed: &[String]) -> Vec<StepProgress> {
-        let about = ask.except.or(ask.about);
+        let left_out = |did: &str| ask.except == Some(did) || ask.about == Some(did);
         let mut steps: Vec<StepProgress> = Vec::new();
         for step in &path.steps {
             let everyone = self.step_people(step);
-            let people: Vec<&&Member> = everyone.iter().filter(|m| Some(m.did.as_str()) != about).collect();
+            let people: Vec<&&Member> = everyone.iter().filter(|m| !left_out(&m.did)).collect();
             let confirms = matches!(step.of, StepOf::Confirmed(_));
             if everyone.is_empty() || (confirms && people.is_empty()) {
                 return Vec::new();
             }
             let needed = match (&step.of, step.needed) {
                 (StepOf::Confirmed(_), Needed::Count(count)) => count as usize,
-                (StepOf::Confirmed(WhoMayPause::Named { roles, people: named }), needed) if roles.is_empty() => needed.of(named.len()),
+                // All, or a share, is of the roles' holders and of every
+                // person named, in the team or not: a named person who
+                // left is not counted around.
+                (StepOf::Confirmed(WhoMayPause::Named { people: named, .. }), needed) => needed.of(everyone.len() + named.iter().filter(|did| !everyone.iter().any(|m| m.did == **did)).count()),
                 (StepOf::Confirmed(_), needed) => needed.of(everyone.len()),
                 (StepOf::Role(_), Needed::Share(share)) => share.of(everyone.len()).min(people.len()),
                 (StepOf::Role(_), needed) => needed.of(people.len()).min(people.len()),
@@ -1142,15 +1153,21 @@ impl State {
     /// Checks that enough of the people who may make this change are among
     /// `agreed`. A number larger than the people there are means all of them.
     fn enough(&self, act: &Act, agreed: &[String]) -> Result<(), String> {
-        let Some(ask) = self.ask(act) else { return Ok(()) };
-        let (have, needed, _) = self.count(&ask, agreed);
+        match self.ask(act) {
+            Some(ask) => self.enough_of(&ask, agreed),
+            None => Ok(()),
+        }
+    }
+
+    fn enough_of(&self, ask: &Ask<'_>, agreed: &[String]) -> Result<(), String> {
+        let (have, needed, _) = self.count(ask, agreed);
         if needed == 0 {
             return Err(format!("Nobody in the team may do this ({}).", ask.may.as_str()));
         }
         if have < needed {
             if let HowMany::Steps(path) = ask.needed {
                 let short: Vec<String> = self
-                    .steps(path, &ask, agreed)
+                    .steps(path, ask, agreed)
                     .iter()
                     .filter(|step| !step.passed_over && step.have < step.needed)
                     .map(|step| match &step.of {
@@ -1792,7 +1809,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     // Handing their roles to someone is giving roles: it
                     // takes that count too, beside the one for removing.
                     if takes.is_some() {
-                        state.enough_to_hand_on(who, &agreed)?;
+                        state.enough_to_hand_on(who, takes.as_deref(), &agreed)?;
                     }
                     (*days, takes.clone())
                 }
@@ -1823,7 +1840,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 IfSomeoneCannotAct::TheOthers { .. } => {
                     state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Finishing this is counted as removing them is, among the people who may now."))?;
                     if wait.takes.is_some() {
-                        state.enough_to_hand_on(&wait.who, &agreed)?;
+                        state.enough_to_hand_on(&wait.who, wait.takes.as_deref(), &agreed)?;
                     }
                 }
                 IfSomeoneCannotAct::NobodyYet => return Err(NOBODY_YET.into()),
