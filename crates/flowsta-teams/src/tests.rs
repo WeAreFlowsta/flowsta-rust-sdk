@@ -1294,6 +1294,9 @@ fn someone_who_cannot_act_is_replaced_by_each_of_the_choices() {
     let back = go(&replaced, &change(&replaced, Act::Back, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(back.member(&did(&SAM)).unwrap().away.is_none() && back.may_change(&did(&SAM)) && back.holders(May::ChangeAgreement).len() == 3);
     assert!(go(&back, &change(&back, add(&MIA, "member"), &SAM, &[&SAM, &MIA], &SAM)).is_ok());
+    // Whoever is left does not remove him alone while he is away: he is still one of the pair.
+    assert!(go(&replaced, &change(&replaced, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).is_ok(), "three owners with Erin: the two present remove by their count");
+    assert!(replaced.membership(&did(&SAM), T0).unwrap().away);
     // He can also leave while away.
     assert!(go(&replaced, &change(&replaced, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap().member(&did(&SAM)).is_none());
 
@@ -4462,28 +4465,29 @@ fn a_quiet_person_is_marked_away_and_counted_in_nothing_until_they_are_back() {
 }
 
 #[test]
-fn when_the_only_person_who_runs_a_team_is_gone_the_rest_name_who_takes_over() {
-    // One owner and four members who only read and add.
+fn people_who_only_read_never_mark_the_person_who_runs_the_team_away() {
+    // One owner and four members who only read and add: no count of theirs begins the wait.
     let (_, _, start) = team(&[&SAM], &[&DANA, &ERIN, &NED, &MIA], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
-    let begin = |takes: Option<&[u8; 32]>, signers: &[&[u8; 32]]| change(&start, Act::ReplaceStart { who: did(&SAM), takes: takes.map(|t| did(t)), agreement: String::new() }, signers[0], signers, signers[0]);
-    // Nobody counts for it by the agreement, so three quarters of the rest do: three of four.
-    let stands = start.progress(&Act::ReplaceStart { who: did(&SAM), takes: Some(did(&DANA)), agreement: start.rules.hash.clone() }, &[did(&DANA)]);
-    assert_eq!((stands.have, stands.needed), (1, 3));
-    assert!(go(&start, &begin(Some(&DANA), &[&DANA, &ERIN])).unwrap_err().contains("2 of 3"));
-    // They say who takes over, a person in the team; Sam's own signature is not one of theirs.
-    assert!(go(&start, &begin(None, &[&DANA, &ERIN, &NED])).unwrap_err().contains("Name the person who takes over"));
-    assert!(go(&start, &begin(Some(&DANA), &[&SAM, &DANA, &ERIN])).unwrap_err().contains("2 of 3"));
-    let started = begin(Some(&DANA), &[&DANA, &ERIN, &NED]);
-    let waiting = go(&start, &started).unwrap();
-    // Sam cancels it by acting.
-    assert!(go(&waiting, &change(&waiting, Act::ReplaceCancel { start: started.proposal.hash() }, &SAM, &[&SAM], &SAM)).unwrap().replacing.is_empty());
-    // After the wait the same three finish it: Dana runs the team, Sam is away and still in it.
-    let finish = change(&waiting, Act::ReplaceFinish { start: started.proposal.hash() }, &DANA, &[&DANA, &ERIN, &NED], &DANA);
-    assert!(apply(&waiting, &finish, &NoRecords, &sealed_at(&[(started.hash(), T0), (finish.hash(), T0 + 29 * DAY_MS)])).unwrap_err().contains("not over"));
-    let done = apply(&waiting, &finish, &NoRecords, &sealed_at(&[(started.hash(), T0), (finish.hash(), T0 + 30 * DAY_MS)])).unwrap();
-    assert!(done.may_change(&did(&DANA)) && !done.may_change(&did(&SAM)) && done.member(&did(&SAM)).is_some_and(|sam| sam.away.is_some()));
-    // Where someone else who runs it can begin the wait, the rest cannot: the agreement's count stands.
-    let (_, _, two) = team(&[&SAM, &BOT], &[&DANA, &ERIN, &NED, &MIA], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
-    let theirs = change(&two, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&DANA)), agreement: String::new() }, &DANA, &[&DANA, &ERIN, &NED, &MIA], &DANA);
-    assert!(go(&two, &theirs).unwrap_err().contains("0 of 1"));
+    let theirs = change(&start, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&DANA)), agreement: String::new() }, &DANA, &[&DANA, &ERIN, &NED, &MIA], &DANA);
+    assert!(go(&start, &theirs).unwrap_err().contains("Nobody in the team may do this"));
+    assert_eq!(start.progress(&Act::ReplaceStart { who: did(&SAM), takes: None, agreement: start.rules.hash.clone() }, &[did(&DANA)]).needed, 0);
+    // Someone takes over only from a person who helps run the team.
+    let plain = change(&start, Act::ReplaceStart { who: did(&ERIN), takes: Some(did(&DANA)), agreement: String::new() }, &SAM, &[&SAM], &SAM);
+    assert!(go(&start, &plain).unwrap_err().contains("only from a person who helps run the team"));
+}
+
+#[test]
+fn whoever_is_left_of_a_pair_does_not_remove_the_one_who_is_away() {
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    let begin = change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA);
+    let waiting = go(&start, &begin).unwrap();
+    let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &DANA, &[&DANA], &DANA);
+    let away = apply(&waiting, &finish, &NoRecords, &sealed_at(&[(begin.hash(), T0), (finish.hash(), T0 + 30 * DAY_MS)])).unwrap();
+    assert!(away.member(&did(&SAM)).is_some_and(|sam| sam.away.is_some()));
+    // Dana runs the team alone meanwhile, and still does not remove Sam alone.
+    assert!(go(&away, &change(&away, add(&MIA, "member"), &DANA, &[&DANA, &MIA], &DANA)).is_ok());
+    assert!(go(&away, &change(&away, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("Neither removes the other alone"));
+    // Sam is back with one act of his own, whatever Dana wishes.
+    let back = go(&away, &change(&away, Act::Back, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(back.may_change(&did(&SAM)));
 }
