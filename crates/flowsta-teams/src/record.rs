@@ -2104,14 +2104,17 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     return Err("The person named to take over is suspended. Lift that first, or name someone else.".into());
                 }
             }
-            if state.suspended.iter().any(|member| names_in_a_step(&new, member)) {
-                return Err("Someone named to confirm a step is suspended. Lift that first, or name someone else.".into());
+            let named_later = |member: &String| new.later.iter().any(|stage| names_in_a_step(&stage.then, member) || matches!(&stage.then.if_someone_cannot_act, IfSomeoneCannotAct::Named { who, .. } if who == member));
+            if state.suspended.iter().any(|member| names_in_a_step(&new, member) || named_later(member)) {
+                return Err("Someone this version names, to confirm a step or to take over, is suspended. Lift that first, or name someone else.".into());
             }
             state.enough(&proposal.act, &agreed)?;
             // Where every person signs a new version, nobody is set
             // aside for the vote and bound by it afterwards.
             // Not where nobody is left who could lift it: the agreement is then the way out.
-            let can_be_lifted = |member: &String| state.ask(&Act::Unsuspend { member: member.clone(), agreement: rules.hash.clone() }).is_some_and(|ask| state.count(&ask, &[]).1 > 0);
+            // Asked as it would be counted: with every person taking part having signed.
+            let everyone: Vec<String> = state.members.iter().filter(|m| m.kind == Kind::Person && m.away.is_none()).map(|m| m.did.clone()).collect();
+            let can_be_lifted = |member: &String| state.enough(&Act::Unsuspend { member: member.clone(), agreement: rules.hash.clone() }, &everyone).is_ok();
             if rules.a_new_agreement_needs_everyone && !state.renames(document) && state.suspended.iter().any(can_be_lifted) {
                 return Err("Every person in this team signs a new version of its agreement, and someone is suspended. Lift the suspension, or remove them, first.".into());
             }
