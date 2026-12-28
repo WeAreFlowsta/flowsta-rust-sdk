@@ -2433,6 +2433,14 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     let approved = check(&[said(&DANA), said(&NED)]).unwrap();
     assert_eq!((approved.asker.clone(), approved.power.as_str(), approved.request.clone(), approved.emergency), (did(&BOT), PROD, "ab".repeat(32), false));
     assert_eq!({ let mut by = approved.by.clone(); by.sort(); by }, sorted(&[&DANA, &NED]));
+    // Someone past the day they are in the team until says yes to nothing, and their AI asks for nothing.
+    let past = |who: &[u8; 32]| {
+        let mut team = team.clone();
+        team.members.iter_mut().find(|m| m.did == did(who)).unwrap().until = Some(now - 1);
+        team
+    };
+    assert!(check_ask(&past(&NED), &ask, &[said(&DANA), said(&NED)], now, &NoRecords).unwrap_err().contains("1 of 2"));
+    assert!(check_ask(&past(&ERIN), &ask, &[said(&DANA), said(&NED)], now, &NoRecords).unwrap_err().contains("paused"));
     // Erin answers for the AI: one of the two yeses may be hers, not both of two that are needed with nobody else.
     assert!(check(&[said(&ERIN), said(&DANA)]).is_ok());
     assert!(check(&[said(&ERIN)]).unwrap_err().contains("1 of 2"));
@@ -4935,10 +4943,11 @@ fn a_person_can_be_in_the_team_until_a_day() {
     let last = change(&alone, end(&ERIN), &ERIN, &[&ERIN], &ERIN);
     assert!(apply(&alone, &last, &NoRecords, &sealed_at(&[(last.hash(), day + 1)])).unwrap_err().contains("so they stay"));
     assert!(!alone.goes_on_without(&did(&ERIN)) && joined.goes_on_without(&did(&ERIN)));
+    assert!(alone.membership(&did(&ERIN), day + 1).is_some(), "kept by the history, they can still act to mend the team");
 
     // Nobody with an end day is named to take over from someone.
     let (_, _, others) = team(&[&SAM, &DANA], &[], json!({}));
     let visiting = go(&others, &change(&others, add(&ERIN, Some(day)), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
     let takeover = change(&visiting, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
-    assert!(go(&visiting, &takeover).unwrap_err().contains("with no end day"));
+    assert!(go(&visiting, &takeover).unwrap_err().contains("in the team until a day"));
 }
