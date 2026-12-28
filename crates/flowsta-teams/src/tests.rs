@@ -45,7 +45,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     if let Some(choice) = who_may.get("if_someone_cannot_act") {
         stated["if_someone_cannot_act"] = choice.clone();
     }
-    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life"] {
+    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left"] {
         if let Some(answer) = who_may.get(key) {
             stated[key] = answer.clone();
         }
@@ -4490,4 +4490,57 @@ fn whoever_is_left_of_a_pair_does_not_remove_the_one_who_is_away() {
     // Sam is back with one act of his own, whatever Dana wishes.
     let back = go(&away, &change(&away, Act::Back, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(back.may_change(&did(&SAM)));
+}
+
+#[test]
+fn when_nobody_who_runs_a_team_is_left_the_rest_name_who_takes_over_where_the_agreement_says_so() {
+    let rest = json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 }, "if_nobody_is_left": { "the_rest": "three_quarters", "after_days": 45 } });
+    // One owner and four members who only read and add.
+    let (_, _, start) = team(&[&SAM], &[&DANA, &ERIN, &NED, &MIA], rest.clone());
+    assert_eq!(start.rules.rest_takes_over, Some((Needed::Share(format::Share::ThreeQuarters), 45)));
+    assert!(start.rules.blocks(&|_, _| "As set out here.".into()).iter().any(|block| block["custom"]["if_nobody_is_left"] == json!({ "the_rest": "three_quarters", "after_days": 45 })), "written back as it was read");
+    let begin = |state: &State, takes: Option<&[u8; 32]>, signers: &[&[u8; 32]]| change(state, Act::ReplaceStart { who: did(&SAM), takes: takes.map(|t| did(t)), agreement: String::new() }, signers[0], signers, signers[0]);
+    // Three quarters of the four others: three. Sam's own signature is not one of theirs.
+    let stands = start.progress(&Act::ReplaceStart { who: did(&SAM), takes: Some(did(&DANA)), agreement: start.rules.hash.clone() }, &[did(&DANA)]);
+    assert_eq!((stands.have, stands.needed), (1, 3));
+    assert!(go(&start, &begin(&start, Some(&DANA), &[&DANA, &ERIN])).unwrap_err().contains("2 of 3"));
+    assert!(go(&start, &begin(&start, Some(&DANA), &[&DANA, &SAM, &ERIN])).unwrap_err().contains("2 of 3"));
+    // They say who takes over.
+    assert!(go(&start, &begin(&start, None, &[&DANA, &ERIN, &NED])).unwrap_err().contains("Name the person who takes over"));
+    let started = begin(&start, Some(&DANA), &[&DANA, &ERIN, &NED]);
+    let waiting = go(&start, &started).unwrap();
+    assert_eq!(waiting.replacing[0].days, 45, "the wait is the rule's own");
+    // Sam cancels it by acting.
+    assert!(go(&waiting, &change(&waiting, Act::ReplaceCancel { start: started.proposal.hash() }, &SAM, &[&SAM], &SAM)).unwrap().replacing.is_empty());
+    // After the wait the same count finishes it: Dana runs the team, Sam is away and still in it.
+    let finish = change(&waiting, Act::ReplaceFinish { start: started.proposal.hash() }, &DANA, &[&DANA, &ERIN, &NED], &DANA);
+    assert!(apply(&waiting, &finish, &NoRecords, &sealed_at(&[(started.hash(), T0), (finish.hash(), T0 + 44 * DAY_MS)])).unwrap_err().contains("not over"));
+    let done = apply(&waiting, &finish, &NoRecords, &sealed_at(&[(started.hash(), T0), (finish.hash(), T0 + 45 * DAY_MS)])).unwrap();
+    assert!(done.may_change(&did(&DANA)) && !done.may_change(&did(&SAM)) && done.member(&did(&SAM)).is_some_and(|sam| sam.away.is_some()));
+    // Dana does not remove Sam alone afterward, and Sam is back with one act.
+    assert!(go(&done, &change(&done, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("Neither removes the other alone"));
+    assert!(go(&done, &change(&done, Act::Back, &SAM, &[&SAM], &SAM)).unwrap().may_change(&did(&SAM)));
+
+    // People who came in after Sam last took part are not counted: filling the team carries nothing.
+    let mut filled = start.clone();
+    for (n, late) in [[21u8; 32], [22; 32], [23; 32], [24; 32], [25; 32], [26; 32], [27; 32], [28; 32], [29; 32], [30; 32], [31; 32], [32; 32]].iter().enumerate() {
+        filled.members.push(Member { did: did(late), kind: Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None, paused: None, since: 1 + n as u64, away: None, last: 0 });
+    }
+    let stands = filled.progress(&Act::ReplaceStart { who: did(&SAM), takes: Some(did(&DANA)), agreement: filled.rules.hash.clone() }, &[]);
+    assert_eq!((stands.needed, stands.could_sign.len()), (3, 4));
+
+    // With someone else who runs the team taking part, the rest have no say: the agreement's count stands.
+    let (_, _, two) = team(&[&SAM, &BOT], &[&DANA, &ERIN, &NED, &MIA], rest.clone());
+    assert!(go(&two, &begin(&two, Some(&DANA), &[&DANA, &ERIN, &NED, &MIA])).unwrap_err().contains("0 of 1"));
+    // And without the rule in the agreement they have none either.
+    let (_, _, plain) = team(&[&SAM], &[&DANA, &ERIN, &NED, &MIA], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    assert!(go(&plain, &begin(&plain, Some(&DANA), &[&DANA, &ERIN, &NED, &MIA])).unwrap_err().contains("Nobody in the team may do this"));
+
+    // The rule reads as a share or all, with a wait of a week or more, and never beside a person named.
+    let with = |value: Value| rules(&agreement(&[&SAM], &[&DANA], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 }, "if_nobody_is_left": value })));
+    assert!(with(json!({ "the_rest": "all", "after_days": 7 })).is_ok());
+    assert!(with(json!({ "the_rest": 2, "after_days": 30 })).is_err());
+    assert!(with(json!({ "the_rest": "two_thirds", "after_days": 6 })).is_err());
+    let named = rules(&agreement(&[&SAM], &[&DANA], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 30 }, "if_nobody_is_left": { "the_rest": "all", "after_days": 30 } })));
+    assert!(named.unwrap_err().iter().any(|problem| problem.to_string().contains("names one way")));
 }
