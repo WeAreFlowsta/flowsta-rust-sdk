@@ -202,7 +202,8 @@
 //!   read from the network's time, and the team is ended. Before that,
 //!   a new version of the agreement moves the day or drops the rule by
 //!   its own count, and adding people takes the team back above its
-//!   number ([`State::below_since`]); the days begin again under a
+//!   number ([`State::below_since`], its time asked under
+//!   [`since_key`]); the days begin again under a
 //!   version that states the number or the days differently. Placed
 //!   beside another change at one point of the history, the ending
 //!   goes last among changes as well vouched for, so it may need to be
