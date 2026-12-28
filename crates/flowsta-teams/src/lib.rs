@@ -151,7 +151,14 @@
 //!   in the team may object ([`Act::Object`]): the change then waits
 //!   longer, or is not made while the objection stands, as the agreement
 //!   says. A change every person in the team signed is made at once, and
-//!   nothing that takes trust away is ever slowed ([`State::showing`]).
+//!   nothing that takes trust away is slowed ([`State::showing`]), with
+//!   one exception an agreement can state: notice of a removal
+//!   (`removal_notice_days`). The removal of a person is then shown with
+//!   its reason for those days, whatever anyone objects; an agreement
+//!   change does not begin its days again; it can be made for 30 days
+//!   after them; and a version that drops or shortens the notice takes
+//!   every person's signature. Suspending is not slowed: a team that
+//!   fears what the person does meanwhile suspends first, then shows.
 //!   The days are only as strong as the count to remove someone: people
 //!   removed first are no longer among "every person". Not slowed, by
 //!   design: renewing or resuming an AI, resuming a tool, a standing

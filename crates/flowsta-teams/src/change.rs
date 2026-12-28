@@ -277,7 +277,8 @@ impl Act {
 
     /// True for the kinds of change a team may ask to be shown first, and
     /// that can be objected to: those that hand out trust. Nothing that
-    /// takes trust away is among them, nor replacing someone who cannot
+    /// takes trust away is among them (a removal the agreement gives
+    /// notice of is shown too, by its own rule, and is not objected to), nor replacing someone who cannot
     /// act. A new version of the agreement that only takes powers away is
     /// left out where the change is applied.
     pub fn hands_out_trust(&self) -> bool {
@@ -679,12 +680,12 @@ impl Proposal {
             "open" => {
                 let shown = fields(&["shows"])?.get("shows").ok_or(format!("{what} shows nothing"))?;
                 // Said before reading it, so a showing inside a showing is never read down.
-                if !["add", "open_link", "give_role", "renew_role", "renew_member", "change_agreement", "end_team", "sign_for"].contains(&shown["change"]["act"].as_str().unwrap_or("")) {
-                    return Err(format!("{what}: only a change that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it is shown to the team first"));
+                if !["add", "open_link", "give_role", "renew_role", "renew_member", "change_agreement", "end_team", "sign_for", "remove"].contains(&shown["change"]["act"].as_str().unwrap_or("")) {
+                    return Err(format!("{what}: only a change that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it, or a removal the agreement gives notice of, is shown to the team first"));
                 }
                 let shows = Proposal::from_value(shown).map_err(|why| format!("{what} shows a change that does not read: {why}"))?;
-                if !shows.act.hands_out_trust() {
-                    return Err(format!("{what}: only a change that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it is shown to the team first"));
+                if !shows.act.hands_out_trust() && !matches!(shows.act, Act::Remove { .. }) {
+                    return Err(format!("{what}: only a change that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it, or a removal the agreement gives notice of, is shown to the team first"));
                 }
                 Act::Open { shows: Box::new(shows) }
             }

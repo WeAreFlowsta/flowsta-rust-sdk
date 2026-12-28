@@ -105,7 +105,7 @@
         },
         {
           "type": "object",
-          "description": "A member is removed. They have no say in it.",
+          "description": "A member is removed. They have no say in it. Where the agreement gives notice of a removal (removal_notice_days), the removal of a person is first shown to the team with its reason.",
           "required": [
             "act",
             "member"
@@ -621,7 +621,7 @@
         },
         {
           "type": "object",
-          "description": "Whoever proposes a change shows it to the team: shows is the whole proposed change, one that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it. Where the team's agreement states an objection rule, the days a change must be shown for are measured from this entry, by the network's time. It needs nobody else's signature.",
+          "description": "Whoever proposes a change shows it to the team: shows is the whole proposed change, one that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it; or a removal of a person, where the agreement gives notice of one (removal_notice_days), which then carries its reason as the note. Where the team's agreement states an objection rule, the days a change must be shown for are measured from this entry, by the network's time. It needs nobody else's signature.",
           "required": [
             "act",
             "shows"
@@ -638,7 +638,7 @@
         },
         {
           "type": "object",
-          "description": "A person in the team objects to a change that was shown: proposal is that change's hash. What it does is the agreement's to say (who_may.custom.objection); where the agreement states no objection rule it is refused. It stands while its author is a person in the team and has not withdrawn it.",
+          "description": "A person in the team objects to a change that was shown: proposal is that change's hash. What it does is the agreement's to say (who_may.custom.objection); an objection to a removal shown to the team is refused; where the agreement states no objection rule it is refused. It stands while its author is a person in the team and has not withdrawn it.",
           "required": [
             "act",
             "proposal"

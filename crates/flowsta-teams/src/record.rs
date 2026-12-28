@@ -225,6 +225,10 @@ pub struct Shown {
     pub entry: String,
     /// Who proposed it and showed it.
     pub by: String,
+    /// For a removal the agreement gives notice of: the person it
+    /// removes. Such a showing stays here after the time it can be made
+    /// in has passed ([`REMOVAL_KEEPS_DAYS`]): a caller with a clock compares.
+    pub removes: Option<String>,
 }
 
 /// The most changes one person has shown to the team and not yet made.
@@ -771,9 +775,11 @@ impl State {
     /// One nobody objects to is forgotten: showing it again says all there
     /// is to say, and one that can no longer be made keeps no place.
     fn show_again(&mut self) {
+        // Notice of a removal already given stays given: its days are
+        // read from the rules in force when it is made.
         let objections = &self.objections;
-        self.shown.retain(|shown| objections.iter().any(|(proposal, _)| *proposal == shown.proposal));
-        for shown in &mut self.shown {
+        self.shown.retain(|shown| shown.removes.is_some() || objections.iter().any(|(proposal, _)| *proposal == shown.proposal));
+        for shown in self.shown.iter_mut().filter(|shown| shown.removes.is_none()) {
             shown.entry.clear();
         }
     }
@@ -818,7 +824,7 @@ impl State {
     /// proposer is no longer a person in the team; and each objection to
     /// a change no longer shown, or by someone no longer a person here.
     fn drop_ended_shows(&mut self) {
-        let shown: Vec<Shown> = self.shown.iter().filter(|shown| !self.done.contains(&shown.proposal) && !self.taken_back.iter().any(|(taken, by)| *taken == shown.proposal && *by == shown.by) && self.person(&shown.by).is_some()).cloned().collect();
+        let shown: Vec<Shown> = self.shown.iter().filter(|shown| !self.done.contains(&shown.proposal) && !self.taken_back.iter().any(|(taken, by)| *taken == shown.proposal && *by == shown.by) && self.person(&shown.by).is_some() && shown.removes.as_ref().is_none_or(|gone| self.person(gone).is_some())).cloned().collect();
         let objections: Vec<(String, String)> = self.objections.iter().filter(|(proposal, by)| shown.iter().any(|shown| shown.proposal == *proposal) && self.person(by).is_some()).cloned().collect();
         self.shown = shown;
         self.objections = objections;
@@ -849,6 +855,21 @@ impl State {
     /// agreement that only takes powers away. Whatever the agreement
     /// says, a change every person in the team has signed is made at once.
     pub fn showing(&self, act: &Act, hash: &str, agreed: &[String]) -> Showing {
+        // A removal of a person, where the agreement gives notice of one:
+        // shown for its days with its reason, whatever anyone objects.
+        // Made at once only when every person signed, the one who goes too.
+        if let (Act::Remove { member }, Some(days)) = (act, self.rules.removal_notice) {
+            if self.person(member).is_none() {
+                return Showing::Free;
+            }
+            if agreed.contains(member) && self.members.iter().filter(|m| m.kind == Kind::Person && m.away.is_none()).all(|person| agreed.contains(&person.did)) {
+                return Showing::Free;
+            }
+            return match self.shown.iter().find(|shown| shown.proposal == hash && !shown.entry.is_empty()) {
+                Some(shown) => Showing::Wait { since: shown.entry.clone(), days },
+                None => Showing::NotShown,
+            };
+        }
         let (notice_days, holds_days) = match self.rules.objection {
             Objection::Said => return Showing::Free,
             Objection::Holds { notice_days, holds_days } => (notice_days, Some(holds_days)),
@@ -1582,6 +1603,8 @@ impl State {
 
 const ONE_OF_A_PAIR: &str = "Two people can remove someone here, and this is one of them. Neither removes the other alone: one of them leaves, or the team is ended.";
 const PAIR_ROLE: &str = "Two people can remove someone here, and this is one of them. Taking this role from them would leave it to the other alone. They give it up themselves, or sign this too.";
+/// A removal the team was shown can be made for this long after its days are over.
+pub const REMOVAL_KEEPS_DAYS: u64 = 30;
 const SUSPENDED: &str = "The team suspended you, so you take no part in it until the team lifts that. You can still leave.";
 const AWAY: &str = "You are marked away in this team. Say you are back first: you are counted again at once.";
 const NOBODY_YET: &str = "The team's agreement names nobody to take over yet. Change the agreement to say who does: the others, counted as removing someone is, or a person named.";
@@ -2109,6 +2132,13 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("Someone this version names, to confirm a step or to take over, is suspended. Lift that first, or name someone else.".into());
             }
             state.enough(&proposal.act, &agreed)?;
+            // The notice before a removal protects each person: a version
+            // that drops or shortens it, now or in a later stage, takes
+            // every person's signature, whoever is away or suspended too.
+            let least = std::iter::once(&new).chain(new.later.iter().map(|stage| &stage.then)).map(|rules| rules.removal_notice.unwrap_or(0)).min().unwrap_or(0);
+            if rules.removal_notice.is_some_and(|days| least < days) && state.members.iter().any(|member| member.kind == Kind::Person && !agreed.contains(&member.did)) {
+                return Err("This version drops or shortens the notice before a removal. That takes the signature of every person in the team.".into());
+            }
             // Where every person signs a new version, nobody is set
             // aside for the vote and bound by it afterwards.
             // Not where nobody is left who could lift it: the agreement is then the way out.
@@ -2601,6 +2631,26 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if shows.by != by {
                 return Err("Whoever proposes a change shows it to the team.".into());
             }
+            // A removal is shown only where the agreement gives notice of one, and says why.
+            if let Act::Remove { member } = &shows.act {
+                if rules.removal_notice.is_none() || state.person(member).is_none() {
+                    return Err("Under this team's agreement a removal like this is not shown to the team first: it is made as soon as enough have signed it.".into());
+                }
+                if shows.note.as_deref().is_none_or(|note| note.trim().is_empty()) {
+                    return Err("A removal shown to the team says why. Write the reason with it.".into());
+                }
+                // Only someone whose signature counts toward removing them writes it into the team's history.
+                if state.ask(&shows.act).is_none_or(|ask| state.count(&ask, &[by.to_string()]).0 == 0) {
+                    return Err("A removal is shown to the team by someone who may remove that person.".into());
+                }
+                if state.one_of_a_pair(member) {
+                    return Err(ONE_OF_A_PAIR.into());
+                }
+                // One at a time from each person: no row of notices kept ready.
+                if state.shown.iter().any(|have| have.by == by && have.removes.as_deref() == Some(member.as_str()) && have.proposal != shows.hash()) {
+                    return Err("You have shown the team a removal of this person already. Take that one back, or show it again.".into());
+                }
+            }
             let shown = shows.hash();
             // Alone in the team there is nobody to show it to, and a change
             // one person signs is made at once: a showing never begins
@@ -2619,7 +2669,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if next.shown.iter().filter(|have| have.by == by).count() >= MAX_SHOWN_EACH {
                 return Err(format!("You have {MAX_SHOWN_EACH} changes shown to the team that are not made yet, which is the most. Take one back first."));
             }
-            next.shown.push(Shown { proposal: shown, entry: entry.hash(), by: by.to_string() });
+            next.shown.push(Shown { proposal: shown, entry: entry.hash(), by: by.to_string(), removes: match &shows.act { Act::Remove { member } => Some(member.clone()), _ => None } });
         }
         Act::Object { proposal } => {
             if rules.objection == Objection::Said {
@@ -2627,6 +2677,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             if !state.shown.iter().any(|shown| shown.proposal == *proposal) {
                 return Err("That change is not one shown to the team now: it was never shown, or it is made or taken back already.".into());
+            }
+            if state.shown.iter().any(|shown| shown.proposal == *proposal && shown.removes.is_some()) {
+                return Err("An objection does not hold a removal. Say what you think beside it; the person removed can answer there too.".into());
             }
             if state.objections.iter().any(|(to, who)| to == proposal && who == by) {
                 return Err("You object to that change already.".into());
@@ -2694,6 +2747,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // the agreement says so. The agreement in force before it decides.
     match state.showing(&proposal.act, &hash, &agreed) {
         Showing::Free => {}
+        Showing::NotShown if matches!(proposal.act, Act::Remove { .. }) => return Err("The team's agreement gives notice of a removal: this one has not been shown to the team, with its reason, for its days. It is made at once only when every person in the team has signed it, the person removed included.".into()),
         Showing::NotShown => return Err("The team's agreement says a change like this is shown to the team before it is made, and this one has not been shown. It is made at once only when every person in the team has signed it.".into()),
         Showing::Stopped { by } => return Err(format!("{} in the team object to this change, and the team's agreement says it is not made while an objection stands. It is made once they withdraw, or are no longer in the team.", if by.len() == 1 { "One person".to_string() } else { format!("{} people", by.len()) })),
         Showing::Wait { since, days } => {
@@ -2703,6 +2757,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             let ready = began.saturating_add(u64::from(days) * DAY_MS);
             if now < ready {
                 return Err(format!("This change has not been shown to the team for {days} days yet."));
+            }
+            // Notice of a removal does not keep: one shown long ago is shown again.
+            if matches!(proposal.act, Act::Remove { .. }) && now > ready.saturating_add(REMOVAL_KEEPS_DAYS * DAY_MS) {
+                return Err(format!("This removal could be made for {REMOVAL_KEEPS_DAYS} days after its notice ended, and that time has passed. Show it again."));
             }
         }
     }

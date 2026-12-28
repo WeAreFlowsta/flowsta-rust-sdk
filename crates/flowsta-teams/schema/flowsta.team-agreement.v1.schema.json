@@ -393,8 +393,14 @@
             }
           }
         },
+        "removal_notice_days": {
+          "description": "Optional. Stated, the removal of a person is first shown to the team with its reason, and is made once it has been shown for this many days by the network's time. The person can answer in words beside it. It is made at once only when every person in the team signed it, the person removed included. It can be made for 30 days after its days are over, then it is shown again. A change of the agreement does not begin its days again. An objection does not hold it. A new version that drops or shortens this takes the signature of every person in the team. Suspending someone, and removing an AI or someone who came in through a link, are not slowed. A later stage states it again or it no longer holds from that stage on.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 90
+        },
         "objection": {
-          "description": "Optional. Left out, a change is made as soon as enough have signed it, and an objection is words beside it. Stated, a change that hands out trust (adding someone, giving a role, a new version of the agreement that does more than take powers away, ending the team, signing for it) is first shown to the team and is made once it has been shown for notice_days with no objection standing. With an objection standing it waits until it has been shown for holds_days and then the count decides, or with stops it is not made while the objection stands (allowed only where some role that may remove members holds every power of every role, so no objector is beyond removal). A change can be made for 30 days after its wait ends, then it is shown again. An objection stands while its author is a person in the team. Whatever is stated, a change every person in the team has signed is made at once, and nothing that takes trust away is slowed. Days are measured by the network's time. A later stage states it again or it no longer holds from that stage on.",
+          "description": "Optional. Left out, a change is made as soon as enough have signed it, and an objection is words beside it. Stated, a change that hands out trust (adding someone, giving a role, a new version of the agreement that does more than take powers away, ending the team, signing for it) is first shown to the team and is made once it has been shown for notice_days with no objection standing. With an objection standing it waits until it has been shown for holds_days and then the count decides, or with stops it is not made while the objection stands (allowed only where some role that may remove members holds every power of every role, so no objector is beyond removal).  An objection stands while its author is a person in the team. Whatever is stated, a change every person in the team has signed is made at once, and nothing that takes trust away is slowed (but see removal_notice_days). Days are measured by the network's time. A later stage states it again or it no longer holds from that stage on.",
           "oneOf": [
             {
               "type": "object",
