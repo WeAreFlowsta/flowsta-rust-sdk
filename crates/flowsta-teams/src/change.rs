@@ -160,6 +160,14 @@ pub enum Act {
     /// team could not go on without them: they stay until someone else
     /// holds their role, or the team keeps them longer.
     EndMember { member: String, agreement: String },
+    /// The team suspends a person: they stay in the team and are counted
+    /// in nothing, and take no part, until the team lifts it. Counted as
+    /// removing them is. Nobody suspends themselves, and of two people
+    /// who could each do it to the other, neither does it alone.
+    Suspend { member: String, agreement: String },
+    /// The team lifts a suspension, by the same count: the person is
+    /// counted again from this change.
+    Unsuspend { member: String, agreement: String },
     /// Something the agreement says brings a later stage into force has
     /// happened: its date has come, or the people it names confirm it.
     /// `event` is the stage's name in the agreement.
@@ -244,6 +252,8 @@ impl Act {
             Act::EndTerm { .. } => "end_term",
             Act::RenewMember { .. } => "renew_member",
             Act::EndMember { .. } => "end_member",
+            Act::Suspend { .. } => "suspend",
+            Act::Unsuspend { .. } => "unsuspend",
             Act::Happened { .. } => "happened",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
@@ -276,7 +286,7 @@ impl Act {
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::Suspend { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. })
     }
 }
 
@@ -447,7 +457,7 @@ impl Proposal {
                 }
                 act.insert("agreement".into(), json!(agreement));
             }
-            Act::EndMember { member, agreement } => {
+            Act::EndMember { member, agreement } | Act::Suspend { member, agreement } | Act::Unsuspend { member, agreement } => {
                 act.insert("member".into(), json!(member));
                 act.insert("agreement".into(), json!(agreement));
             }
@@ -627,6 +637,11 @@ impl Proposal {
                 let c = fields(&["member", "until", "agreement"])?;
                 let until = if c.contains_key("until") { Some(whole(c, "until", what)?) } else { None };
                 Act::RenewMember { member: did(c, "member", what)?, until, agreement: hash_of(c, "agreement", what)? }
+            }
+            "suspend" | "unsuspend" => {
+                let c = fields(&["member", "agreement"])?;
+                let (member, agreement) = (did(c, "member", what)?, hash_of(c, "agreement", what)?);
+                if name == "suspend" { Act::Suspend { member, agreement } } else { Act::Unsuspend { member, agreement } }
             }
             "end_member" => {
                 let c = fields(&["member", "agreement"])?;
