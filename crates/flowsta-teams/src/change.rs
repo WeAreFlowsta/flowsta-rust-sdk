@@ -277,7 +277,8 @@ impl Act {
 
     /// True for the kinds of change a team may ask to be shown first, and
     /// that can be objected to: those that hand out trust. Nothing that
-    /// takes trust away is among them, nor replacing someone who cannot
+    /// takes trust away is among them (a removal the agreement gives
+    /// notice of is shown too, by its own rule, and is not objected to), nor replacing someone who cannot
     /// act. A new version of the agreement that only takes powers away is
     /// left out where the change is applied.
     pub fn hands_out_trust(&self) -> bool {

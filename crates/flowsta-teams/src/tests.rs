@@ -3442,7 +3442,7 @@ fn a_change_that_hands_out_trust_is_shown_to_the_team_first_where_the_agreement_
     assert!(go(&start, &open(&start, &invite.proposal, &DANA)).unwrap_err().contains("Whoever proposes a change shows it"));
     let shows = open(&start, &invite.proposal, &SAM);
     let shown = go(&start, &shows).unwrap();
-    assert_eq!(shown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: shows.hash(), by: did(&SAM) }]);
+    assert_eq!(shown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: shows.hash(), by: did(&SAM), removes: None }]);
     assert_eq!(shown.showing(&invite.proposal.act, &invite.proposal.hash(), &dids(&[&SAM, &NED])), Showing::Wait { since: shows.hash(), days: 2 });
     // It is made once it has been shown for the days the agreement states, by the network's time and no other.
     let accept = placed(&shown, &invite.proposal, &[&SAM, &NED], &NED);
@@ -3471,7 +3471,7 @@ fn a_change_that_hands_out_trust_is_shown_to_the_team_first_where_the_agreement_
     // Showing it again begins its days again.
     let again = open(&shown, &invite.proposal, &SAM);
     let reshown = go(&shown, &again).unwrap();
-    assert_eq!(reshown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: again.hash(), by: did(&SAM) }]);
+    assert_eq!(reshown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: again.hash(), by: did(&SAM), removes: None }]);
     // Taken back, it is no longer shown, and cannot be shown again.
     let back = go(&shown, &change(&shown, Act::TakeBack { proposal: invite.proposal.hash() }, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(back.shown.is_empty());
@@ -5052,6 +5052,37 @@ fn a_removal_is_shown_to_the_team_with_its_reason_where_the_agreement_gives_noti
     assert!(go(&start, &all).is_ok());
     let all_but_them = placed(&start, &quiet.proposal, &[&SAM, &DANA, &NED], &SAM);
     assert!(go(&start, &all_but_them).unwrap_err().contains("has not been shown"));
+
+    // Notice does not keep: shown long ago, it is shown again.
+    assert!(apply(&shown, &later, &NoRecords, &sealed_at(&at(7 + 30))).is_ok());
+    assert!(apply(&shown, &later, &NoRecords, &sealed_at(&at(7 + 31))).unwrap_err().contains("Show it again"));
+    // Only someone who may remove them shows it, and nobody holds it with an objection.
+    let by_member = {
+        let mut entry = change(&start, Act::Remove { member: did(&ERIN) }, &NED, &[&NED], &NED);
+        entry.proposal.note = Some("I do not like them.".into());
+        entry.proposal
+    };
+    assert!(go(&start, &open(&start, &by_member, &NED)).unwrap_err().contains("by someone who may remove"));
+    assert_eq!(shown.shown[0].removes, Some(did(&ERIN)));
+    // If they leave by themselves, nothing stays shown.
+    let left = go(&shown, &change(&shown, Act::Leave, &ERIN, &[&ERIN], &ERIN)).expect("they leave");
+    assert!(left.shown.is_empty());
+    // A version that drops the notice takes every person's signature; notice already given stays given under one that keeps it.
+    let mut dropped = document.clone();
+    dropped["replaces"] = json!(shown.rules.hash);
+    dropped["blocks"][2]["custom"].as_object_mut().unwrap().remove("removal_notice_days");
+    dropped["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
+    with_says(&mut dropped);
+    let without = change(&shown, Act::ChangeAgreement { document: dropped.clone() }, &SAM, &[&SAM, &DANA], &SAM);
+    let why = go(&shown, &without).unwrap_err();
+    assert!(why.contains("every person in the team"), "{why}");
+    let mut kept = document.clone();
+    kept["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
+    kept["replaces"] = json!(shown.rules.hash);
+    with_says(&mut kept);
+    let with = go(&shown, &change(&shown, Act::ChangeAgreement { document: kept }, &SAM, &[&SAM, &DANA], &SAM)).expect("a version that keeps the notice");
+    assert_eq!(with.shown.len(), 1, "the notice given is not begun again");
+    assert!(!with.shown[0].entry.is_empty());
 
     // Where the agreement gives no notice, a removal is made at once and is not shown.
     let (_, _, plain) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
