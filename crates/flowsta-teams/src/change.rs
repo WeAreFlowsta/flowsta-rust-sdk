@@ -134,6 +134,9 @@ pub enum Act {
     ReplaceStart { who: String, takes: Option<String>, agreement: String },
     /// The person in question says they can act after all.
     ReplaceCancel { start: String },
+    /// A person the team marked away says they are back: counted again
+    /// from this change on. Theirs alone to say.
+    Back,
     /// The wait is over. `start` is the hash of the proposal that began it.
     ReplaceFinish { start: String },
     /// Whoever proposed a change takes it back before it is in the
@@ -202,6 +205,7 @@ impl Act {
             Act::Happened { .. } => "happened",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
+            Act::Back => "back",
             Act::ReplaceFinish { .. } => "replace_finish",
             Act::TakeBack { .. } => "take_back",
             Act::SignFor { .. } => "sign_for",
@@ -424,7 +428,7 @@ impl Proposal {
                 act.insert("agreement".into(), json!(agreement));
                 act.insert("does".into(), json!(does.as_str()));
             }
-            Act::Leave | Act::EndTeam => {}
+            Act::Leave | Act::EndTeam | Act::Back => {}
         }
         let mut out = Map::new();
         out.insert("format".into(), json!(CHANGE_FORMAT));
@@ -505,6 +509,7 @@ impl Proposal {
             }
             "remove" => Act::Remove { member: did(fields(&["member"])?, "member", what)? },
             "leave" => fields(&[]).map(|_| Act::Leave)?,
+            "back" => fields(&[]).map(|_| Act::Back)?,
             "give_role" => {
                 let c = fields(&["member", "role", "agreement"])?;
                 Act::GiveRole { member: did(c, "member", what)?, role: role(c, "role")?, agreement: hash_of(c, "agreement", what)? }
