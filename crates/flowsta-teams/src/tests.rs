@@ -5271,13 +5271,30 @@ fn a_person_gives_notice_before_leaving_where_the_agreement_asks_it() {
     let says = notice(&start, &DANA);
     let given = go(&start, &says).expect("notice given");
     assert_eq!(given.notices, vec![(did(&DANA), says.hash())]);
-    assert!(go(&given, &notice(&given, &DANA)).unwrap_err().contains("already"));
+    // Said again, its days begin again.
+    let again = notice(&given, &DANA);
+    assert_eq!(go(&given, &again).expect("said again").notices, vec![(did(&DANA), again.hash())]);
+    assert_eq!(given.notice_of(&did(&DANA)), Some((says.hash().as_str(), 30)));
     let leaves = change(&given, Act::Leave, &DANA, &[&DANA], &DANA);
     let at = |days: u64| vec![(says.hash(), T0), (leaves.hash(), T0 + days * DAY_MS)];
     assert!(go(&given, &leaves).unwrap_err().contains("has not been found"));
     assert!(apply(&given, &leaves, &NoRecords, &sealed_at(&at(29))).unwrap_err().contains("for 30 days yet"));
     let left = apply(&given, &leaves, &NoRecords, &sealed_at(&at(30))).expect("left after notice");
     assert!(left.member(&did(&DANA)).is_none() && left.notices.is_empty());
+    // It keeps for 30 days after its days, and nobody else places their leaving or their notice.
+    assert!(apply(&given, &leaves, &NoRecords, &sealed_at(&at(60))).is_ok());
+    assert!(apply(&given, &leaves, &NoRecords, &sealed_at(&at(61))).unwrap_err().contains("Say again"));
+    let carried = placed(&given, &leaves.proposal, &[&DANA], &SAM);
+    assert!(apply(&given, &carried, &NoRecords, &sealed_at(&[(says.hash(), T0), (carried.hash(), T0 + 30 * DAY_MS)])).unwrap_err().contains("placed by themselves"));
+    assert!(go(&start, &placed(&start, &says.proposal, &[&DANA], &SAM)).unwrap_err().contains("themselves"));
+    // A role that carries notice is given with the signature of whoever gets it.
+    let give = |signers: &[&[u8; 32]]| change(&start, Act::GiveRole { member: did(&NED), role: "owner".into(), agreement: start.rules.hash.clone() }, &SAM, signers, &SAM);
+    assert!(go(&start, &give(&[&SAM])).unwrap_err().contains("their own signature"));
+    let raised = go(&start, &give(&[&SAM, &NED])).expect("given with their signature");
+    assert_eq!(raised.owes_notice(&did(&NED)), Some(30));
+    // Giving the role up by themselves is held to the same notice.
+    let drops = change(&raised, Act::TakeRole { member: did(&NED), role: "owner".into() }, &NED, &[&NED], &NED);
+    assert!(go(&raised, &drops).unwrap_err().contains("30 days of notice before you give up this role"));
     // Taken back, it has to be given again.
     let back = go(&given, &change(&given, Act::NoticeBack { agreement: given.rules.hash.clone() }, &DANA, &[&DANA], &DANA)).expect("taken back");
     assert!(back.notices.is_empty());

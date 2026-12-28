@@ -122,7 +122,7 @@
         },
         {
           "type": "object",
-          "description": "Whoever proposes it leaves.",
+          "description": "Whoever proposes it leaves. Where the agreement asks them for notice before leaving (leave_notice), only once their notice has stood for its days, or with the signatures of the people who could remove them; and they place it themselves.",
           "required": [
             "act"
           ],

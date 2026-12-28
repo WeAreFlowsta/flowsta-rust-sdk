@@ -151,8 +151,11 @@ pub enum ThoseWhoAnswer {
 
 /// Notice before leaving (`who_may.custom.leave_notice`): a person
 /// says they will leave ([`crate::Act::Notice`]) and leaves once that
-/// has stood for `days`, by the network's time. With `roles`, only for
-/// people who hold one of them. Always at once: with the signatures of
+/// has stood for `days`, by the network's time, and for 30 days after
+/// that; said again, its days begin again. With `roles`, only for
+/// people who hold one of them, and giving up such a role by oneself is
+/// held to the same notice. Nobody comes under it without their own
+/// signature: a role that carries it is given with theirs. Always at once: with the signatures of
 /// the people who could remove them; while suspended or marked away;
 /// someone who came in through a link; and the last person in the team.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1559,9 +1562,11 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                         None => Vec::new(),
                                         Some(list) => {
                                             let list = list.as_array().filter(|list| !list.is_empty())?;
-                                            let mut held: Vec<String> = list.iter().map(|role| role.as_str().filter(|role| roles.iter().any(|(name, _)| name == role)).map(str::to_string)).collect::<Option<_>>()?;
+                                            let mut held: Vec<String> = list.iter().map(|role| role.as_str().map(str::to_string)).collect::<Option<_>>()?;
                                             held.sort();
-                                            held.dedup();
+                                            if held.windows(2).any(|pair| pair[0] == pair[1]) {
+                                                return None;
+                                            }
                                             held
                                         }
                                     };
@@ -2043,6 +2048,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 Party::Open(label) => say(&mut problems, format!("the parties block, role {role}"), format!("is held open for \"{label}\". A team is started by the people it names; anyone else is invited once it exists.")),
             }
         }
+    }
+    // Checked here, whichever block came first.
+    if let Some(role) = leave_notice.as_ref().and_then(|notice| notice.roles.iter().find(|role| !roles.iter().any(|(name, _)| name == *role))) {
+        say(&mut problems, place("who_may", "leave_notice"), format!("names the role \"{role}\", which the agreement does not have."));
     }
     if founders.len() > MAX_MEMBERS {
         say(&mut problems, "the parties block", format!("names more than {MAX_MEMBERS} people."));

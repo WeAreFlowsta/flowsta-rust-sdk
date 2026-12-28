@@ -189,7 +189,11 @@
 //!   people who could remove them, while suspended or marked away, as
 //!   the last person, or if they came in through a link. A version
 //!   that asks notice of more people or for longer takes every
-//!   person's signature.
+//!   person's signature, and so does giving someone a role that
+//!   carries it: theirs. Giving up such a role by oneself is held to
+//!   the same notice. A notice can be used for 30 days after its days
+//!   are over; said again, its days begin again. The person places
+//!   their own notice and their own leaving.
 //! - A team can end by itself (`team_ends`): on a day, or once it has
 //!   had fewer people than a number for so many days (people in it as
 //!   a person, away or not; not AIs or those who came in through a
