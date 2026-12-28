@@ -67,6 +67,8 @@ pub struct Link {
     pub joined: u32,
 }
 
+/// How long a person's own joining through a link is open at most.
+pub const JOIN_OPEN_MS: u64 = 7 * 86_400_000;
 /// How many joinings one link takes in all before it has ended.
 pub const MAX_JOINS_PER_LINK: u32 = 2 * MAX_MEMBERS as u32;
 
@@ -1796,6 +1798,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if now > link.until {
                 return Err(LINK_ENDED.into());
             }
+            // The person's own joining is good for a short time, by the
+            // network's time: nobody who saw it carries it in later.
+            if proposal.open_until.is_none_or(|until| until > proposal.at.saturating_add(JOIN_OPEN_MS) || now > until) {
+                return Err(format!("A joining through a link says until when it is open, {} days at most, and is placed before then by the network's time. Join again.", JOIN_OPEN_MS / 86_400_000));
+            }
             if state.members.len() >= MAX_MEMBERS {
                 return Err(format!("A team holds {MAX_MEMBERS} members at most."));
             }
@@ -2529,6 +2536,15 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // with this change, or the rule goes, every link has ended.
     if next.rules.join_open != state.rules.join_open {
         next.links.clear();
+    }
+    // Whoever the agreement names to take over is a person in the team:
+    // the team named them by its own count.
+    if let IfSomeoneCannotAct::Named { who, .. } = &next.rules.if_someone_cannot_act {
+        let who = who.clone();
+        if let Some(named) = next.members.iter_mut().find(|member| member.did == who && member.kind == Kind::ByLink) {
+            named.kind = Kind::Person;
+            named.since = entry.number;
+        }
     }
     let gone: Vec<String> = next.members.iter().filter(|member| member.kind == Kind::ByLink && !member.roles.iter().all(|role| next.rules.has_role(role))).map(|member| member.did.clone()).collect();
     next.members.retain(|member| !gone.contains(&member.did));

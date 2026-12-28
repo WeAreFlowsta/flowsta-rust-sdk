@@ -4569,7 +4569,14 @@ const LINK: [u8; 32] = [41; 32];
 fn join(state: &State, link: &[u8; 32], who: &[u8; 32]) -> Entry {
     let key = hex::encode(public_key(link));
     let signed = hex::encode(SigningKey::from_bytes(link).sign(join_text(&state.team, &key, &did(who), &state.rules.hash).as_bytes()).to_bytes());
-    change(state, Act::Join { key, signed, agreement: state.rules.hash.clone() }, who, &[who], who)
+    let mut entry = change(state, Act::Join { key, signed, agreement: state.rules.hash.clone() }, who, &[who], who);
+    // Open for two days: placed within them by the network's time.
+    entry.proposal.open_until = Some(entry.proposal.at + 2 * DAY_MS);
+    let hash = entry.proposal.hash();
+    let at = entry.proposal.at;
+    entry.signatures = vec![sign(who, &sign_text(&state.team, &hash, &did(who), at + 1), at + 1)];
+    entry.placed = sign(who, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(who), at + 2), at + 2);
+    entry
 }
 
 /// Applied with the network's time for it a day after the team began.
@@ -4641,6 +4648,8 @@ fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_
     let hash = by_a_stranger.proposal.hash();
     by_a_stranger.placed = sign(&MIA, &place_text(&opened.team, &hash, &opened.head, 2, &did(&MIA), by_a_stranger.proposal.at + 2), by_a_stranger.proposal.at + 2);
     assert!(enter(&opened, &by_a_stranger).unwrap_err().contains("not a person in the team"));
+    // A joining is good for a short time: carried in after that by the network's time, it lets nobody in.
+    assert!(apply(&opened, &join(&opened, &LINK, &NED), &NoRecords, &|_| Some(T0 + 3 * DAY_MS)).unwrap_err().contains("Join again"));
     // Without the network's time for it, a joining waits.
     assert!(go(&opened, &join(&opened, &LINK, &NED)).unwrap_err().contains("network's time"));
     // Past its time by the network's time for the joining, the link lets nobody in.
