@@ -4543,4 +4543,20 @@ fn when_nobody_who_runs_a_team_is_left_the_rest_name_who_takes_over_where_the_ag
     assert!(with(json!({ "the_rest": "two_thirds", "after_days": 6 })).is_err());
     let named = rules(&agreement(&[&SAM], &[&DANA], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 30 }, "if_nobody_is_left": { "the_rest": "all", "after_days": 30 } })));
     assert!(named.unwrap_err().iter().any(|problem| problem.to_string().contains("names one way")));
+    let nobody = rules(&agreement(&[&SAM], &[&DANA], json!({ "if_someone_cannot_act": "nobody_yet", "if_nobody_is_left": { "the_rest": "all", "after_days": 30 } })));
+    assert!(nobody.unwrap_err().iter().any(|problem| problem.to_string().contains("names one way")));
+    // Someone who joined and has placed nothing since was last seen joining: everyone there by then is counted.
+    let grown = go(&start, &change(&start, add(&BOT, "member"), &SAM, &[&SAM, &BOT], &SAM)).unwrap();
+    let handed = go(&grown, &change(&grown, add(&[40; 32], "owner"), &SAM, &[&SAM, &[40; 32]], &SAM)).unwrap();
+    let alone = go(&handed, &change(&handed, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap();
+    let stands = alone.progress(&Act::ReplaceStart { who: did(&[40; 32]), takes: Some(did(&DANA)), agreement: alone.rules.hash.clone() }, &[]);
+    assert_eq!((stands.needed, stands.could_sign.len()), (4, 5), "the four founders who read and Bot, who joined before");
+    // The wait is finished the way it began: someone who runs the team coming back ends the rest's say.
+    let sam_back = {
+        let mut state = waiting.clone();
+        state.members.push(Member { did: did(&[41; 32]), kind: Kind::Person, roles: vec!["owner".into()], answers_to: None, answers_to_role: None, until: None, paused: None, since: 9, away: None, last: 0 });
+        state
+    };
+    let late = apply(&sam_back, &finish, &NoRecords, &sealed_at(&[(started.hash(), T0), (finish.hash(), T0 + 45 * DAY_MS)])).unwrap_err();
+    assert!(late.contains("Who runs the team changed"), "{late}");
 }

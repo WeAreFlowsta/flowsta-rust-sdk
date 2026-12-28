@@ -1793,8 +1793,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     if founders.len() > MAX_MEMBERS {
         say(&mut problems, "the parties block", format!("names more than {MAX_MEMBERS} people."));
     }
-    if rest_takes_over.is_some() && matches!(if_someone_cannot_act, Some(IfSomeoneCannotAct::Named { .. })) {
-        say(&mut problems, place("who_may", "if_nobody_is_left"), "is said beside a person named to take over. The agreement names one way: a person, or the rest of the team.");
+    if rest_takes_over.is_some() && !matches!(if_someone_cannot_act, Some(IfSomeoneCannotAct::TheOthers { .. }) | None) {
+        say(&mut problems, place("who_may", "if_nobody_is_left"), "is said beside a person named to take over, or beside \"nobody_yet\". The agreement names one way: say the others replace someone who cannot act, and that the rest of the team do when nobody who runs it is left.");
     }
     if let Some(IfSomeoneCannotAct::Named { who, .. }) = &if_someone_cannot_act {
         if founders.iter().any(|(did, held)| did == who && roles.iter().any(|(name, may)| held.contains(name) && may.contains(&May::ChangeAgreement))) {

@@ -47,8 +47,9 @@ pub struct Member {
     /// and sign nothing that is counted, until they say they are back
     /// ([`Act::Back`]).
     pub away: Option<u64>,
-    /// The number of the last change they proposed or signed; 0 for
-    /// someone who has done neither since the team began.
+    /// The number of the last change they placed in the history
+    /// themselves; 0 for someone who has placed none. A signature of
+    /// theirs that someone else places later does not move it.
     pub last: u64,
 }
 
@@ -92,6 +93,9 @@ pub struct Replacing {
     pub takes: Option<String>,
     pub by: String,
     pub days: u32,
+    /// Begun by the rest of the team, nobody else who runs it being
+    /// left. It is finished the way it began, or not at all.
+    pub rest: bool,
 }
 
 /// Something the team did with an agreement it is a party to.
@@ -683,7 +687,8 @@ impl State {
     /// True for someone whose roles hold a power the team counts
     /// signatures for: one of the people who run it.
     fn runs(&self, member: &Member) -> bool {
-        self.rules.may_of(&member.roles).iter().any(|may| COUNTED.contains(may))
+        // A role counted in a step has a say as one that acts does.
+        self.rules.may_of(&member.roles).iter().any(|may| COUNTED.contains(may)) || self.rules.all_paths().iter().any(|(_, path)| path.roles().iter().any(|role| member.roles.contains(role)))
     }
 
     /// Ends each wait about someone who is no longer a person taking
@@ -1092,7 +1097,8 @@ impl State {
         let (needed, _) = self.rules.rest_takes_over?;
         let target = self.person(who).filter(|member| member.away.is_none() && self.runs(member))?;
         let another = self.members.iter().any(|m| m.kind == Kind::Person && m.away.is_none() && m.did != who && self.runs(m));
-        (!another).then_some((needed, target.last))
+        // Someone who has placed nothing since they joined was last seen joining.
+        (!another).then_some((needed, target.last.max(target.since)))
     }
 
     fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
@@ -1594,7 +1600,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     }
 
     let mut next = state.clone();
-    for member in next.members.iter_mut().filter(|member| agreed.contains(&member.did)) {
+    if let Some(member) = next.members.iter_mut().find(|member| member.did == placer) {
         member.last = entry.number;
     }
     match &proposal.act {
@@ -2028,8 +2034,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 // they say who takes over, a person taking part.
                 _ if rest => {
                     state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody else who runs the team is left, so this is counted among the people who were in it when they last took part."))?;
-                    if takes.as_ref().is_none_or(|takes| takes == who || state.person(takes).is_none_or(|taker| taker.away.is_some())) {
-                        return Err("Name the person who takes over: another person taking part in the team.".into());
+                    let cutoff = target.last.max(target.since);
+                    if takes.as_ref().is_none_or(|takes| takes == who || state.person(takes).is_none_or(|taker| taker.away.is_some() || taker.since > cutoff)) {
+                        return Err("Name the person who takes over: another person taking part, who was in the team when they last took part.".into());
                     }
                     (rules.rest_takes_over.map(|(_, days)| days).unwrap_or(30), takes.clone())
                 }
@@ -2062,7 +2069,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     (*days, Some(who.clone()))
                 }
             };
-            next.replacing.push(Replacing { start: hash.clone(), entry: entry.hash(), who: who.clone(), takes, by: by.to_string(), days });
+            next.replacing.push(Replacing { start: hash.clone(), entry: entry.hash(), who: who.clone(), takes, by: by.to_string(), days, rest });
         }
         Act::Back => {
             if state.person(by).is_none_or(|member| member.away.is_none()) {
@@ -2084,8 +2091,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // Whoever finishes holds the say now, whatever they held
             // when the wait began: the person the agreement names, or
             // the count that removing them takes, as the team stands.
+            if wait.rest != state.rest_steps_in(&wait.who).is_some() {
+                return Err("Who runs the team changed since this wait began. Begin it again as the team stands now.".into());
+            }
             match &rules.if_someone_cannot_act {
-                _ if state.rest_steps_in(&wait.who).is_some() => {
+                _ if wait.rest => {
                     state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Finishing this is counted as beginning it is, among the people who may now."))?;
                 }
                 IfSomeoneCannotAct::Named { who, .. } if who == by && wait.by == by => {}
