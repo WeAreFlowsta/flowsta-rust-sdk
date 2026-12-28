@@ -769,9 +769,10 @@ fn someone_can_always_change_a_teams_agreement() {
     let why = found(&ownerless, &signed(&ownerless, &[&SAM, &ERIN]), &NoRecords).unwrap_err();
     assert!(why.contains("Someone always can"), "{why}");
 
-    // With two owners, one is removed or leaves; the one left then cannot.
+    // With two owners, one leaves (neither removes the other alone); the one left then cannot.
     let (_, _, two) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
-    let one = go(&two, &change(&two, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap();
+    assert!(go(&two, &change(&two, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("Neither removes the other alone"));
+    let one = go(&two, &change(&two, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(one.may_change(&did(&DANA)) && one.member(&did(&SAM)).is_none());
     assert!(go(&one, &change(&one, Act::Leave, &DANA, &[&DANA], &DANA)).is_err());
 
@@ -1196,7 +1197,8 @@ fn vouch(state: &State, by: &[u8; 32]) -> Head {
 
 #[test]
 fn a_change_placed_late_loses_to_the_history_people_have_vouched_for() {
-    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN, &MIA], json!({}));
+    // Three owners: of a pair, neither removes the other alone.
+    let (document, records, start) = team(&[&SAM, &DANA, &MIA], &[&ERIN], json!({}));
     let read_with = |entries: &[Entry], heads: &[Head]| read(&document, &records, entries, heads, &NoRecords, &|_| None).unwrap();
 
     // The history: Sam invites Ned, then Ned is made an editor.
@@ -1450,7 +1452,8 @@ fn an_owner_saying_they_can_act_is_not_beaten_by_a_change_placed_beside_it() {
 
 #[test]
 fn a_change_that_rests_on_the_networks_time_is_not_pushed_aside_by_one_made_meanwhile() {
-    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    // Three owners: of a pair, neither removes the other alone.
+    let (document, records, start) = team(&[&SAM, &DANA, &MIA], &[&ERIN], json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
     let begin = change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &DANA, &[&DANA], &DANA);
     let waiting = go(&start, &begin).unwrap();
     let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &DANA, &[&DANA], &DANA);
@@ -3504,7 +3507,7 @@ fn an_objection_holds_a_change_for_the_days_the_agreement_states_or_stops_it() {
     let gone = go(&objected, &change(&objected, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(gone.objections.is_empty() && gone.shown.len() == 1);
     // And a change shown goes with whoever showed it.
-    let left = go(&objected, &change(&objected, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap();
+    let left = go(&objected, &change(&objected, Act::Leave, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(left.shown.is_empty() && left.objections.is_empty());
     // An objection is placed before the change it is about, when both arrive at one point.
     assert!(Act::Object { proposal: hash.clone() }.reduces_trust());
@@ -4359,4 +4362,52 @@ fn joining_straight_into_a_role_that_runs_the_team_takes_the_steps_for_giving_it
     // Where giving a role is counted by one number, joining into a role is as it was.
     let (_, _, plain) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
     assert!(go(&plain, &change(&plain, add(&MIA, "editor"), &SAM, &[&SAM, &MIA], &SAM)).is_ok());
+}
+
+#[test]
+fn joining_straight_into_a_role_that_runs_the_team_takes_what_giving_it_takes() {
+    // Three owners: any one invites, giving a role takes more than half.
+    let (_, _, start) = team(&[&SAM, &DANA, &NED], &[&ERIN], json!({ "needed": { "add_member": 1, "give_role": "more_than_half" } }));
+    // A plain member comes in on one owner's word.
+    assert!(go(&start, &change(&start, add(&MIA, "member"), &SAM, &[&SAM, &MIA], &SAM)).is_ok());
+    // An owner does not: one owner cannot seat an outsider where a member is seated by two.
+    let alone = go(&start, &change(&start, add(&MIA, "owner"), &SAM, &[&SAM, &MIA], &SAM)).unwrap_err();
+    assert!(alone.contains("1 of 2 signed") && alone.contains("counted as giving it is"), "{alone}");
+    let seat = start.progress(&add(&MIA, "owner"), &[did(&SAM)]);
+    assert_eq!((seat.have, seat.needed), (1, 2));
+    assert!(seat.could_sign.contains(&did(&DANA)) && seat.steps.is_empty());
+    assert!(go(&start, &change(&start, add(&MIA, "owner"), &SAM, &[&SAM, &DANA, &MIA], &SAM)).is_ok());
+    assert_eq!(go(&start, &change(&start, give(&ERIN, "owner"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"), true);
+}
+
+#[test]
+fn neither_of_a_pair_removes_the_other_alone() {
+    // Two owners and a member: removing takes more than half, which is one of the others.
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": "more_than_half" } }));
+    let remove = |who: &[u8; 32]| Act::Remove { member: did(who) };
+    let refused = go(&start, &change(&start, remove(&DANA), &SAM, &[&SAM], &SAM)).unwrap_err();
+    assert!(refused.contains("Neither removes the other alone"), "{refused}");
+    assert!(go(&start, &change(&start, remove(&SAM), &DANA, &[&DANA], &DANA)).unwrap_err().contains("Neither removes the other alone"));
+    // The member is not one of the pair: removed as before.
+    assert!(go(&start, &change(&start, remove(&ERIN), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
+    let stands = start.progress(&remove(&DANA), &[did(&SAM)]);
+    assert_eq!((stands.have, stands.needed, stands.could_sign.len()), (0, 0, 0), "nobody can sign it");
+    // Nor by taking the other's role first: Dana is given a second role, and her owner's role is not taken without her.
+    let two_roles = go(&start, &change(&start, give(&DANA, "member"), &SAM, &[&SAM], &SAM)).unwrap();
+    let take = Act::TakeRole { member: did(&DANA), role: "owner".into() };
+    assert!(go(&two_roles, &change(&two_roles, take.clone(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("leave it to the other alone"));
+    assert!(go(&two_roles, &change(&two_roles, take.clone(), &SAM, &[&SAM, &DANA], &SAM)).is_ok(), "with her signature it is taken");
+    assert!(go(&two_roles, &change(&two_roles, take, &DANA, &[&DANA], &DANA)).is_ok(), "she gives it up herself");
+    // Someone above the person removes them as before: an owner and one member who may remove.
+    {
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+        document["blocks"][1]["custom"]["roles"]["member"] = json!(["remove_member", "read", "contribute"]);
+        let state = found(&document, &signed(&document, &[&SAM, &ERIN]), &NoRecords).unwrap();
+        assert!(go(&state, &change(&state, remove(&ERIN), &SAM, &[&SAM], &SAM)).is_ok());
+    }
+    // One of them can still leave.
+    assert!(go(&start, &change(&start, Act::Leave, &DANA, &[&DANA], &DANA)).is_ok());
+    // With a third owner it is no pair: the two others remove one.
+    let (_, _, three) = team(&[&SAM, &DANA, &NED], &[], json!({ "needed": { "remove_member": "more_than_half" } }));
+    assert!(go(&three, &change(&three, remove(&NED), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
 }
