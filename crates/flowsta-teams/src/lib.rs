@@ -180,6 +180,16 @@
 //!   not ending the team. Everything else the agreement asks of a
 //!   change is asked the same. A removal shown only for this is not
 //!   notice of a removal.
+//! - An agreement can ask for notice before leaving (`leave_notice`),
+//!   of every person or of those who hold certain roles. They say they
+//!   will leave ([`Act::Notice`], taken back with [`Act::NoticeBack`])
+//!   and leave once that has stood for the days stated, by the
+//!   network's time ([`State::owes_notice`], [`State::notices`]).
+//!   Nobody is held: they leave at once with the signatures of the
+//!   people who could remove them, while suspended or marked away, as
+//!   the last person, or if they came in through a link. A version
+//!   that asks notice of more people or for longer takes every
+//!   person's signature.
 //! - A team can end by itself (`team_ends`): on a day, or once it has
 //!   had fewer people than a number for so many days (people in it as
 //!   a person, away or not; not AIs or those who came in through a

@@ -45,7 +45,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     if let Some(choice) = who_may.get("if_someone_cannot_act") {
         stated["if_someone_cannot_act"] = choice.clone();
     }
-    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left", "removal_notice_days", "tie_breaker", "team_ends"] {
+    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left", "removal_notice_days", "tie_breaker", "team_ends", "leave_notice"] {
         if let Some(answer) = who_may.get(key) {
             stated[key] = answer.clone();
         }
@@ -1944,7 +1944,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 36);
+    assert_eq!(kinds.len(), 38);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
@@ -5247,4 +5247,52 @@ fn a_team_ends_by_itself_on_its_day_or_with_too_few_people() {
     assert!(apply(&plain, &come, &NoRecords, &sealed_at(&[(come.hash(), day)])).unwrap_err().contains("no day it ends on"));
     let few = says(&plain, crate::rules::TEAM_ENDS_BELOW, &SAM);
     assert!(apply(&plain, &few, &NoRecords, &sealed_at(&[(few.hash(), day)])).unwrap_err().contains("too few people"));
+}
+
+#[test]
+fn a_person_gives_notice_before_leaving_where_the_agreement_asks_it() {
+    let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "leave_notice": { "days": 30, "roles": ["owner"] } }));
+    assert_eq!(start.rules.leave_notice, Some(crate::rules::LeaveNotice { days: 30, roles: vec!["owner".into()] }));
+    let blocks = start.rules.blocks(&|_, _| "As set out here.".into());
+    assert_eq!(blocks[1]["custom"]["leave_notice"], json!({ "days": 30, "roles": ["owner"] }));
+    for wrong in [json!({}), json!({ "days": 0 }), json!({ "days": 30, "roles": [] }), json!({ "days": 30, "roles": ["nobody"] })] {
+        let mut other = document.clone();
+        other["blocks"][2]["custom"]["leave_notice"] = wrong.clone();
+        assert!(rules(&other).unwrap_err().iter().any(|problem| problem.to_string().contains("leave_notice")), "{wrong}");
+    }
+    // A member, of whom it is not asked, leaves at once and gives no notice.
+    assert_eq!(start.owes_notice(&did(&ERIN)), None);
+    assert!(go(&start, &change(&start, Act::Leave, &ERIN, &[&ERIN], &ERIN)).is_ok());
+    let notice = |state: &State, by: &[u8; 32]| change(state, Act::Notice { agreement: state.rules.hash.clone() }, by, &[by], by);
+    assert!(go(&start, &notice(&start, &ERIN)).unwrap_err().contains("you can leave now"));
+    // An owner does not leave without it.
+    assert_eq!(start.owes_notice(&did(&DANA)), Some(30));
+    assert!(go(&start, &change(&start, Act::Leave, &DANA, &[&DANA], &DANA)).unwrap_err().contains("30 days of notice"));
+    let says = notice(&start, &DANA);
+    let given = go(&start, &says).expect("notice given");
+    assert_eq!(given.notices, vec![(did(&DANA), says.hash())]);
+    assert!(go(&given, &notice(&given, &DANA)).unwrap_err().contains("already"));
+    let leaves = change(&given, Act::Leave, &DANA, &[&DANA], &DANA);
+    let at = |days: u64| vec![(says.hash(), T0), (leaves.hash(), T0 + days * DAY_MS)];
+    assert!(go(&given, &leaves).unwrap_err().contains("has not been found"));
+    assert!(apply(&given, &leaves, &NoRecords, &sealed_at(&at(29))).unwrap_err().contains("for 30 days yet"));
+    let left = apply(&given, &leaves, &NoRecords, &sealed_at(&at(30))).expect("left after notice");
+    assert!(left.member(&did(&DANA)).is_none() && left.notices.is_empty());
+    // Taken back, it has to be given again.
+    let back = go(&given, &change(&given, Act::NoticeBack { agreement: given.rules.hash.clone() }, &DANA, &[&DANA], &DANA)).expect("taken back");
+    assert!(back.notices.is_empty());
+    assert!(go(&back, &change(&back, Act::NoticeBack { agreement: back.rules.hash.clone() }, &DANA, &[&DANA], &DANA)).unwrap_err().contains("have not said"));
+    // With the signature of someone who could remove them, they go at once.
+    assert!(go(&start, &change(&start, Act::Leave, &DANA, &[&DANA, &SAM], &DANA)).is_ok());
+    // Both kinds read back as written.
+    for entry in [&says, &change(&given, Act::NoticeBack { agreement: given.rules.hash.clone() }, &DANA, &[&DANA], &DANA)] {
+        assert_eq!(Proposal::from_value(&entry.proposal.to_value()).expect("reads"), entry.proposal);
+    }
+    // A version that asks it of everyone takes every person's signature.
+    let mut wider = document.clone();
+    wider["replaces"] = json!(start.rules.hash);
+    wider["blocks"][2]["custom"]["leave_notice"] = json!({ "days": 30 });
+    with_says(&mut wider);
+    assert!(go(&start, &change(&start, Act::ChangeAgreement { document: wider.clone() }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("every person in the team"));
+    assert!(go(&start, &change(&start, Act::ChangeAgreement { document: wider }, &SAM, &[&SAM, &DANA, &ERIN, &NED], &SAM)).is_ok());
 }

@@ -184,6 +184,10 @@ pub struct State {
     /// People the team suspended ([`Act::Suspend`]): each is marked away
     /// too, and only the team lifts it.
     pub suspended: Vec<String>,
+    /// People who said they will leave ([`Act::Notice`]), each with the
+    /// hash of the change that said so: the agreement's days of notice
+    /// are counted from its network time.
+    pub notices: Vec<(String, String)>,
     /// Who asks that the agreement be looked at again: what is asked
     /// about and the person, in the order they asked. An ask counts while
     /// its author is a person in the team who may ask
@@ -314,6 +318,16 @@ pub struct Membership {
 }
 
 impl State {
+    /// The days of notice the agreement asks of this person before they
+    /// leave, if any: a person taking part in the team (not suspended,
+    /// not marked away, not come in through a link) who holds one of
+    /// the roles the rule names, or anyone where it names none.
+    pub fn owes_notice(&self, did: &str) -> Option<u32> {
+        let notice = self.rules.leave_notice.as_ref()?;
+        let member = self.person(did).filter(|member| member.away.is_none())?;
+        (notice.roles.is_empty() || member.roles.iter().any(|role| notice.roles.contains(role))).then_some(notice.days)
+    }
+
     /// How many people are in the team as a person, away or not: not
     /// an AI, and not someone who came in through a link.
     pub fn people(&self) -> usize {
@@ -1725,7 +1739,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), suspended: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new(), below_since: None, tie: None };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), suspended: Vec::new(), notices: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new(), below_since: None, tie: None };
     // Nobody starts a team with more in a role than it holds: by the
     // agreement as written, and by a stage that is in force from the start.
     if let Some(over) = state.over_its_most() {
@@ -2103,7 +2117,41 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("This would leave nobody able to add members. Give that role to someone else first.".into());
             }
         }
+        Act::Notice { agreement } | Act::NoticeBack { agreement } => {
+            if *agreement != rules.hash {
+                return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
+            }
+            let given = state.notices.iter().any(|(who, _)| who == by);
+            if matches!(proposal.act, Act::NoticeBack { .. }) {
+                if !given {
+                    return Err("You have not said you will leave.".into());
+                }
+                next.notices.retain(|(who, _)| who != by);
+            } else {
+                if state.owes_notice(by).is_none() {
+                    return Err("The team's agreement asks no notice of you before leaving: you can leave now.".into());
+                }
+                if given {
+                    return Err("You have said you will leave already.".into());
+                }
+                next.notices.push((by.to_string(), entry.hash()));
+            }
+        }
         Act::Leave => {
+            // Notice before leaving, where the agreement asks it of this
+            // person: given, and stood for its days; or the people who
+            // could remove them sign their leaving, and they go at once.
+            if let Some(days) = state.owes_notice(by).filter(|_| state.people() > 1 && state.enough(&Act::Remove { member: by.to_string() }, &agreed).is_err()) {
+                let Some((_, since)) = state.notices.iter().find(|(who, _)| who == by) else {
+                    return Err(format!("The team's agreement asks for {days} days of notice before you leave. Say you will leave; you can then leave after {days} days, or at once if the people who could remove you sign it."));
+                };
+                let (Some(began), Some(now)) = (sealed(since), sealed(&entry.hash())) else {
+                    return Err("How long notice has stood is measured by the network's time, and one of those times has not been found.".into());
+                };
+                if now < began.saturating_add(u64::from(days) * DAY_MS) {
+                    return Err(format!("Your notice has not stood for {days} days yet. You can leave at once if the people who could remove you sign it."));
+                }
+            }
             next = state.without(by);
             // Whoever leaves while suspended does not come back through a link: the team adds them again.
             if state.is_suspended(by) && !next.turned_away.iter().any(|did| did == by) {
@@ -2263,6 +2311,17 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // day passes while it waits for signatures is made as signed.)
             if std::iter::once(&new).chain(new.later.iter().map(|stage| &stage.then)).any(|rules| rules.team_ends.on.is_some_and(|on| on <= proposal.at)) {
                 return Err("The day this version says the team ends on has passed already. Give a later day, or end the team.".into());
+            }
+            // Notice before leaving binds each person it is asked of: a
+            // version that asks it of more people or for longer, now or
+            // in a later stage, takes every person's signature.
+            let asks_more = std::iter::once(&new).chain(new.later.iter().map(|stage| &stage.then)).any(|then| match (&rules.leave_notice, &then.leave_notice) {
+                (_, None) => false,
+                (None, Some(_)) => true,
+                (Some(now), Some(then)) => then.days > now.days || (!now.roles.is_empty() && (then.roles.is_empty() || then.roles.iter().any(|role| !now.roles.contains(role)))),
+            });
+            if asks_more && state.members.iter().any(|member| member.kind == Kind::Person && !agreed.contains(&member.did)) {
+                return Err("This version asks notice before leaving of more people, or for longer. That takes the signature of every person in the team.".into());
             }
             // The notice before a removal protects each person: a version
             // that drops or shortens it, now or in a later stage, takes
@@ -3048,6 +3107,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         }
     }
     next.tie = None;
+    let gone: Vec<String> = next.notices.iter().filter(|(who, _)| next.person(who).is_none()).map(|(who, _)| who.clone()).collect();
+    next.notices.retain(|(who, _)| !gone.contains(who));
     // Too few people: the days are counted from the change that left
     // the team with fewer than its agreement says, and begin again
     // under a version that says it differently.

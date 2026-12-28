@@ -399,6 +399,28 @@
           "minimum": 1,
           "maximum": 90
         },
+        "leave_notice": {
+          "description": "Optional. Notice before leaving: a person says they will leave (the change notice, taken back with notice_back) and leaves once that has stood for days, by the network's time. With roles, it is asked only of people who hold one of them; without, of every person. Nobody is held in a team: they leave at once with the signatures of the people who could remove them, while suspended or marked away, as the last person in the team, or if they came in through a link. A new version that asks notice of more people or for longer, now or in a later stage, takes the signature of every person in the team. A later stage states it again or it no longer holds from that stage on.",
+          "type": "object",
+          "required": [
+            "days"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 90
+            },
+            "roles": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "team_ends": {
           "description": "Optional. When the team ends by itself: on a day (on, a moment in milliseconds since 1970), or once it has had fewer people than below for after_days, or whichever comes first. A person taking part in the team then places the change ended naming the rule team or team.below, read from the network's time, and the team is ended as if the people who may end it had. People are those in the team as a person, away or not: not an AI, and not someone who came in through a link; someone past their last day counts until that day is said to have come. Adding people takes the team back above its number. The days begin again under a version that states below or after_days differently. A team does not start with fewer people than below, and a day already past is refused at the start and in a new version. A new version moves the day or drops this by its own count. A later stage states it again or it no longer holds from that stage on.",
           "type": "object",
