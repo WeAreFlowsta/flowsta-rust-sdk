@@ -4661,6 +4661,12 @@ fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_
 
     // The team gives Ned a role: from then on he is one of its own.
     let given = go(&joined, &change(&joined, give(&NED, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(given.member(&did(&NED)).unwrap().since, 3, "in the team as a person from that change");
+    // Their going puts nothing of the team's again, and Erin's going does.
+    let ned_left = go(&joined, &change(&joined, Act::Leave, &NED, &[&NED], &NED)).unwrap();
+    assert_eq!(ned_left.asks_from, joined.asks_from);
+    assert_ne!(go(&joined, &change(&joined, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap().asks_from, joined.asks_from);
+    assert_eq!(go(&joined, &change(&joined, Act::Remove { member: did(&NED) }, &SAM, &[&SAM], &SAM)).unwrap().asks_from, joined.asks_from);
     assert!(given.person(&did(&NED)).is_some() && !given.membership(&did(&NED), T0).unwrap().by_link);
 
     // One person who may add or remove members ends the link, and nobody joins through it afterward.
@@ -4693,6 +4699,15 @@ fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_
     closed["replaces"] = json!(joined.rules.hash);
     let changed = go(&joined, &change(&joined, Act::ChangeAgreement { document: closed }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
     assert!(changed.links.is_empty() && changed.member(&did(&NED)).is_some());
+    // A new agreement without their role is not held up by them: they go with it.
+    let mut roleless = agreement(&[&SAM, &DANA], &[], json!({}));
+    roleless["replaces"] = json!(joined.rules.hash);
+    roleless["blocks"][1]["custom"]["roles"].as_object_mut().unwrap().remove("member");
+    let erin_out = go(&joined, &change(&joined, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
+    let mut roleless_now = roleless.clone();
+    roleless_now["replaces"] = json!(erin_out.rules.hash);
+    let without = go(&erin_out, &change(&erin_out, Act::ChangeAgreement { document: roleless_now }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+    assert!(without.member(&did(&NED)).is_none() && without.member(&did(&SAM)).is_some());
     assert!(enter(&changed, &join(&changed, &LINK, &MIA)).unwrap_err().contains("does not let anyone with a link join"));
     // And a team whose agreement never had it opens none.
     let (_, _, never) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
