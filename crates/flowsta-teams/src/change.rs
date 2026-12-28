@@ -163,7 +163,9 @@ pub enum Act {
     /// The team suspends a person: they stay in the team and are counted
     /// in nothing, and take no part, until the team lifts it. Counted as
     /// removing them is. Nobody suspends themselves, and of two people
-    /// who could each do it to the other, neither does it alone.
+    /// who could each do it to the other, neither does it alone. Not
+    /// someone already marked away, nor whoever the agreement names to
+    /// take over or to confirm a step.
     Suspend { member: String, agreement: String },
     /// The team lifts a suspension, by the same count: the person is
     /// counted again from this change.

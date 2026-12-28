@@ -967,8 +967,8 @@ impl State {
 
     /// True for a person the agreement names to confirm a step, now or in a later stage.
     fn named_in_a_step(&self, did: &str) -> bool {
-        let names = |rules: &Rules| rules.all_paths().iter().any(|(_, path)| path.steps.iter().any(|step| matches!(&step.of, StepOf::Confirmed(WhoMayPause::Named { people, .. }) if people.iter().any(|one| one == did))));
-        names(&self.rules) || self.rules.later.iter().any(|stage| names(&stage.then))
+        let names = |rules: &Rules| names_in_a_step(rules, did);
+        names(&self.rules) || self.to_come().iter().any(|stage| names(&stage.then))
     }
 
     /// True for a person the team suspended and has not lifted it for.
@@ -1046,6 +1046,11 @@ impl State {
         next.replacing.retain(|r| r.who != did && r.takes.as_deref() != Some(did));
         next
     }
+}
+
+/// True where these rules name this person to confirm a step.
+fn names_in_a_step(rules: &Rules, did: &str) -> bool {
+    rules.all_paths().iter().any(|(_, path)| path.steps.iter().any(|step| matches!(&step.of, StepOf::Confirmed(WhoMayPause::Named { people, .. }) if people.iter().any(|one| one == did))))
 }
 
 /// How a change stands while it collects signatures.
@@ -2095,11 +2100,19 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 if state.person(who).is_some_and(|person| person.until.is_some()) {
                     return Err("The person named to take over is in the team until a day. Keep them with no end day first, or name someone else.".into());
                 }
+                if state.is_suspended(who) {
+                    return Err("The person named to take over is suspended. Lift that first, or name someone else.".into());
+                }
+            }
+            if state.suspended.iter().any(|member| names_in_a_step(&new, member)) {
+                return Err("Someone named to confirm a step is suspended. Lift that first, or name someone else.".into());
             }
             state.enough(&proposal.act, &agreed)?;
             // Where every person signs a new version, nobody is set
             // aside for the vote and bound by it afterwards.
-            if rules.a_new_agreement_needs_everyone && !state.suspended.is_empty() {
+            // Not where nobody is left who could lift it: the agreement is then the way out.
+            let can_be_lifted = |member: &String| state.ask(&Act::Unsuspend { member: member.clone(), agreement: rules.hash.clone() }).is_some_and(|ask| state.count(&ask, &[]).1 > 0);
+            if rules.a_new_agreement_needs_everyone && !state.renames(document) && state.suspended.iter().any(can_be_lifted) {
                 return Err("Every person in this team signs a new version of its agreement, and someone is suspended. Lift the suspension, or remove them, first.".into());
             }
             let missing = state.everyone_for_a_new_agreement(document, &agreed);
@@ -2318,6 +2331,13 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("The day they are in the team until has not come.".into());
             }
             next = state.without(member);
+            // Whoever goes while suspended does not come back through a link.
+            if state.is_suspended(member) && !next.turned_away.contains(member) {
+                next.turned_away.push(member.clone());
+                if next.turned_away.len() > 2 * MAX_MEMBERS {
+                    next.turned_away.remove(0);
+                }
+            }
             // No date leaves a team with nobody able to act: they stay
             // then, until someone else holds their role (or, where
             // others can, the team keeps them longer). Removing them is
@@ -2406,7 +2426,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if *agreement != rules.hash {
                 return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
             }
-            let target = state.member(member).filter(|m| m.kind == Kind::Person).ok_or("Only a person the team added is suspended. Anyone else in the team is removed.")?;
+            let target = state.member(member).filter(|m| m.kind == Kind::Person).ok_or("Only a person in the team is suspended. An AI, or someone who came in through a link, is removed.")?;
             if member == by {
                 return Err("Nobody suspends themselves. You can leave the team.".into());
             }
@@ -2419,11 +2439,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // Whoever is to take over from someone stays able to: that
             // safety net is changed by changing the agreement, not by a suspension.
             let named = |rules: &Rules| matches!(&rules.if_someone_cannot_act, IfSomeoneCannotAct::Named { who, .. } if who == member);
-            if named(rules) || rules.later.iter().any(|stage| named(&stage.then)) {
+            if named(rules) || state.to_come().iter().any(|stage| named(&stage.then)) {
                 return Err("The agreement names them to take over when someone cannot act. Change who it names first.".into());
-            }
-            if state.replacing.iter().any(|wait| wait.takes.as_deref() == Some(member.as_str())) {
-                return Err("They are to take over from someone when a wait ends. Cancel or finish that first.".into());
             }
             if state.named_in_a_step(member) {
                 return Err("The agreement names them to confirm one of its steps. Change the agreement first.".into());
@@ -2434,8 +2451,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Suspending someone is counted as removing them is."))?;
             next.suspended.push(member.clone());
             // What they held open goes quiet with them: an objection of
-            // theirs no longer holds a change, nor an ask for another look.
+            // theirs no longer holds a change, and a wait in which they
+            // were to take over ends.
             next.objections.retain(|(_, by)| by != member);
+            next.replacing.retain(|wait| wait.takes.as_deref() != Some(member.as_str()));
             if let Some(suspended) = next.members.iter_mut().find(|m| m.did == *member) {
                 suspended.away.get_or_insert(entry.number);
             }
