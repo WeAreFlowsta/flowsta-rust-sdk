@@ -170,6 +170,13 @@ pub enum Act {
     /// The team lifts a suspension, by the same count: the person is
     /// counted again from this change.
     Unsuspend { member: String, agreement: String },
+    /// A person says they will leave, where the agreement asks for
+    /// notice before leaving (`leave_notice`): once it has stood for the
+    /// agreement's days, by the network's time, they can leave. It
+    /// obliges them to nothing.
+    Notice { agreement: String },
+    /// They take that back.
+    NoticeBack { agreement: String },
     /// Something the agreement says brings a later stage into force has
     /// happened: its date has come, or the people it names confirm it.
     /// `event` is the stage's name in the agreement.
@@ -256,6 +263,8 @@ impl Act {
             Act::EndMember { .. } => "end_member",
             Act::Suspend { .. } => "suspend",
             Act::Unsuspend { .. } => "unsuspend",
+            Act::Notice { .. } => "notice",
+            Act::NoticeBack { .. } => "notice_back",
             Act::Happened { .. } => "happened",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
@@ -511,6 +520,9 @@ impl Proposal {
                 act.insert("agreement".into(), json!(agreement));
             }
             Act::Leave | Act::EndTeam | Act::Back => {}
+            Act::Notice { agreement } | Act::NoticeBack { agreement } => {
+                act.insert("agreement".into(), json!(agreement));
+            }
         }
         let mut out = Map::new();
         out.insert("format".into(), json!(CHANGE_FORMAT));
@@ -640,6 +652,10 @@ impl Proposal {
                 let c = fields(&["member", "until", "agreement"])?;
                 let until = if c.contains_key("until") { Some(whole(c, "until", what)?) } else { None };
                 Act::RenewMember { member: did(c, "member", what)?, until, agreement: hash_of(c, "agreement", what)? }
+            }
+            "notice" | "notice_back" => {
+                let agreement = hash_of(fields(&["agreement"])?, "agreement", what)?;
+                if name == "notice" { Act::Notice { agreement } } else { Act::NoticeBack { agreement } }
             }
             "suspend" | "unsuspend" => {
                 let c = fields(&["member", "agreement"])?;

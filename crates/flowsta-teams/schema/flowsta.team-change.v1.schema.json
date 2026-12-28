@@ -122,7 +122,7 @@
         },
         {
           "type": "object",
-          "description": "Whoever proposes it leaves.",
+          "description": "Whoever proposes it leaves. Where the agreement asks them for notice before leaving (leave_notice), only once their notice has stood for its days, or with the signatures of the people who could remove them; and they place it themselves.",
           "required": [
             "act"
           ],
@@ -818,6 +818,42 @@
               "type": "string",
               "pattern": "^[a-z0-9_.]{1,64}$",
               "description": "agreement."
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A person says they will leave, where the agreement asks them for notice before leaving (leave_notice). Once it has stood for the agreement's days, by the network's time, they can leave. It obliges them to nothing.",
+          "required": [
+            "act",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "notice"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A person takes back having said they will leave.",
+          "required": [
+            "act",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "notice_back"
             },
             "agreement": {
               "$ref": "#/$defs/hash",
