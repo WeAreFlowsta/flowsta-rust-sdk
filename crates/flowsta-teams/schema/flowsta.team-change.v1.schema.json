@@ -581,7 +581,7 @@
         },
         {
           "type": "object",
-          "description": "The team opens a link that anyone joins through by themselves, with the role its agreement names for that (join.anyone_as) and no other. key is the link's Ed25519 public key in hex: whoever has the link holds the other half. Counted as adding a member with that role is. Nobody joins through it after until, or once it is ended.",
+          "description": "The team opens a link that anyone joins through by themselves, with the role its agreement names for that (join.anyone_as) and no other. key is the link's Ed25519 public key in hex: whoever has the link holds the other half. Counted as adding a member with that role is. Nobody joins through it after until, read from the network's time for the joining, or once it is ended.",
           "required": [
             "act",
             "key",
@@ -624,7 +624,7 @@
         },
         {
           "type": "object",
-          "description": "A person who has a link the team opened joins: proposed, signed and placed by themselves. signed is the link key's Ed25519 signature, in hex, over flowsta-team-join:v1:<team>:<key>:<the person's identity>:<agreement>.",
+          "description": "A person who has a link the team opened joins: proposed, signed and placed by themselves. They are in the team as someone who came in through a link: they hold the one role, are counted in nothing, and propose nothing but their own leaving, until the team gives them a role. signed is the link key's Ed25519 signature, in hex, over flowsta-team-join:v1:<team>:<key>:<the person's identity>:<agreement>.",
           "required": [
             "act",
             "key",

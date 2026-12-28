@@ -359,7 +359,7 @@
             "anyone_as": {
               "type": "string",
               "minLength": 1,
-              "description": "Optional. Stated, anyone who has a link the team opened joins by themselves with this role, signed by nobody in the team. The role must be one the agreement has that runs nothing: it may not add or remove members, give roles, change the agreement, end the team or sign for it, and it is counted in no step. Opening a link is counted as adding a member is; one person who may add or remove members ends it; someone the team removed does not come back through one. People who came in this way and were given no role since are not counted where a team's people are counted by number."
+              "description": "Optional. Stated, anyone who has a link the team opened joins by themselves with this role, signed by nobody in the team. The role must be one the agreement has that runs nothing: it may not add or remove members, give roles, change the agreement, end the team or sign for it, and it is counted in no step. Opening a link is counted as adding a member is; one person who may add or remove members ends it; someone the team removed does not come back through one. People who came in this way and were given no role since are counted in nothing, sign nothing that is counted, object to nothing and propose nothing but their own leaving, whatever a later stage gives the role."
             },
             "let_in": {
               "type": "array",

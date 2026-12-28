@@ -16,9 +16,9 @@ pub const PLACE_LABEL: &str = "flowsta-team-place:v1:";
 pub const HEAD_LABEL: &str = "flowsta-team-head:v1:";
 /// The label on what a member signs to ask to use a power held by asking.
 pub const ASK_LABEL: &str = "flowsta-team-ask:v1:";
-/// The label on what a person signs to say yes to an ask.
 /// What a team's link signs to let its holder join ([`join_text`]).
 pub const JOIN_LABEL: &str = "flowsta-team-join:v1:";
+/// The label on what a person signs to say yes to an ask.
 pub const YES_LABEL: &str = "flowsta-team-yes:v1:";
 /// The format of an ask as it is written.
 pub const ASK_FORMAT: &str = "flowsta.team-ask.v1";
@@ -48,6 +48,14 @@ pub enum Kind {
     /// it. It holds no role, signs nothing, counts toward nothing, and is
     /// added and removed by whoever may add and remove members.
     Keeper,
+    /// A person who came in by themselves through a link the team
+    /// opened ([`Act::Join`]): nobody in the team chose them. They hold
+    /// the one role the agreement names for that and use what it lets
+    /// them use. They are counted in nothing, sign nothing that is
+    /// counted, object to nothing, and propose nothing but their own
+    /// leaving. Given a role by the team, they become a person in it.
+    /// No change adds one: a person becomes one only by joining.
+    ByLink,
 }
 
 impl Kind {
@@ -57,6 +65,7 @@ impl Kind {
             Kind::Person => "person",
             Kind::Ai => "ai",
             Kind::Keeper => "keeper",
+            Kind::ByLink => "by_link",
         }
     }
 }
