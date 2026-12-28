@@ -17,6 +17,8 @@ pub const HEAD_LABEL: &str = "flowsta-team-head:v1:";
 /// The label on what a member signs to ask to use a power held by asking.
 pub const ASK_LABEL: &str = "flowsta-team-ask:v1:";
 /// The label on what a person signs to say yes to an ask.
+/// What a team's link signs to let its holder join ([`join_text`]).
+pub const JOIN_LABEL: &str = "flowsta-team-join:v1:";
 pub const YES_LABEL: &str = "flowsta-team-yes:v1:";
 /// The format of an ask as it is written.
 pub const ASK_FORMAT: &str = "flowsta.team-ask.v1";
@@ -72,6 +74,22 @@ pub enum Act {
     /// change is refused under any other.
     Add { member: String, kind: Kind, roles: Vec<String>, answers_to: Option<String>, answers_to_role: Option<String>, until: Option<u64>, agreement: String },
     Remove { member: String },
+    /// The team opens a link that anyone joins through by themselves,
+    /// with the role the agreement names for it
+    /// ([`crate::Rules::join_open`]) and no other. `key` is the link's
+    /// public key (64 characters, 0-9 and a-f): whoever has the link
+    /// holds the other half and signs their own joining with it. Counted
+    /// as adding a member with that role is. Nobody joins through it
+    /// after `until`, or once it is ended.
+    OpenLink { key: String, until: u64, agreement: String },
+    /// A link stops: nobody joins through it from here on. One person
+    /// who may add or remove members places it; nothing is counted.
+    EndLink { key: String },
+    /// A person who has a link the team opened joins, proposed, signed
+    /// and placed by themselves. `signed` is the link key's signature
+    /// over [`join_text`] (128 characters, 0-9 and a-f), which names
+    /// them and the version of the agreement they read.
+    Join { key: String, signed: String, agreement: String },
     /// Whoever proposes it leaves.
     Leave,
     /// A member is given one more role, beside those they hold. It names
@@ -206,6 +224,9 @@ impl Act {
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
             Act::Back => "back",
+            Act::OpenLink { .. } => "open_link",
+            Act::EndLink { .. } => "end_link",
+            Act::Join { .. } => "join",
             Act::ReplaceFinish { .. } => "replace_finish",
             Act::TakeBack { .. } => "take_back",
             Act::SignFor { .. } => "sign_for",
@@ -224,14 +245,14 @@ impl Act {
     /// act. A new version of the agreement that only takes powers away is
     /// left out where the change is applied.
     pub fn hands_out_trust(&self) -> bool {
-        matches!(self, Act::Add { .. } | Act::GiveRole { .. } | Act::RenewRole { .. } | Act::ChangeAgreement { .. } | Act::EndTeam | Act::SignFor { .. })
+        matches!(self, Act::Add { .. } | Act::OpenLink { .. } | Act::GiveRole { .. } | Act::RenewRole { .. } | Act::ChangeAgreement { .. } | Act::EndTeam | Act::SignFor { .. })
     }
 
     /// True for a change that takes trust away. When two changes are placed
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. })
     }
 }
 
@@ -428,6 +449,19 @@ impl Proposal {
                 act.insert("agreement".into(), json!(agreement));
                 act.insert("does".into(), json!(does.as_str()));
             }
+            Act::OpenLink { key, until, agreement } => {
+                act.insert("key".into(), json!(key));
+                act.insert("until".into(), json!(until));
+                act.insert("agreement".into(), json!(agreement));
+            }
+            Act::EndLink { key } => {
+                act.insert("key".into(), json!(key));
+            }
+            Act::Join { key, signed, agreement } => {
+                act.insert("key".into(), json!(key));
+                act.insert("signed".into(), json!(signed));
+                act.insert("agreement".into(), json!(agreement));
+            }
             Act::Leave | Act::EndTeam | Act::Back => {}
         }
         let mut out = Map::new();
@@ -510,6 +544,16 @@ impl Proposal {
             "remove" => Act::Remove { member: did(fields(&["member"])?, "member", what)? },
             "leave" => fields(&[]).map(|_| Act::Leave)?,
             "back" => fields(&[]).map(|_| Act::Back)?,
+            "open_link" => {
+                let c = fields(&["key", "until", "agreement"])?;
+                Act::OpenLink { key: hash_of(c, "key", what)?, until: whole(c, "until", what)?, agreement: hash_of(c, "agreement", what)? }
+            }
+            "end_link" => Act::EndLink { key: hash_of(fields(&["key"])?, "key", what)? },
+            "join" => {
+                let c = fields(&["key", "signed", "agreement"])?;
+                let signed = Some(text(c, "signed", what)?).filter(|signed| signed.len() == 128 && signed.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).ok_or(format!("{what}: signed is not a signature (128 characters, 0-9 and a-f)"))?;
+                Act::Join { key: hash_of(c, "key", what)?, signed: signed.to_string(), agreement: hash_of(c, "agreement", what)? }
+            }
             "give_role" => {
                 let c = fields(&["member", "role", "agreement"])?;
                 Act::GiveRole { member: did(c, "member", what)?, role: role(c, "role")?, agreement: hash_of(c, "agreement", what)? }
@@ -714,6 +758,13 @@ impl Signature {
 /// What a person signs to agree to a change.
 pub fn sign_text(team: &str, proposal: &str, signer: &str, at: u64) -> String {
     format!("{SIGN_LABEL}{team}:{proposal}:{signer}:{at}")
+}
+
+/// What a team's link signs for one person to join through it: the
+/// team, the link, the person, and the version of the agreement they
+/// read. Whoever has the link makes this signature for themselves.
+pub fn join_text(team: &str, key: &str, member: &str, agreement: &str) -> String {
+    format!("{JOIN_LABEL}{team}:{key}:{member}:{agreement}")
 }
 
 /// What a member signs to place a change after `previous`, as number `number`.

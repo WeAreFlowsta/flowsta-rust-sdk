@@ -1,7 +1,7 @@
 //! A team's history: its founding agreement and every change since, and
 //! who is a member once they are all applied.
 
-use crate::change::{ask_text, head_text, place_text, sign_text, yes_text, Act, Entry, Kind, Signature};
+use crate::change::{ask_text, head_text, join_text, place_text, sign_text, yes_text, Act, Entry, Kind, Signature};
 use crate::rules::{TermLength, is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Objection, Path, Rules, Step, StepOf, ThoseWhoAnswer, When, WhoMayPause, COUNTED, MAX_LATER, MAX_MEMBERS};
 use sha2::{Digest, Sha256};
 use flowsta_agreements as format;
@@ -51,7 +51,26 @@ pub struct Member {
     /// themselves; 0 for someone who has placed none. A signature of
     /// theirs that someone else places later does not move it.
     pub last: u64,
+    /// They came in by themselves through a link the team opened
+    /// ([`Act::Join`]), and nobody in the team has given them a role
+    /// since. See [`State::stands_by`].
+    pub by_link: bool,
 }
+
+/// A link the team opened for anyone to join through ([`Act::OpenLink`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// The link's public key, as the change that opened it wrote it.
+    pub key: String,
+    /// Nobody joins through it after this time.
+    pub until: u64,
+    /// The number of the change that opened it.
+    pub opened: u64,
+    pub by: String,
+}
+
+/// How many people who came in through a link a team holds at most at one time.
+pub const MAX_BY_LINK: usize = MAX_MEMBERS / 2;
 
 /// A yes that stands in place of a yes each time ([`Act::StandingYes`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +172,11 @@ pub struct State {
     /// values in [`State::rules`] are the ones the agreement gives for
     /// afterwards.
     pub rules_ended: Vec<(String, String)>,
+    /// The links open for anyone to join through, oldest first.
+    pub links: Vec<Link>,
+    /// People the team removed: none of them comes back through a
+    /// link. Being added by the team again takes them off it.
+    pub turned_away: Vec<String>,
     /// Who asks that the agreement be looked at again: what is asked
     /// about and the person, in the order they asked. An ask counts while
     /// its author is a person in the team who may ask
@@ -245,6 +269,10 @@ pub struct Membership {
     /// until they say they are back. An app that counts people (a vote,
     /// a share of yeses) leaves them out.
     pub away: bool,
+    /// They came in by themselves through a link the team opened, and
+    /// hold no say in the team: nobody in it chose them. An app that
+    /// counts people it trusts leaves them out, or says so.
+    pub by_link: bool,
 }
 
 impl State {
@@ -686,6 +714,14 @@ impl State {
 
     /// True for someone whose roles hold a power the team counts
     /// signatures for: one of the people who run it.
+    /// True for a person who came in by themselves through a link and
+    /// has no say in the team: nobody in it chose them, so they are not
+    /// counted where the people of a team are counted by number (who
+    /// names someone to take over, whose devices vouch for the history).
+    pub fn stands_by(&self, member: &Member) -> bool {
+        member.by_link && !self.runs(member)
+    }
+
     fn runs(&self, member: &Member) -> bool {
         // A role counted in a step has a say as one that acts does.
         self.rules.may_of(&member.roles).iter().any(|may| COUNTED.contains(may)) || self.rules.all_paths().iter().any(|(_, path)| path.roles().iter().any(|role| member.roles.contains(role)))
@@ -923,6 +959,7 @@ impl State {
             paused: member.kind != Kind::Keeper && !acting,
             since: member.since,
             away: member.away.is_some(),
+            by_link: self.stands_by(member),
         })
     }
 
@@ -1072,6 +1109,8 @@ impl State {
                 };
                 Ask { needed: how_many(kind), ..plain(May::ChangeAgreement) }
             }
+            // Opening a link anyone joins through is counted as adding a member with its role is.
+            Act::OpenLink { .. } => Ask { covers: vec![rules.join_open.as_deref()?], ..plain(May::AddMember) },
             Act::EndTeam => plain(May::EndTeam),
             // Saying the agreement was looked at again and stays is
             // counted as changing it is.
@@ -1112,7 +1151,7 @@ impl State {
         if let Some((needed, last)) = ask.rest {
             // People who came in after the missing person last took
             // part are not counted: nobody fills the team to carry this.
-            let rest: Vec<&Member> = self.members.iter().filter(|m| m.kind == Kind::Person && m.away.is_none() && Some(m.did.as_str()) != ask.except && m.since <= last).collect();
+            let rest: Vec<&Member> = self.members.iter().filter(|m| m.kind == Kind::Person && m.away.is_none() && Some(m.did.as_str()) != ask.except && m.since <= last && !self.stands_by(m)).collect();
             return (rest.iter().filter(|m| agreed.contains(&m.did)).count(), needed.of(rest.len()).min(rest.len()), rest.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect());
         }
         let needed = match ask.needed {
@@ -1486,8 +1525,8 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     if standing.complete_at.is_none() {
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
-    let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0, by_link: false }).collect();
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     let at = state.team.clone();
     let mut state = state.settled(&at);
     state.note_held(None, &at);
@@ -1581,7 +1620,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         _ => None,
     };
     let replacing = matches!(proposal.act, Act::ReplaceStart { .. } | Act::ReplaceFinish { .. });
-    if state.person(by).is_none() && !(replacing && named == Some(by)) {
+    let joins_by_link = matches!(proposal.act, Act::Join { .. });
+    if state.person(by).is_none() && !(replacing && named == Some(by)) && !(joins_by_link && state.member(by).is_none()) {
         return Err(match state.member(by) {
             Some(member) if member.kind == Kind::Keeper => "A computer that keeps copies proposed this change. Only a person proposes one.".into(),
             Some(_) => "An AI proposed this change. An AI can draft one; a person proposes it.".into(),
@@ -1597,7 +1637,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // invite can be accepted while the inviter is away), or the person
     // named to take over.
     let placer = entry.placed.signer.as_str();
-    let joins = matches!(&proposal.act, Act::Add { member, kind: Kind::Person, .. } if member == placer);
+    let joins = matches!(&proposal.act, Act::Add { member, kind: Kind::Person, .. } if member == placer) || (joins_by_link && placer == by);
     if state.person(placer).is_none() && !joins && !(replacing && named == Some(placer)) {
         return Err("This change was placed in the history by someone who is not a person in the team.".into());
     }
@@ -1694,7 +1734,73 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             let mut held = roles.clone();
             held.sort();
-            next.members.push(Member { did: member.clone(), kind: *kind, roles: held, answers_to: answers_to.clone(), answers_to_role: answers_to_role.clone(), until: *until, paused: None, since: entry.number, away: None, last: 0 });
+            next.turned_away.retain(|did| did != member);
+            next.members.push(Member { did: member.clone(), kind: *kind, roles: held, answers_to: answers_to.clone(), answers_to_role: answers_to_role.clone(), until: *until, paused: None, since: entry.number, away: None, last: 0, by_link: false });
+        }
+        Act::OpenLink { key, until, agreement } => {
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
+            if rules.join_open.is_none() {
+                return Err(NOT_OPEN.into());
+            }
+            if *until <= proposal.at {
+                return Err("A link is open until a time that has not come yet.".into());
+            }
+            if state.links.iter().any(|link| link.key == *key) {
+                return Err("That link is open already.".into());
+            }
+            if state.links.len() >= MAX_LINKS {
+                return Err(format!("A team has {MAX_LINKS} links open at most. End one first."));
+            }
+            state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Opening a link anyone joins through is counted as adding a member is."))?;
+            next.links.push(Link { key: key.clone(), until: *until, opened: entry.number, by: by.to_string() });
+        }
+        Act::EndLink { key } => {
+            if !state.links.iter().any(|link| link.key == *key) {
+                return Err(LINK_ENDED.into());
+            }
+            let mine = state.person(by).map(|member| rules.may_of(&member.roles)).unwrap_or_default();
+            if ![May::AddMember, May::RemoveMember, May::ChangeAgreement].iter().any(|may| mine.contains(may)) {
+                return Err("A link is ended by someone who may add or remove members.".into());
+            }
+            next.links.retain(|link| link.key != *key);
+        }
+        Act::Join { key, signed, agreement } => {
+            // Whoever joins read one version of the agreement.
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since you read it. Open the link again, so you read the agreement as it is now.".into());
+            }
+            let Some(role) = &rules.join_open else { return Err(NOT_OPEN.into()) };
+            if placer != by {
+                return Err("A person who joins through a link places their own joining.".into());
+            }
+            if format::did_key(by).is_none() {
+                return Err("The one to add is not a Flowsta identity.".into());
+            }
+            if state.member(by).is_some() {
+                return Err("They are already in the team.".into());
+            }
+            if state.turned_away.iter().any(|did| did == by) {
+                return Err("The team removed this person. Someone in the team adds them again; a link does not.".into());
+            }
+            // Ended in the team's history, or past its time as the joining itself is dated.
+            let Some(link) = state.links.iter().find(|link| link.key == *key) else { return Err(LINK_ENDED.into()) };
+            if proposal.at > link.until || entry.placed.at > link.until || agreed_at(entry, by).is_none_or(|at| at > link.until) {
+                return Err(LINK_ENDED.into());
+            }
+            if state.members.len() >= MAX_MEMBERS {
+                return Err(format!("A team holds {MAX_MEMBERS} members at most."));
+            }
+            if state.members.iter().filter(|member| member.by_link).count() >= MAX_BY_LINK {
+                return Err(format!("A team holds {MAX_BY_LINK} people who came in through a link at most."));
+            }
+            // The link's own signature, naming this person: only someone who has the link makes it.
+            let (mut link_key, mut link_signed) = ([0u8; 32], [0u8; 64]);
+            if hex::decode_to_slice(key, &mut link_key).is_err() || hex::decode_to_slice(signed, &mut link_signed).is_err() || !flowsta_certificates::signed_by(&link_key, &link_signed, join_text(&state.team, key, by, agreement).as_bytes()) {
+                return Err("This joining is not signed by the team's link.".into());
+            }
+            next.members.push(Member { did: by.to_string(), kind: Kind::Person, roles: vec![role.clone()], answers_to: None, answers_to_role: None, until: None, paused: None, since: entry.number, away: None, last: entry.number, by_link: true });
         }
         Act::Remove { member } => {
             state.member(member).ok_or("They are not in the team.")?;
@@ -1703,6 +1809,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody removes someone whose role may do more than their own."))?;
             next = state.without(member);
+            // Whoever the team removed does not come back through a link.
+            if state.person(member).is_some() && !next.turned_away.contains(member) {
+                next.turned_away.push(member.clone());
+            }
             if let Some(why) = next.short_step() {
                 return Err(why);
             }
@@ -1751,6 +1861,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} A role is given, or taken, only up to the giver's own."))?;
             if let Some(changed) = next.members.iter_mut().find(|m| m.did == *member) {
                 changed.roles = held;
+                // The team chose them for this role: they are no longer only someone who came in through a link.
+                changed.by_link = false;
             }
         }
         Act::TakeRole { member, role } => {
@@ -2156,7 +2268,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                         member.roles.sort();
                         member.roles.dedup();
                     }
-                    None => next.members.push(Member { did: takes.clone(), kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: entry.number, away: None, last: 0 }),
+                    None => next.members.push(Member { did: takes.clone(), kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: entry.number, away: None, last: 0, by_link: false }),
                 }
             }
             if let Some(why) = next.short_step() {
@@ -2335,6 +2447,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     if matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
         next.asks_from = entry.hash();
     }
+    // A link is for the role the agreement named when it was opened:
+    // once that changes, or the rule goes, every link has ended.
+    if next.rules.join_open != state.rules.join_open {
+        next.links.clear();
+    }
     next.number = entry.number;
     next.head = entry.hash();
     next.done.push(hash);
@@ -2481,7 +2598,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
             }
         }
         // Counted: the people in the team at this point, each once.
-        let vouched = |hash: &str| vouchers.iter().find(|(have, _)| have == hash).map_or(0, |(_, people)| people.iter().filter(|did| state.person(did).is_some()).count());
+        let vouched = |hash: &str| vouchers.iter().find(|(have, _)| have == hash).map_or(0, |(_, people)| people.iter().filter(|did| state.person(did).is_some_and(|member| !state.stands_by(member))).count());
         // Among those vouched for alike, a person saying they can act goes
         // before anything else: whoever began the wait cannot place another
         // change beside the cancel and have it set aside.
@@ -2556,6 +2673,16 @@ pub fn check_shown(state: &State, member: &str, head: &Head, now: u64, records: 
 /// rule of whoever answers for the AI that asks, where they must ask too.
 fn waits(rule: &AskRule, also: &[&AskRule]) -> u64 {
     also.iter().map(|rule| rule.waits_hours).chain([rule.waits_hours]).min().unwrap_or(rule.waits_hours) as u64
+}
+
+const NOT_OPEN: &str = "This team's agreement does not let anyone with a link join by themselves. A person asks to join, and someone in the team lets them in.";
+const LINK_ENDED: &str = "That link has ended.";
+/// How many links a team has open at one time at most.
+pub const MAX_LINKS: usize = 8;
+
+/// When this person signed the entry's change, as their signature is dated.
+fn agreed_at(entry: &Entry, did: &str) -> Option<u64> {
+    entry.signatures.iter().find(|signature| signature.signer == did).map(|signature| signature.at)
 }
 
 const NONE_FOR_THEM: &str = "Whoever answers for this AI must ask for that power too, and for them the agreement allows no standing yes, or not for so long.";
