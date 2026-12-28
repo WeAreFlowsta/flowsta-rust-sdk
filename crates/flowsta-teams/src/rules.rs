@@ -537,6 +537,12 @@ pub struct Rules {
     /// may add members. It lowers no count: letting someone in is adding
     /// a member, counted as the agreement counts that.
     pub join: Option<Vec<String>>,
+    /// The role anyone who has a link the team opened joins with, by
+    /// their own signature and nobody else's (`who_may.custom.join.anyone_as`).
+    /// `None` when joining always takes someone letting the person in.
+    /// The role is one that runs nothing: it holds none of the counted
+    /// powers and is counted in no step.
+    pub join_open: Option<String>,
     /// The rules that hold until a day, and how many people asking has
     /// the agreement looked at again, sorted by rule
     /// (`who_may.custom.life`). Empty when the agreement states neither.
@@ -849,6 +855,8 @@ impl Rules {
                 (None, Some(_)) => false,
                 (Some(old), Some(new)) => new.iter().all(|role| old.contains(role)),
             }
+            // Letting anyone with a link in, or as another role, is not taking away.
+            && (new.join_open.is_none() || self.join_open == new.join_open)
             // Shortening the time a change is shown, or what an objection
             // does, is not only taking powers away.
             && self.objection == new.objection
@@ -901,7 +909,7 @@ fn only(map: &Map<String, Value>, at: &str, allowed: &[&str], problems: &mut Vec
 
 /// The most roles an agreement names to let people in.
 pub const MAX_LET_IN: usize = 8;
-const JOIN_SHAPE: &str = "{\"by_link\": true, \"let_in\": [1 to 8 roles that may add members]} (a person who has the team's link asks to join, and a holder of one of these roles lets them in; adding them is counted as adding any member is)";
+const JOIN_SHAPE: &str = "{\"by_link\": true, \"let_in\": [1 to 8 roles that may add members]}, with \"anyone_as\": a role beside them where anyone who has a link the team opened joins by themselves (a person who has the team's link asks to join, and a holder of one of these roles lets them in; adding them is counted as adding any member is)";
 const TERM_SHAPE: &str = "{\"<a role>\": {\"days\": 1 to 3660} or {\"until\": a moment in milliseconds since 1970}, each optionally with \"at_end\": \"lapses\" (the role is taken from its holder once the time has ended; left out, they keep it, marked as ended, until it is given again)}";
 const OBJECTION_CHOICES: &str = "{\"notice_days\": days, \"holds_days\": days} (a change is shown to the team for the first before it applies; with an objection standing it waits until it has been shown for the second, which is no shorter) or {\"notice_days\": days, \"stops\": true} (it does not apply while an objection stands), each a whole number of days from 1 to 90. Leave it out and a change applies as soon as enough have signed";
 const CANNOT_ACT_CHOICES: &str = "{\"the_others\": \"remove_count\", \"after_days\": days} (the others replace them after that wait, counted as removing someone is), {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it), or \"nobody_yet\" (only while one person may change the agreement)";
@@ -1559,8 +1567,9 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     // is known: each role named is one the agreement has, and one that
     // may add members, so the rule gives nobody a power they lack.
     let mut join: Option<Vec<String>> = None;
+    let mut join_open: Option<String> = None;
     if let Some((stated, at)) = &join_written {
-        let read = stated.as_object().filter(|join| join.keys().all(|key| ["by_link", "let_in"].contains(&key.as_str())) && join.get("by_link") == Some(&Value::Bool(true))).and_then(|join| {
+        let read = stated.as_object().filter(|join| join.keys().all(|key| ["by_link", "let_in", "anyone_as"].contains(&key.as_str())) && join.get("by_link") == Some(&Value::Bool(true))).and_then(|join| {
             let named = join.get("let_in")?.as_array()?;
             let mut let_in: Vec<String> = named.iter().map(|role| role.as_str().map(str::to_string)).collect::<Option<_>>()?;
             let stated = let_in.len();
@@ -1585,8 +1594,30 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         Some(_) => {}
                     }
                 }
+                // Anyone with a link joins only as a role that runs
+                // nothing: it holds no counted power and is counted in
+                // no step, so a link hands nobody a say in the team.
+                if let Some(anyone) = stated.get("anyone_as") {
+                    match anyone.as_str().and_then(|role| roles.iter().find(|(name, _)| name == role)) {
+                        None => {
+                            holds = false;
+                            say(&mut problems, format!("{at}.anyone_as"), "must be the name of a role the agreement has.");
+                        }
+                        Some((_, may)) if may.iter().any(|may| COUNTED.contains(may)) => {
+                            holds = false;
+                            say(&mut problems, format!("{at}.anyone_as"), "names a role that has a say in the team. Anyone with the link joins only as a role that adds, removes, gives, changes, ends and signs nothing.");
+                        }
+                        Some((name, _)) if paths.iter().any(|(_, path)| path.roles().iter().any(|role| role == name)) => {
+                            holds = false;
+                            say(&mut problems, format!("{at}.anyone_as"), "names a role that is counted in a step. Anyone with the link joins only as a role that is counted in nothing.");
+                        }
+                        Some((name, _)) => join_open = Some(name.clone()),
+                    }
+                }
                 if holds {
                     join = Some(let_in);
+                } else {
+                    join_open = None;
                 }
             }
         }
@@ -1832,7 +1863,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -2163,7 +2194,11 @@ impl Rules {
             who_may.insert("if_nobody_is_left".into(), serde_json::json!({ "the_rest": the_rest, "after_days": days }));
         }
         if let Some(let_in) = &self.join {
-            who_may.insert("join".into(), serde_json::json!({ "by_link": true, "let_in": let_in }));
+            let mut join = serde_json::json!({ "by_link": true, "let_in": let_in });
+            if let Some(role) = &self.join_open {
+                join["anyone_as"] = Value::from(role.as_str());
+            }
+            who_may.insert("join".into(), join);
         }
         if !self.life.is_empty() {
             let written = |life: &Life| {

@@ -34,12 +34,29 @@
           ],
           "allOf": [
             {
-              "if": { "properties": { "kind": { "const": "keeper" } } },
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "keeper"
+                  }
+                }
+              },
               "then": {
-                "properties": { "roles": { "maxItems": 0 }, "answers_to": false, "answers_to_role": false, "until": false }
+                "properties": {
+                  "roles": {
+                    "maxItems": 0
+                  },
+                  "answers_to": false,
+                  "answers_to_role": false,
+                  "until": false
+                }
               },
               "else": {
-                "properties": { "roles": { "minItems": 1 } }
+                "properties": {
+                  "roles": {
+                    "minItems": 1
+                  }
+                }
               }
             }
           ],
@@ -559,6 +576,89 @@
             },
             "proposal": {
               "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The team opens a link that anyone joins through by themselves, with the role its agreement names for that (join.anyone_as) and no other. key is the link's Ed25519 public key in hex: whoever has the link holds the other half. Counted as adding a member with that role is. Nobody joins through it after until, read from the network's time for the joining, or once it is ended.",
+          "required": [
+            "act",
+            "key",
+            "until",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "open_link"
+            },
+            "key": {
+              "$ref": "#/$defs/hash"
+            },
+            "until": {
+              "$ref": "#/$defs/time"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A link stops: nobody joins through it from here on. One person who may add or remove members, or change the agreement, places it; nothing is counted.",
+          "required": [
+            "act",
+            "key"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "end_link"
+            },
+            "key": {
+              "$ref": "#/$defs/hash"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A person who has a link the team opened joins: proposed and signed by themselves, and placed by them or by a person in the team. They are in the team as someone who came in through a link: they hold the one role, are counted in nothing, and propose nothing but their own leaving, until the team gives them a role. signed is the link key's Ed25519 signature, in hex, over flowsta-team-join:v1:<team>:<key>:<the person's identity>:<agreement>.",
+          "required": [
+            "act",
+            "key",
+            "signed",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "join"
+            },
+            "key": {
+              "$ref": "#/$defs/hash"
+            },
+            "signed": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{128}$"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement the person read. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A person the team marked away says they are back: from here on they are counted in the team's decisions again. Only that person proposes it; nothing is counted.",
+          "required": [
+            "act"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "back"
             }
           }
         },

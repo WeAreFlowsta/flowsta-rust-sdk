@@ -1923,6 +1923,7 @@ fn the_schemas_name_what_the_checker_reads() {
         "power" => json!("app:proofpoll:vote"),
         "event" => json!("we_are_registered"),
         "agreement" => json!("ab".repeat(32)),
+        "signed" => json!("ab".repeat(64)),
         _ => json!("ab".repeat(32)),
     };
     let kinds = change_schema["properties"]["change"]["oneOf"].as_array().unwrap();
@@ -1939,7 +1940,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 25);
+    assert_eq!(kinds.len(), 29);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
@@ -4560,4 +4561,190 @@ fn when_nobody_who_runs_a_team_is_left_the_rest_name_who_takes_over_where_the_ag
     };
     let late = apply(&sam_back, &finish, &NoRecords, &sealed_at(&[(started.hash(), T0), (finish.hash(), T0 + 45 * DAY_MS)])).unwrap_err();
     assert!(late.contains("Who runs the team changed"), "{late}");
+}
+
+const LINK: [u8; 32] = [41; 32];
+
+/// The joining of someone who has the link: proposed, signed and placed by themselves.
+fn join(state: &State, link: &[u8; 32], who: &[u8; 32]) -> Entry {
+    let key = hex::encode(public_key(link));
+    let signed = hex::encode(SigningKey::from_bytes(link).sign(join_text(&state.team, &key, &did(who), &state.rules.hash).as_bytes()).to_bytes());
+    let mut entry = change(state, Act::Join { key, signed, agreement: state.rules.hash.clone() }, who, &[who], who);
+    // Open for two days: placed within them by the network's time.
+    entry.proposal.open_until = Some(entry.proposal.at + 2 * DAY_MS);
+    let hash = entry.proposal.hash();
+    let at = entry.proposal.at;
+    entry.signatures = vec![sign(who, &sign_text(&state.team, &hash, &did(who), at + 1), at + 1)];
+    entry.placed = sign(who, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(who), at + 2), at + 2);
+    entry
+}
+
+/// Applied with the network's time for it a day after the team began.
+fn enter(state: &State, entry: &Entry) -> Result<State, String> {
+    apply(state, entry, &NoRecords, &|_| Some(T0 + DAY_MS))
+}
+
+#[test]
+fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_nothing() {
+    let open = json!({ "join": { "by_link": true, "let_in": ["owner"], "anyone_as": "member" } });
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], open.clone());
+    assert_eq!(start.rules.join_open.as_deref(), Some("member"));
+    assert!(start.rules.blocks(&|_, _| "As set out here.".into()).iter().any(|block| block["custom"]["join"] == open["join"]), "written back as it was read");
+    // Only a role that runs nothing: one the agreement has, with no say and in no step.
+    for (role, why) in [("editor", "has a say"), ("owner", "has a say"), ("guest", "a role the agreement has")] {
+        let problems = rules(&agreement(&[&SAM, &DANA], &[&ERIN], json!({ "join": { "by_link": true, "let_in": ["owner"], "anyone_as": role } }))).unwrap_err();
+        assert!(problems.iter().any(|problem| problem.at.ends_with("join.anyone_as") && problem.to_string().contains(why)), "{role}: {problems:?}");
+    }
+    // Letting anyone in is not only taking powers away.
+    let (plain, _) = rules(&agreement(&[&SAM, &DANA], &[&ERIN], json!({ "join": { "by_link": true, "let_in": ["owner"] } }))).unwrap();
+    assert!(!plain.tightened_by(&start.rules) && start.rules.tightened_by(&plain));
+
+    let key = hex::encode(public_key(&LINK));
+    let until = T0 + 90 * DAY_MS;
+    let opening = |state: &State, by: &[u8; 32]| change(state, Act::OpenLink { key: key.clone(), until, agreement: state.rules.hash.clone() }, by, &[by], by);
+    // Nobody joins through a link the team has not opened.
+    assert!(enter(&start, &join(&start, &LINK, &NED)).unwrap_err().contains("has ended"));
+    // Opening one is counted as adding a member is: Erin, a member, cannot.
+    assert!(go(&start, &opening(&start, &ERIN)).is_err());
+    let opened = go(&start, &opening(&start, &SAM)).unwrap();
+    assert_eq!((opened.links.len(), opened.links[0].until), (1, until));
+    assert!(go(&opened, &opening(&opened, &DANA)).unwrap_err().contains("open already"));
+    // The three changes read back as they were written.
+    for entry in [opening(&start, &SAM), join(&opened, &LINK, &NED), change(&opened, Act::EndLink { key: key.clone() }, &SAM, &[&SAM], &SAM)] {
+        assert_eq!(Proposal::from_value(&entry.proposal.to_value()).unwrap(), entry.proposal);
+    }
+
+    // Ned has the link: he joins by himself, as a member, and nobody in the team signs.
+    let joined = enter(&opened, &join(&opened, &LINK, &NED)).unwrap();
+    let ned = joined.member(&did(&NED)).unwrap();
+    assert_eq!((ned.roles.clone(), ned.kind, ned.since), (vec!["member".to_string()], Kind::ByLink, 2));
+    assert!(joined.person(&did(&NED)).is_none(), "counted nowhere the people of a team are counted");
+    assert!(joined.membership(&did(&NED), T0).unwrap().by_link && !joined.membership(&did(&ERIN), T0).unwrap().by_link);
+    assert!(enter(&joined, &join(&joined, &LINK, &NED)).unwrap_err().contains("nothing in the team but their own leaving"));
+    // A signature the link made for someone else, or that another key made, lets nobody in.
+    let mut borrowed = join(&opened, &LINK, &NED);
+    let Act::Join { signed, .. } = join(&opened, &LINK, &MIA).proposal.act else { unreachable!() };
+    borrowed.proposal.act = Act::Join { key: key.clone(), signed, agreement: opened.rules.hash.clone() };
+    let hash = borrowed.proposal.hash();
+    borrowed.signatures = vec![sign(&NED, &sign_text(&opened.team, &hash, &did(&NED), borrowed.proposal.at + 1), borrowed.proposal.at + 1)];
+    borrowed.placed = sign(&NED, &place_text(&opened.team, &hash, &opened.head, 2, &did(&NED), borrowed.proposal.at + 2), borrowed.proposal.at + 2);
+    assert!(enter(&opened, &borrowed).unwrap_err().contains("not signed by the team's link"));
+    let mut other_key = join(&opened, &BOT, &NED);
+    if let Act::Join { key: named, .. } = &mut other_key.proposal.act {
+        *named = key.clone();
+    }
+    let hash = other_key.proposal.hash();
+    other_key.signatures = vec![sign(&NED, &sign_text(&opened.team, &hash, &did(&NED), other_key.proposal.at + 1), other_key.proposal.at + 1)];
+    other_key.placed = sign(&NED, &place_text(&opened.team, &hash, &opened.head, 2, &did(&NED), other_key.proposal.at + 2), other_key.proposal.at + 2);
+    assert!(enter(&opened, &other_key).unwrap_err().contains("not signed by the team's link"));
+    // A person in the team may carry someone's joining into the history.
+    let mut carried = join(&opened, &LINK, &NED);
+    let hash = carried.proposal.hash();
+    carried.placed = sign(&ERIN, &place_text(&opened.team, &hash, &opened.head, 2, &did(&ERIN), carried.proposal.at + 2), carried.proposal.at + 2);
+    let carried_in = enter(&opened, &carried).unwrap();
+    assert!(carried_in.member(&did(&NED)).is_some_and(|ned| ned.kind == Kind::ByLink && ned.last == 0), "a person in the team carries it in; it is still Ned's own joining");
+    // Someone outside the team carries nobody's joining in.
+    let mut by_a_stranger = join(&opened, &LINK, &NED);
+    let hash = by_a_stranger.proposal.hash();
+    by_a_stranger.placed = sign(&MIA, &place_text(&opened.team, &hash, &opened.head, 2, &did(&MIA), by_a_stranger.proposal.at + 2), by_a_stranger.proposal.at + 2);
+    assert!(enter(&opened, &by_a_stranger).unwrap_err().contains("not a person in the team"));
+    // A joining is good for a short time: carried in after that by the network's time, it lets nobody in.
+    assert!(apply(&opened, &join(&opened, &LINK, &NED), &NoRecords, &|_| Some(T0 + 3 * DAY_MS)).unwrap_err().contains("Join again"));
+    // Without the network's time for it, a joining waits.
+    assert!(go(&opened, &join(&opened, &LINK, &NED)).unwrap_err().contains("network's time"));
+    // Past its time by the network's time for the joining, the link lets nobody in.
+    let (_, _, short_start) = team(&[&SAM, &DANA], &[&ERIN], open.clone());
+    let short = go(&short_start, &change(&short_start, Act::OpenLink { key: key.clone(), until: T0 + 10_500, agreement: short_start.rules.hash.clone() }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(enter(&short, &join(&short, &LINK, &NED)).unwrap_err().contains("has ended"));
+
+    // Whoever came in this way runs nothing and proposes nothing that is counted.
+    for act in [Act::EndLink { key: key.clone() }, Act::EndTeam, Act::Remove { member: did(&ERIN) }] {
+        assert!(go(&joined, &change(&joined, act, &NED, &[&NED], &NED)).unwrap_err().contains("proposes nothing in the team but their own leaving"));
+    }
+    // Nobody is added as one, and nobody places a change for the team as one.
+    let as_one = Act::Add { member: did(&MIA), kind: Kind::ByLink, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None, agreement: joined.rules.hash.clone() };
+    assert!(go(&joined, &change(&joined, as_one, &SAM, &[&SAM, &MIA], &SAM)).is_err());
+    assert!(go(&joined, &change(&joined, add(&MIA, "member"), &SAM, &[&SAM, &MIA], &NED)).unwrap_err().contains("not a person in the team"));
+    // Their device's word for the history is not counted where two changes meet.
+    let quiet = change(&joined, add(&MIA, "member"), &SAM, &[&SAM, &MIA], &SAM);
+    let other = change(&joined, add(&BOT, "member"), &DANA, &[&DANA, &BOT], &DANA);
+    let (first, second) = if quiet.hash() < other.hash() { (&quiet, &other) } else { (&other, &quiet) };
+    let after_second = go(&joined, second).unwrap();
+    let history = [opening(&start, &SAM), join(&opened, &LINK, &NED), first.clone(), second.clone()];
+    let record = read(&document, &records, &history, &[vouch(&after_second, &NED)], &NoRecords, &|_| Some(T0 + DAY_MS)).unwrap();
+    assert_eq!(record.applied.last().unwrap().hash, first.hash(), "the lower hash still goes first");
+
+    // The team gives Ned a role: from then on he is one of its own.
+    let given = go(&joined, &change(&joined, give(&NED, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(given.member(&did(&NED)).unwrap().since, 3, "in the team as a person from that change");
+    // Their going puts nothing of the team's again, and Erin's going does.
+    let ned_left = go(&joined, &change(&joined, Act::Leave, &NED, &[&NED], &NED)).unwrap();
+    assert_eq!(ned_left.asks_from, joined.asks_from);
+    assert_ne!(go(&joined, &change(&joined, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap().asks_from, joined.asks_from);
+    assert_eq!(go(&joined, &change(&joined, Act::Remove { member: did(&NED) }, &SAM, &[&SAM], &SAM)).unwrap().asks_from, joined.asks_from);
+    assert!(given.person(&did(&NED)).is_some() && !given.membership(&did(&NED), T0).unwrap().by_link);
+
+    // One person who may add or remove members ends the link, and nobody joins through it afterward.
+    let ending = change(&joined, Act::EndLink { key: key.clone() }, &DANA, &[&DANA], &DANA);
+    let ended = go(&joined, &ending).unwrap();
+    assert!(ended.links.is_empty() && ended.member(&did(&NED)).is_some());
+    assert!(enter(&ended, &join(&ended, &LINK, &MIA)).unwrap_err().contains("has ended"));
+    // Ended at the moment someone joins, the ending goes first.
+    let late = join(&joined, &LINK, &MIA);
+    let record = read(&document, &records, &[opening(&start, &SAM), join(&opened, &LINK, &NED), late.clone(), ending.clone()], &[], &NoRecords, &|_| Some(T0 + DAY_MS)).unwrap();
+    assert!(record.state.member(&did(&MIA)).is_none() && record.state.links.is_empty());
+    // And whatever the team's people place at the moment someone joins or leaves through a link goes first.
+    let invite = change(&joined, add(&BOT, "member"), &SAM, &[&SAM, &BOT], &SAM);
+    for theirs in [join(&joined, &LINK, &MIA), change(&joined, Act::Leave, &NED, &[&NED], &NED)] {
+        let record = read(&document, &records, &[opening(&start, &SAM), join(&opened, &LINK, &NED), theirs, invite.clone()], &[], &NoRecords, &|_| Some(T0 + DAY_MS)).unwrap();
+        assert_eq!(record.applied[2].hash, invite.hash());
+    }
+
+    // Someone the team removed does not come back through the link; the team adds them again.
+    let removed = go(&joined, &change(&joined, Act::Remove { member: did(&NED) }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(enter(&removed, &join(&removed, &LINK, &NED)).unwrap_err().contains("The team removed this person"));
+    let back = go(&removed, &change(&removed, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM)).unwrap();
+    assert!(back.person(&did(&NED)).is_some() && back.turned_away.is_empty());
+    // Someone who left by themselves comes back through it.
+    let left = go(&joined, &change(&joined, Act::Leave, &NED, &[&NED], &NED)).unwrap();
+    assert!(enter(&left, &join(&left, &LINK, &NED)).is_ok());
+
+    // A new agreement without the rule ends every link.
+    let mut closed = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "join": { "by_link": true, "let_in": ["owner"] } }));
+    closed["replaces"] = json!(joined.rules.hash);
+    let changed = go(&joined, &change(&joined, Act::ChangeAgreement { document: closed }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+    assert!(changed.links.is_empty() && changed.member(&did(&NED)).is_some());
+    // A new agreement without their role is not held up by them: they go with it.
+    let mut roleless = agreement(&[&SAM, &DANA], &[], json!({}));
+    roleless["replaces"] = json!(joined.rules.hash);
+    roleless["blocks"][1]["custom"]["roles"].as_object_mut().unwrap().remove("member");
+    let erin_out = go(&joined, &change(&joined, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
+    let mut roleless_now = roleless.clone();
+    roleless_now["replaces"] = json!(erin_out.rules.hash);
+    let without = go(&erin_out, &change(&erin_out, Act::ChangeAgreement { document: roleless_now }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+    assert!(without.member(&did(&NED)).is_none() && without.member(&did(&SAM)).is_some());
+    assert!(enter(&changed, &join(&changed, &LINK, &MIA)).unwrap_err().contains("does not let anyone with a link join"));
+    // And a team whose agreement never had it opens none.
+    let (_, _, never) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    assert!(go(&never, &opening(&never, &SAM)).unwrap_err().contains("does not let anyone with a link join"));
+}
+
+#[test]
+fn people_who_came_in_through_a_link_do_not_name_who_takes_over() {
+    let rest = json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 }, "if_nobody_is_left": { "the_rest": "three_quarters", "after_days": 30 }, "join": { "by_link": true, "let_in": ["owner"], "anyone_as": "member" } });
+    let (_, _, start) = team(&[&SAM], &[&DANA, &ERIN], rest);
+    let key = hex::encode(public_key(&LINK));
+    let mut state = go(&start, &change(&start, Act::OpenLink { key, until: T0 + 90 * DAY_MS, agreement: start.rules.hash.clone() }, &SAM, &[&SAM], &SAM)).unwrap();
+    for who in [&NED, &MIA, &BOT] {
+        state = enter(&state, &join(&state, &LINK, who)).unwrap();
+    }
+    // Sam acts once more, so everyone was in the team when he last took part.
+    let state = go(&state, &change(&state, add(&DEVICE, "member"), &SAM, &[&SAM, &DEVICE], &SAM)).unwrap();
+    let stands = state.progress(&Act::ReplaceStart { who: did(&SAM), takes: Some(did(&DANA)), agreement: state.rules.hash.clone() }, &[]);
+    // Dana, Erin and the person Sam added: three, of whom three quarters is three. The three who used the link are not among them.
+    let mut could = stands.could_sign.clone();
+    could.sort();
+    let mut expected = dids(&[&DANA, &ERIN, &DEVICE]);
+    expected.sort();
+    assert_eq!((stands.needed, could), (3, expected));
 }
