@@ -4994,7 +4994,16 @@ fn the_team_suspends_a_person_and_only_the_team_lifts_it() {
     // A suspended owner counts for nothing: their signature adds nobody.
     let fewer = go(&start, &change(&start, suspend(&NED), &SAM, &[&SAM], &SAM)).expect("an owner suspended by another");
     assert!(!fewer.may_change(&did(&NED)));
-    assert!(go(&fewer, &change(&fewer, add(&MIA, "member"), &SAM, &[&NED, &MIA], &SAM)).is_err());
+    assert!(go(&fewer, &change(&fewer, add(&MIA, "member"), &NED, &[&NED, &MIA], &MIA)).unwrap_err().contains("The team suspended you"));
+    let (_, _, two_needed) = team(&[&SAM, &DANA, &NED], &[&ERIN], json!({ "needed": { "add_member": 2 } }));
+    let short = go(&two_needed, &change(&two_needed, suspend(&NED), &SAM, &[&SAM], &SAM)).expect("suspended");
+    assert!(go(&short, &change(&short, add(&MIA, "member"), &SAM, &[&SAM, &NED, &MIA], &MIA)).unwrap_err().contains("1 of 2"), "their signature is not counted");
+    assert!(go(&short, &change(&short, add(&MIA, "member"), &SAM, &[&SAM, &DANA, &MIA], &NED)).unwrap_err().contains("The team suspended you"), "nor do they place a change");
+    assert_eq!(left.turned_away, vec![did(&ERIN)], "leaving while suspended, they do not come back through a link");
+
+    // Whoever the agreement names to take over is not suspended: that is changed in the agreement.
+    let (_, _, with_named) = team(&[&SAM, &DANA, &MIA], &[&NED], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 30 } }));
+    assert!(go(&with_named, &change(&with_named, suspend(&NED), &SAM, &[&SAM], &SAM)).unwrap_err().contains("names them to take over"));
 
     // Of two who could each do it to the other, neither does it alone; and never one that leaves nobody to run the team.
     let (_, _, pair) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
