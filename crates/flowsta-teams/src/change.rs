@@ -148,6 +148,12 @@ pub enum Act {
     /// from its holder, once the time has ended by the network's time for
     /// this change. Anyone in the team places it; nothing is counted.
     EndTerm { member: String, role: String, agreement: String },
+    /// A person is in the team until another day, or with no end day:
+    /// counted as adding them is, and theirs to have no say in.
+    RenewMember { member: String, until: Option<u64>, agreement: String },
+    /// The day a person is in the team until has come, by the network's
+    /// time: they are in it no longer. Anyone in the team places it.
+    EndMember { member: String, agreement: String },
     /// Something the agreement says brings a later stage into force has
     /// happened: its date has come, or the people it names confirm it.
     /// `event` is the stage's name in the agreement.
@@ -230,6 +236,8 @@ impl Act {
             Act::RenewAi { .. } => "renew_ai",
             Act::RenewRole { .. } => "renew_role",
             Act::EndTerm { .. } => "end_term",
+            Act::RenewMember { .. } => "renew_member",
+            Act::EndMember { .. } => "end_member",
             Act::Happened { .. } => "happened",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
@@ -262,7 +270,7 @@ impl Act {
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. })
     }
 }
 
@@ -424,6 +432,17 @@ impl Proposal {
             Act::RenewAi { ai, until, agreement } => {
                 act.insert("ai".into(), json!(ai));
                 act.insert("until".into(), json!(until));
+                act.insert("agreement".into(), json!(agreement));
+            }
+            Act::RenewMember { member, until, agreement } => {
+                act.insert("member".into(), json!(member));
+                if let Some(until) = until {
+                    act.insert("until".into(), json!(until));
+                }
+                act.insert("agreement".into(), json!(agreement));
+            }
+            Act::EndMember { member, agreement } => {
+                act.insert("member".into(), json!(member));
                 act.insert("agreement".into(), json!(agreement));
             }
             Act::RenewRole { member, role, agreement } | Act::EndTerm { member, role, agreement } => {
@@ -597,6 +616,15 @@ impl Proposal {
                 let power = c.get("power").and_then(Value::as_str).filter(|power| crate::rules::is_app_power(power)).ok_or(format!("{what} names no power of an app's own"))?.to_string();
                 let member = did(c, "member", what)?;
                 if name == "standing_yes" { Act::StandingYes { member, power, until: whole(c, "until", what)?, since: hash_of(c, "since", what)? } } else { Act::EndStandingYes { member, power } }
+            }
+            "renew_member" => {
+                let c = fields(&["member", "until", "agreement"])?;
+                let until = if c.contains_key("until") { Some(whole(c, "until", what)?) } else { None };
+                Act::RenewMember { member: did(c, "member", what)?, until, agreement: hash_of(c, "agreement", what)? }
+            }
+            "end_member" => {
+                let c = fields(&["member", "agreement"])?;
+                Act::EndMember { member: did(c, "member", what)?, agreement: hash_of(c, "agreement", what)? }
             }
             "renew_ai" => {
                 let c = fields(&["ai", "until", "agreement"])?;
