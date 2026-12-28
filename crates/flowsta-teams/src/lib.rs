@@ -181,12 +181,19 @@
 //!   change is asked the same. A removal shown only for this is not
 //!   notice of a removal.
 //! - A team can end by itself (`team_ends`): on a day, or once it has
-//!   had fewer people than a number for so many days. Any person in the
-//!   team then says so ([`Act::Ended`] naming [`TEAM_ENDS_ON`] or
-//!   [`TEAM_ENDS_BELOW`]), read from the network's time, and the team
-//!   is ended. Before that, a new version of the agreement moves the
-//!   day or drops the rule by its own count, and adding people takes
-//!   the team back above its number ([`State::below_since`]).
+//!   had fewer people than a number for so many days (people in it as
+//!   a person, away or not; not AIs or those who came in through a
+//!   link). A person taking part in the team then says so
+//!   ([`Act::Ended`] naming [`TEAM_ENDS_ON`] or [`TEAM_ENDS_BELOW`]),
+//!   read from the network's time, and the team is ended. Before that,
+//!   a new version of the agreement moves the day or drops the rule by
+//!   its own count, and adding people takes the team back above its
+//!   number ([`State::below_since`]); the days begin again under a
+//!   version that states the number or the days differently. Placed
+//!   beside another change at one point of the history, the ending
+//!   goes last. A day already past is refused, at the start and in a
+//!   new version. A later stage states the rule again or it no longer
+//!   holds from that stage on.
 //! - A rule can hold until a day ([`End`]): a count, or whether changes
 //!   are shown first. On that day any person in the team
 //!   says it has come ([`Act::Ended`]), read from the network's time, and

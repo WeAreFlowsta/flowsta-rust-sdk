@@ -1944,7 +1944,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 33);
+    assert_eq!(kinds.len(), 36);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
@@ -5189,7 +5189,7 @@ fn a_team_ends_by_itself_on_its_day_or_with_too_few_people() {
     assert_eq!(start.rules.team_ends, crate::rules::TeamEnds { on: Some(day), below: Some((3, 14)) });
     let blocks = start.rules.blocks(&|_, _| "As set out here.".into());
     assert_eq!(blocks[1]["custom"]["team_ends"], json!({ "on": day, "below": 3, "after_days": 14 }));
-    for wrong in [json!({}), json!({ "below": 3 }), json!({ "below": 1, "after_days": 14 }), json!({ "on": 5 }), json!({ "below": 4, "after_days": 14 })] {
+    for wrong in [json!({}), json!({ "below": 3 }), json!({ "below": 1, "after_days": 14 }), json!({ "on": 5 }), json!({ "below": 3, "after_days": 366 })] {
         let mut other = document.clone();
         other["blocks"][2]["custom"]["team_ends"] = wrong.clone();
         assert!(rules(&other).unwrap_err().iter().any(|problem| problem.to_string().contains("team_ends")), "{wrong}");
@@ -5220,6 +5220,26 @@ fn a_team_ends_by_itself_on_its_day_or_with_too_few_people() {
     assert_eq!(three.below_since, None);
     let few = says(&three, crate::rules::TEAM_ENDS_BELOW, &SAM);
     assert!(apply(&three, &few, &NoRecords, &sealed_at(&[(few.hash(), T0 + 99 * DAY_MS)])).unwrap_err().contains("so it goes on"));
+
+    // A team does not start with fewer people than its number, or on a day already past.
+    let small = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "team_ends": { "below": 4, "after_days": 14 } }));
+    assert!(found(&small, &signed(&small, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap_err().contains("fewer than 4 people"));
+    let past = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "team_ends": { "on": T0 - DAY_MS } }));
+    assert!(found(&past, &signed(&past, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap_err().contains("passed already"));
+    // Nor does a new version name a day already past; it can move the day.
+    let version = |on: u64| {
+        let mut next = document.clone();
+        next["replaces"] = json!(start.rules.hash);
+        next["blocks"][2]["custom"]["team_ends"]["on"] = json!(on);
+        with_says(&mut next);
+        change(&start, Act::ChangeAgreement { document: next }, &SAM, &[&SAM, &DANA], &SAM)
+    };
+    assert!(go(&start, &version(T0 - DAY_MS)).unwrap_err().contains("passed already"));
+    let moved = go(&start, &version(day + DAY_MS)).expect("the day is moved");
+    let come = says(&moved, crate::rules::TEAM_ENDS_ON, &SAM);
+    assert!(apply(&moved, &come, &NoRecords, &sealed_at(&[(come.hash(), day)])).unwrap_err().contains("has not come"));
+    // Someone who came in through a link is not counted, and an AI is not.
+    assert_eq!(start.people(), 3);
 
     // A team whose agreement says neither is not ended this way.
     let (_, _, plain) = team(&[&SAM, &DANA], &[&ERIN], json!({}));

@@ -314,10 +314,10 @@ pub struct Membership {
 }
 
 impl State {
-    /// How many people are in the team, as a person or through a link,
-    /// away or not.
+    /// How many people are in the team as a person, away or not: not
+    /// an AI, and not someone who came in through a link.
     pub fn people(&self) -> usize {
-        self.members.iter().filter(|member| matches!(member.kind, Kind::Person | Kind::ByLink)).count()
+        self.members.iter().filter(|member| member.kind == Kind::Person).count()
     }
 
     pub fn member(&self, did: &str) -> Option<&Member> {
@@ -1736,6 +1736,13 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     if let Some(over) = state.over_its_most() {
         return Err(over);
     }
+    // A team does not start already on its way to ending by itself.
+    if let Some((people, _)) = state.rules.team_ends.below.filter(|(people, _)| state.people() < *people as usize) {
+        return Err(format!("The agreement says the team ends once it has fewer than {people} people, and {} start it. Start with that many, or state a smaller number.", state.people()));
+    }
+    if state.rules.team_ends.on.is_some_and(|on| on <= last) {
+        return Err("The day the agreement says the team ends on has passed already.".into());
+    }
     state.note_held(None, &at);
     if [May::AddMember, May::ChangeAgreement].iter().any(|may| state.rules.path(may.as_str()).is_some_and(|path| !state.can_complete(path))) {
         return Err("The agreement counts a change by steps, and the people who start this team could not complete one of them. Each step needs the people its number asks for among those who start the team.".into());
@@ -2252,7 +2259,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // The notice before a removal protects each person: a version
             // that drops or shortens it, now or in a later stage, takes
             // every person's signature, whoever is away or suspended too.
-            let least = std::iter::once(&new).chain(new.later.iter().map(|stage| &stage.then)).map(|rules| rules.removal_notice.unwrap_or(0)).min().unwrap_or(0);
+if std::iter::once(&new).chain(new.later.iter().map(|stage| &stage.then)).any(|rules| rules.team_ends.on.is_some_and(|on| on <= proposal.at)) {
+                return Err("The day this version says the team ends on has passed already. Give a later day, or end the team.".into());
+            }
+                        let least = std::iter::once(&new).chain(new.later.iter().map(|stage| &stage.then)).map(|rules| rules.removal_notice.unwrap_or(0)).min().unwrap_or(0);
             if rules.removal_notice.is_some_and(|days| least < days) && state.members.iter().any(|member| member.kind == Kind::Person && !agreed.contains(&member.did)) {
                 return Err("This version drops or shortens the notice before a removal. That takes the signature of every person in the team.".into());
             }
@@ -3155,7 +3165,9 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // Next, a change that rests on the network's time (a date that
         // has come, the end of a wait): it took time to get that time,
         // and a change made meanwhile must not push it aside.
+        let ends_team = |rule: &str| rule == crate::rules::TEAM_ENDS_ON || rule == crate::rules::TEAM_ENDS_BELOW;
         let timed = |act: &Act| match act {
+            Act::Ended { rule, .. } if ends_team(rule) => false,
             Act::ReplaceFinish { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::Ended { .. } => true,
             Act::Happened { event, .. } => state.rules.later.iter().any(|stage| stage.id == *event && matches!(stage.when, When::From(_))),
             _ => false,
@@ -3167,7 +3179,11 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // or their leaving, goes after anything the team's own people
         // placed at that point: a link sets nothing of theirs aside.
         let through_a_link = |entry: &Entry| matches!(entry.proposal.act, Act::Join { .. }) || state.member(&entry.proposal.by).is_some_and(|member| member.kind == Kind::ByLink);
-        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), through_a_link(entry), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
+        // The team ending by itself goes last of all among changes as
+        // well vouched for: it is final, and having too few people is
+        // true only for a while, so the change that brought the team
+        // back above its number wins the point. It can be said again.
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), through_a_link(entry), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
         holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };

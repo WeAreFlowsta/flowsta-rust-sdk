@@ -149,20 +149,28 @@ pub enum ThoseWhoAnswer {
     MayNot,
 }
 
+/// The most days a team can have too few people before it ends.
+pub const MAX_BELOW_DAYS: u64 = 365;
+
 /// When a team ends by itself (`who_may.custom.team_ends`): on a day,
 /// or once it has had fewer people than a number for so many days, or
-/// whichever comes first. Any person in the team then says so
+/// whichever comes first. A person in the team then says so
 /// ([`crate::Act::Ended`] with the rule [`TEAM_ENDS_ON`] or
 /// [`TEAM_ENDS_BELOW`]), read from the network's time, and the team is
-/// ended as if the people who may end it had. Until then a new version
-/// of the agreement can move the day or drop the rule, by its own count.
+/// ended as if the people who may end it had. Whoever says so takes
+/// part in the team: not someone suspended, marked away, or who came in
+/// through a link. Until then a new version of the agreement can move
+/// the day or drop the rule, by its own count; a later stage states it
+/// again or it no longer holds from that stage on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TeamEnds {
     /// The moment the team ends at.
     pub on: Option<u64>,
     /// Fewer people than the first number, for as many days as the
-    /// second: people are those in the team as a person or through a
-    /// link, away or not.
+    /// second. People are those in the team as a person, away or not:
+    /// not an AI, and not someone who came in through a link, as for a
+    /// stage that waits on the team's size. Someone past their last
+    /// day counts until that day is said to have come.
     pub below: Option<(u32, u32)>,
 }
 
@@ -1535,7 +1543,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                     };
                                     let below = match (choice.get("below"), choice.get("after_days")) {
                                         (None, None) => None,
-                                        (Some(people), Some(days)) => Some((people.as_u64().filter(|people| (2..=MAX_MEMBERS as u64).contains(people))? as u32, days.as_u64().filter(|days| (1..=MAX_SHOWN_DAYS).contains(days))? as u32)),
+                                        (Some(people), Some(days)) => Some((people.as_u64().filter(|people| (2..=MAX_MEMBERS as u64).contains(people))? as u32, days.as_u64().filter(|days| (1..=MAX_BELOW_DAYS).contains(days))? as u32)),
                                         _ => return None,
                                     };
                                     Some(TeamEnds { on, below })
@@ -1544,7 +1552,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                     Some(read) => team_ends = read,
                                     None => {
                                         unread.push("team_ends".into());
-                                        say(&mut problems, format!("{at}.team_ends"), format!("must say when the team ends by itself: {{\"on\": a moment in milliseconds since 1970}}, or {{\"below\": 2 to {MAX_MEMBERS} people, \"after_days\": 1 to {MAX_SHOWN_DAYS}}} for a team that ends once it has had fewer people than that for so many days, or both."))
+                                        say(&mut problems, format!("{at}.team_ends"), format!("must say when the team ends by itself: {{\"on\": a moment in milliseconds since 1970}}, or {{\"below\": 2 to {MAX_MEMBERS} people, \"after_days\": 1 to {MAX_BELOW_DAYS}}} for a team that ends once it has had fewer people than that for so many days, or both."))
                                     }
                                 }
                             }
@@ -1992,9 +2000,6 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 Party::Open(label) => say(&mut problems, format!("the parties block, role {role}"), format!("is held open for \"{label}\". A team is started by the people it names; anyone else is invited once it exists.")),
             }
         }
-    }
-    if team_ends.below.is_some_and(|(people, _)| founders.len() < people as usize) {
-        say(&mut problems, place("who_may", "team_ends"), format!("says the team ends once it has fewer people than a number, and {} start it, which is fewer already. Start with that many, or state a smaller number.", founders.len()));
     }
     if founders.len() > MAX_MEMBERS {
         say(&mut problems, "the parties block", format!("names more than {MAX_MEMBERS} people."));

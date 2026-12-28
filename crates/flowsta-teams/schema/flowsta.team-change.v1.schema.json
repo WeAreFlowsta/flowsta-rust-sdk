@@ -755,6 +755,78 @@
         },
         {
           "type": "object",
+          "description": "A day the agreement states has come, by the network's time: a rule that holds until a day is what the agreement says it is afterwards, or the team ends by itself (team_ends). A person taking part in the team places it; it needs nobody else's signature.",
+          "required": [
+            "act",
+            "rule",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "ended"
+            },
+            "rule": {
+              "type": "string",
+              "pattern": "^[a-z0-9_.]{1,64}$",
+              "description": "needed.<a kind of change> or objection for a rule that holds until a day; team for the day the team ends on; team.below for a team that has had too few people for its days."
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A person the agreement counts for it asks for the agreement to be looked at again. It changes no rule.",
+          "required": [
+            "act",
+            "rule",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "ask_again"
+            },
+            "rule": {
+              "type": "string",
+              "pattern": "^[a-z0-9_.]{1,64}$",
+              "description": "agreement."
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Those who may change the agreement say it was looked at again and stays as it is.",
+          "required": [
+            "act",
+            "rule",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "looked"
+            },
+            "rule": {
+              "type": "string",
+              "pattern": "^[a-z0-9_.]{1,64}$",
+              "description": "agreement."
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "The team acts on an agreement it is a party to, by the people whose role may sign for it.",
           "required": [
             "act",
