@@ -4934,6 +4934,7 @@ fn a_person_can_be_in_the_team_until_a_day() {
     let alone = go(&pair, &change(&pair, Act::Leave, &SAM, &[&SAM], &SAM)).expect("the first owner leaves");
     let last = change(&alone, end(&ERIN), &ERIN, &[&ERIN], &ERIN);
     assert!(apply(&alone, &last, &NoRecords, &sealed_at(&[(last.hash(), day + 1)])).unwrap_err().contains("so they stay"));
+    assert!(!alone.goes_on_without(&did(&ERIN)) && joined.goes_on_without(&did(&ERIN)));
 
     // Nobody with an end day is named to take over from someone.
     let (_, _, others) = team(&[&SAM, &DANA], &[], json!({}));

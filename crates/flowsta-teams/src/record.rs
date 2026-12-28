@@ -945,6 +945,14 @@ impl State {
         self.ended || (self.members.iter().any(|m| self.may_change(&m.did)) && self.rules.path(May::ChangeAgreement.as_str()).is_none_or(|path| self.can_complete(path)))
     }
 
+    /// Whether the team could still add members, change its agreement
+    /// and complete each of its steps with this member gone. A person
+    /// whose day in the team has come stays while it could not.
+    pub fn goes_on_without(&self, did: &str) -> bool {
+        let next = self.without(did);
+        next.short_step().is_none() && next.can_go_on() && next.someone_may_change()
+    }
+
     /// What `did` is in the team at `now`, if a member. An AI whose end
     /// date has passed is no longer one, nor a person past the day they
     /// are in the team until, though the history counts that person
@@ -2259,7 +2267,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // No date leaves a team with nobody able to act: they stay
             // then, until someone else holds their role or the team
             // keeps them longer. Removing them is refused just the same.
-            if next.short_step().is_some() || !next.can_go_on() || !next.someone_may_change() {
+            if !state.goes_on_without(member) {
                 return Err("Without them the team could not add members, change its agreement or complete one of its steps, so they stay. Give their role to someone else first, or keep them in the team longer.".into());
             }
         }
