@@ -411,6 +411,29 @@
             }
           ]
         },
+        "if_nobody_is_left": {
+          "description": "Optional. What the rest of the team may do when nobody who runs it is left: the one person taking part whose role holds a counted power can no longer take part, and no other does. This share of the people who were in the team when that person last proposed or signed a change name someone to take over, after the wait. The person cancels it by acting, and afterward stays in the team, marked away. Never beside a person named to take over in if_someone_cannot_act.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "the_rest",
+            "after_days"
+          ],
+          "properties": {
+            "the_rest": {
+              "enum": [
+                "more_than_half",
+                "two_thirds",
+                "three_quarters",
+                "all"
+              ]
+            },
+            "after_days": {
+              "type": "integer",
+              "minimum": 7
+            }
+          }
+        },
         "if_someone_cannot_act": {
           "description": "Required. Someone can always change a team's agreement, so it says who takes over when a person who may change it cannot act: the others after a wait, counted as removing that person is (so some role must hold remove_member); a named person after a wait; or \"nobody_yet\", which is an answer only while one person may change the agreement. The wait is measured by the network's time for its changes.",
           "oneOf": [

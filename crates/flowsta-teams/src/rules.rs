@@ -561,6 +561,12 @@ pub struct Rules {
     /// agreement says so (`who_may.custom.a_new_agreement_needs`).
     pub a_new_agreement_needs_everyone: bool,
     pub if_someone_cannot_act: IfSomeoneCannotAct,
+    /// What the rest of the team may do when nobody who runs it is left
+    /// (`who_may.custom.if_nobody_is_left`): this share of the people
+    /// who were in the team when the missing person last acted name
+    /// someone to take over, after this many days. `None` unless the
+    /// agreement says so.
+    pub rest_takes_over: Option<(Needed, u32)>,
     /// Whether a change is shown to the team before it applies, and what
     /// an objection does (`who_may.custom.objection`).
     pub objection: Objection,
@@ -833,6 +839,9 @@ impl Rules {
             // taking it out takes one away: neither only takes powers away.
             && self.a_new_agreement_needs_everyone == new.a_new_agreement_needs_everyone
             && self.if_someone_cannot_act == new.if_someone_cannot_act
+            // Handing the rest of the team a way to name who runs it, or
+            // changing or taking it out, is not only taking powers away.
+            && self.rest_takes_over == new.rest_takes_over
             // Opening the team to people who ask through a link, or
             // letting another role let them in, is not taking away.
             && match (&self.join, &new.join) {
@@ -1059,6 +1068,11 @@ fn path_of(value: &Value, kind: &str) -> Result<Path, String> {
     Ok(Path { steps: read })
 }
 
+/// The shortest wait before the rest of a team name someone to take
+/// over: long enough for a person who runs it to notice and say they
+/// are there.
+pub const MIN_REST_DAYS: u64 = 7;
+
 fn days_of(value: Option<&Value>, at: &str, problems: &mut Vec<Problem>) -> u32 {
     match value.and_then(Value::as_u64).filter(|days| (1..=MAX_WAIT_DAYS).contains(days)) {
         Some(days) => days as u32,
@@ -1134,6 +1148,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut needed: Vec<(String, Needed)> = Vec::new();
     let mut paths: Vec<(String, Path)> = Vec::new();
     let mut if_someone_cannot_act: Option<IfSomeoneCannotAct> = None;
+    let mut rest_takes_over: Option<(Needed, u32)> = None;
     let mut a_new_agreement_needs_everyone = false;
     let mut objection = Objection::Said;
     let mut added: Option<Added> = None;
@@ -1261,7 +1276,21 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "objection", "pause", "how", "limits", "later", "join", "life"], &mut problems);
+                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "if_nobody_is_left", "objection", "pause", "how", "limits", "later", "join", "life"], &mut problems);
+                        if let Some(stated) = custom.get("if_nobody_is_left") {
+                            let read = stated.as_object().filter(|rest| rest.keys().all(|key| ["the_rest", "after_days"].contains(&key.as_str()))).and_then(|rest| {
+                                let needed = rest.get("the_rest").and_then(needed_of).filter(|needed| !matches!(needed, Needed::Count(_)))?;
+                                let days = rest.get("after_days").and_then(Value::as_u64).filter(|days| (MIN_REST_DAYS..=MAX_WAIT_DAYS).contains(days))?;
+                                Some((needed, days as u32))
+                            });
+                            match read {
+                                Some(read) => rest_takes_over = Some(read),
+                                None => {
+                                    unread.push("if_nobody_is_left".into());
+                                    say(&mut problems, format!("{at}.if_nobody_is_left"), format!("must be {{\"the_rest\": a share (\"more_than_half\", \"two_thirds\", \"three_quarters\") or \"all\", \"after_days\": {MIN_REST_DAYS} to {MAX_WAIT_DAYS}}}: when nobody who runs the team is left, that share of the others name someone to take over after those days."));
+                                }
+                            }
+                        }
                         if let Some(stated) = custom.get("life") {
                             life_written = Some((stated.clone(), format!("{at}.life")));
                         }
@@ -1764,6 +1793,9 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     if founders.len() > MAX_MEMBERS {
         say(&mut problems, "the parties block", format!("names more than {MAX_MEMBERS} people."));
     }
+    if rest_takes_over.is_some() && !matches!(if_someone_cannot_act, Some(IfSomeoneCannotAct::TheOthers { .. }) | None) {
+        say(&mut problems, place("who_may", "if_nobody_is_left"), "is said beside a person named to take over, or beside \"nobody_yet\". The agreement names one way: say the others replace someone who cannot act, and that the rest of the team do when nobody who runs it is left.");
+    }
     if let Some(IfSomeoneCannotAct::Named { who, .. }) = &if_someone_cannot_act {
         if founders.iter().any(|(did, held)| did == who && roles.iter().any(|(name, may)| held.contains(name) && may.contains(&May::ChangeAgreement))) {
             say(&mut problems, "if_someone_cannot_act.named", "is one of the people who may change the agreement. Name someone else to take over.");
@@ -1800,7 +1832,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -2123,6 +2155,13 @@ impl Rules {
                 IfSomeoneCannotAct::NobodyYet => Value::from("nobody_yet"),
             },
         );
+        if let Some((needed, days)) = &self.rest_takes_over {
+            let the_rest = match needed {
+                Needed::Share(share) => Value::from(share.as_str()),
+                _ => Value::from("all"),
+            };
+            who_may.insert("if_nobody_is_left".into(), serde_json::json!({ "the_rest": the_rest, "after_days": days }));
+        }
         if let Some(let_in) = &self.join {
             who_may.insert("join".into(), serde_json::json!({ "by_link": true, "let_in": let_in }));
         }

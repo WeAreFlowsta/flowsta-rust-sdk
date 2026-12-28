@@ -47,6 +47,10 @@ pub struct Member {
     /// and sign nothing that is counted, until they say they are back
     /// ([`Act::Back`]).
     pub away: Option<u64>,
+    /// The number of the last change they placed in the history
+    /// themselves; 0 for someone who has placed none. A signature of
+    /// theirs that someone else places later does not move it.
+    pub last: u64,
 }
 
 /// A yes that stands in place of a yes each time ([`Act::StandingYes`]).
@@ -89,6 +93,9 @@ pub struct Replacing {
     pub takes: Option<String>,
     pub by: String,
     pub days: u32,
+    /// Begun by the rest of the team, nobody else who runs it being
+    /// left. It is finished the way it began, or not at all.
+    pub rest: bool,
 }
 
 /// Something the team did with an agreement it is a party to.
@@ -680,7 +687,8 @@ impl State {
     /// True for someone whose roles hold a power the team counts
     /// signatures for: one of the people who run it.
     fn runs(&self, member: &Member) -> bool {
-        self.rules.may_of(&member.roles).iter().any(|may| COUNTED.contains(may))
+        // A role counted in a step has a say as one that acts does.
+        self.rules.may_of(&member.roles).iter().any(|may| COUNTED.contains(may)) || self.rules.all_paths().iter().any(|(_, path)| path.roles().iter().any(|role| member.roles.contains(role)))
     }
 
     /// Ends each wait about someone who is no longer a person taking
@@ -1008,6 +1016,11 @@ struct Ask<'a> {
     /// Marking someone away: the number is never more than more than
     /// half of the people who count for it.
     half_at_most: bool,
+    /// Nobody who runs the team is left, and the agreement lets the
+    /// rest name who takes over: the share of them it takes, and the
+    /// number of the last change the missing person took part in. Only
+    /// people in the team by then are counted.
+    rest: Option<(Needed, u64)>,
 }
 
 impl State {
@@ -1022,7 +1035,18 @@ impl State {
             Some(path) => HowMany::Steps(path),
             None => HowMany::One(rules.all_needed().iter().find(|(key, _)| key == kind).map(|(_, needed)| *needed).unwrap_or(Needed::All)),
         };
-        let plain = |may: May| Ask { may, needed: how_many(may.as_str()), covers: Vec::new(), except: None, about: None, half_at_most: false };
+        // Nobody who runs the team is left: the rest name who takes over, where the agreement says so.
+        let about_wait = match act {
+            Act::ReplaceStart { who, takes, .. } => Some((who.as_str(), takes.as_deref())),
+            Act::ReplaceFinish { start } => self.replacing.iter().find(|r| r.start == *start).map(|wait| (wait.who.as_str(), wait.takes.as_deref())),
+            _ => None,
+        };
+        if let Some((who, takes)) = about_wait {
+            if let Some((needed, last)) = self.rest_steps_in(who) {
+                return Some(Ask { may: May::RemoveMember, needed: HowMany::One(needed), covers: Vec::new(), except: Some(who), about: takes, half_at_most: false, rest: Some((needed, last)) });
+            }
+        }
+        let plain = |may: May| Ask { may, needed: how_many(may.as_str()), covers: Vec::new(), except: None, about: None, half_at_most: false, rest: None };
         Some(match act {
             Act::Add { roles, .. } => Ask { covers: roles.iter().map(String::as_str).collect(), ..plain(May::AddMember) },
             Act::Remove { member } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
@@ -1065,7 +1089,32 @@ impl State {
         })
     }
 
+    /// True when marking this person away falls to the rest of the
+    /// team, who name the person to take over: a page asks for that
+    /// person before the change is proposed.
+    pub fn rest_decides(&self, who: &str) -> bool {
+        self.rest_steps_in(who).is_some()
+    }
+
+    /// Where the agreement lets the rest of the team name who takes
+    /// over, and this person is the only one taking part who runs it:
+    /// the share it takes and the number of the last change the person
+    /// took part in.
+    fn rest_steps_in(&self, who: &str) -> Option<(Needed, u64)> {
+        let (needed, _) = self.rules.rest_takes_over?;
+        let target = self.person(who).filter(|member| member.away.is_none() && self.runs(member))?;
+        let another = self.members.iter().any(|m| m.kind == Kind::Person && m.away.is_none() && m.did != who && self.runs(m));
+        // Someone who has placed nothing since they joined was last seen joining.
+        (!another).then_some((needed, target.last.max(target.since)))
+    }
+
     fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
+        if let Some((needed, last)) = ask.rest {
+            // People who came in after the missing person last took
+            // part are not counted: nobody fills the team to carry this.
+            let rest: Vec<&Member> = self.members.iter().filter(|m| m.kind == Kind::Person && m.away.is_none() && Some(m.did.as_str()) != ask.except && m.since <= last).collect();
+            return (rest.iter().filter(|m| agreed.contains(&m.did)).count(), needed.of(rest.len()).min(rest.len()), rest.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect());
+        }
         let needed = match ask.needed {
             HowMany::One(needed) => needed,
             HowMany::Steps(path) => {
@@ -1437,7 +1486,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     if standing.complete_at.is_none() {
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
-    let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None }).collect();
+    let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0 }).collect();
     let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     let at = state.team.clone();
     let mut state = state.settled(&at);
@@ -1558,6 +1607,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     }
 
     let mut next = state.clone();
+    if let Some(member) = next.members.iter_mut().find(|member| member.did == placer) {
+        member.last = entry.number;
+    }
     match &proposal.act {
         Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement } => {
             // Whoever accepted read one version of the agreement: they
@@ -1642,7 +1694,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             let mut held = roles.clone();
             held.sort();
-            next.members.push(Member { did: member.clone(), kind: *kind, roles: held, answers_to: answers_to.clone(), answers_to_role: answers_to_role.clone(), until: *until, paused: None, since: entry.number, away: None });
+            next.members.push(Member { did: member.clone(), kind: *kind, roles: held, answers_to: answers_to.clone(), answers_to_role: answers_to_role.clone(), until: *until, paused: None, since: entry.number, away: None, last: 0 });
         }
         Act::Remove { member } => {
             state.member(member).ok_or("They are not in the team.")?;
@@ -1983,7 +2035,18 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if state.replacing.iter().any(|r| r.who == *who) {
                 return Err("The wait to replace them has already begun.".into());
             }
+            let rest = state.rest_steps_in(who).is_some();
             let (days, takes) = match &rules.if_someone_cannot_act {
+                // The rest of the team, where the agreement lets them:
+                // they say who takes over, a person taking part.
+                _ if rest => {
+                    state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody else who runs the team is left, so this is counted among the people who were in it when they last took part."))?;
+                    let cutoff = target.last.max(target.since);
+                    if takes.as_ref().is_none_or(|takes| takes == who || state.person(takes).is_none_or(|taker| taker.away.is_some() || taker.since > cutoff)) {
+                        return Err("Name the person who takes over: another person taking part, who was in the team when they last took part.".into());
+                    }
+                    (rules.rest_takes_over.map(|(_, days)| days).unwrap_or(30), takes.clone())
+                }
                 IfSomeoneCannotAct::NobodyYet => return Err(NOBODY_YET.into()),
                 IfSomeoneCannotAct::TheOthers { days } => {
                     // Counted as removing them is: by the people who may
@@ -2013,7 +2076,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     (*days, Some(who.clone()))
                 }
             };
-            next.replacing.push(Replacing { start: hash.clone(), entry: entry.hash(), who: who.clone(), takes, by: by.to_string(), days });
+            next.replacing.push(Replacing { start: hash.clone(), entry: entry.hash(), who: who.clone(), takes, by: by.to_string(), days, rest });
         }
         Act::Back => {
             if state.person(by).is_none_or(|member| member.away.is_none()) {
@@ -2035,7 +2098,13 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // Whoever finishes holds the say now, whatever they held
             // when the wait began: the person the agreement names, or
             // the count that removing them takes, as the team stands.
+            if wait.rest != state.rest_steps_in(&wait.who).is_some() {
+                return Err("Who runs the team changed since this wait began. Begin it again as the team stands now.".into());
+            }
             match &rules.if_someone_cannot_act {
+                _ if wait.rest => {
+                    state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Finishing this is counted as beginning it is, among the people who may now."))?;
+                }
                 IfSomeoneCannotAct::Named { who, .. } if who == by && wait.by == by => {}
                 IfSomeoneCannotAct::Named { .. } => return Err("The person the agreement names finishes this.".into()),
                 IfSomeoneCannotAct::TheOthers { .. } => {
@@ -2087,7 +2156,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                         member.roles.sort();
                         member.roles.dedup();
                     }
-                    None => next.members.push(Member { did: takes.clone(), kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: entry.number, away: None }),
+                    None => next.members.push(Member { did: takes.clone(), kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: entry.number, away: None, last: 0 }),
                 }
             }
             if let Some(why) = next.short_step() {
