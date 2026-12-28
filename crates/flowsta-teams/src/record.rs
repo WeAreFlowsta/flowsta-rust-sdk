@@ -700,16 +700,29 @@ impl State {
         (next.can_go_on() && next.someone_may_change() && !(next.rules.if_someone_cannot_act == IfSomeoneCannotAct::NobodyYet && more_than_one)).then_some(next)
     }
 
-    /// How many hold a role now: people, AIs and those who came in
-    /// through a link. Not someone who only keeps copies, and not
-    /// someone marked away: whoever takes over from them holds it then.
+    /// How many hold a role now, for its most: people, AIs and those
+    /// who came in through a link, someone marked away too (the role is
+    /// still theirs in name). Not someone who only keeps copies.
     pub fn held_by(&self, role: &str) -> usize {
-        self.members.iter().filter(|member| member.kind != Kind::Keeper && member.away.is_none() && member.roles.iter().any(|held| held == role)).count()
+        self.members.iter().filter(|member| member.kind != Kind::Keeper && member.roles.iter().any(|held| held == role)).count()
     }
 
-    /// The roles short of their least, each with how many more it needs.
+    /// The roles short of their least, each with how many more it
+    /// needs. Someone marked away does not fill a place. An AI that is
+    /// paused or past its end date still does: a program that shows
+    /// this says who holds the role beside it.
     pub fn short_roles(&self) -> Vec<(String, u32)> {
-        self.rules.holders.iter().filter_map(|(role, holders)| holders.at_least.map(|least| (role.clone(), least.saturating_sub(self.held_by(role) as u32)))).filter(|(_, more)| *more > 0).collect()
+        let here = |role: &str| self.members.iter().filter(|member| member.kind != Kind::Keeper && member.away.is_none() && member.roles.iter().any(|held| held == role)).count() as u32;
+        self.rules.holders.iter().filter_map(|(role, holders)| holders.at_least.map(|least| (role.clone(), least.saturating_sub(here(role))))).filter(|(_, more)| *more > 0).collect()
+    }
+
+    /// The first role with more holders than its most, in words: for a
+    /// team as it starts.
+    fn over_its_most(&self) -> Option<String> {
+        self.rules.holders.iter().find_map(|(role, holders)| {
+            let (most, starting) = (holders.at_most?, self.held_by(role));
+            (starting > most as usize).then(|| format!("The role {role} has room for {most}, and {starting} start the team with it."))
+        })
     }
 
     /// Brings into force the furthest stage still to come that waits on
@@ -1535,17 +1548,18 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     if standing.complete_at.is_none() {
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
-    // Nobody starts a team with more in a role than it holds.
-    for (role, holders) in &rules.holders {
-        let starting = founders.iter().filter(|(_, held)| held.contains(role)).count();
-        if let Some(most) = holders.at_most.filter(|most| starting > *most as usize) {
-            return Err(format!("The role {role} has room for {most}, and {starting} start the team with it."));
-        }
-    }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0 }).collect();
     let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    // Nobody starts a team with more in a role than it holds: by the
+    // agreement as written, and by a stage that is in force from the start.
+    if let Some(over) = state.over_its_most() {
+        return Err(over);
+    }
     let at = state.team.clone();
     let mut state = state.settled(&at);
+    if let Some(over) = state.over_its_most() {
+        return Err(over);
+    }
     state.note_held(None, &at);
     if [May::AddMember, May::ChangeAgreement].iter().any(|may| state.rules.path(may.as_str()).is_some_and(|path| !state.can_complete(path))) {
         return Err("The agreement counts a change by steps, and the people who start this team could not complete one of them. Each step needs the people its number asks for among those who start the team.".into());
@@ -2571,12 +2585,15 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     next.drop_ended_waits();
     next.drop_ended_shows();
     // How many hold a role: no change puts more in it than its most.
-    // Someone coming back is never refused, and a role already over is
-    // not made worse. The least refuses nothing: a role below it is
-    // short ([`State::short_roles`]) until it is given again, so no
-    // number in an agreement keeps a team from removing someone, from
-    // taking over from someone who cannot act, or from going on.
-    if !matches!(proposal.act, Act::Back { .. }) {
+    // Two are never refused for it: someone coming back, and the end of
+    // a wait to take over from someone who cannot act, which gives
+    // their roles to whoever takes over while they keep them in name.
+    // So a role can be one over after a takeover, until the team takes
+    // it from one of the two. A role already over is not made worse.
+    // The least refuses nothing: a role below it is short
+    // ([`State::short_roles`]) until it is given again, so no number in
+    // an agreement keeps a team from removing someone or from going on.
+    if !matches!(proposal.act, Act::Back | Act::ReplaceFinish { .. }) {
         for (role, holders) in &next.rules.holders {
             let Some(most) = holders.at_most else { continue };
             let (before, after) = (state.held_by(role), next.held_by(role));

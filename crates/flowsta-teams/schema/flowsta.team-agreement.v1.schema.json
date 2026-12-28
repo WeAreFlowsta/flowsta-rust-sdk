@@ -205,7 +205,7 @@
         },
         "holders": {
           "type": "object",
-          "description": "How many hold a role, by role name: at least so many, at most so many, or both (the least no more than the most). A change that would put more in the role than its most is refused. The least refuses nothing: a role below it is short until it is given again. Someone marked away is not counted.",
+          "description": "How many hold a role, by role name: at least so many, at most so many, or both (the least no more than the most). A change that would put more in the role than its most is refused. The least refuses nothing: a role below it is short until it is given again, and someone marked away does not fill a place. Taking over from someone who cannot act, and that person coming back, are never refused for the most: the role can then be one over until the team takes it from one of the two.",
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,

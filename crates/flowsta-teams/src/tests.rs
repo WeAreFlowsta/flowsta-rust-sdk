@@ -4803,17 +4803,18 @@ fn a_role_can_have_at_least_and_at_most_so_many_holders() {
     assert_eq!(left.short_roles(), vec![("owner".to_string(), 1)]);
     let filled = go(&left, &change(&left, give(&DANA, "owner"), &SAM, &[&SAM], &SAM)).expect("the role is given again");
     assert!(filled.short_roles().is_empty() && filled.held_by("owner") == 2);
-    // Someone marked away is not counted: whoever takes over from them
-    // holds the role then, though it has room for one.
+    // Someone marked away fills no place toward the least, and still
+    // holds the role in name toward the most: a full role is not given
+    // to someone else, or to them, while they are away.
     {
         let mut away = start.clone();
         away.members.iter_mut().find(|member| member.did == did(&NED)).unwrap().away = Some(1);
-        assert_eq!((away.held_by("owner"), away.short_roles()), (1, vec![("owner".to_string(), 1)]));
+        assert_eq!((away.held_by("owner"), away.short_roles()), (2, vec![("owner".to_string(), 1)]));
+        assert!(go(&away, &change(&away, give(&DANA, "owner"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("has room for 2"));
     }
-
     // Taking over from an owner who cannot act is never refused for the
-    // role being full: the one marked away is not counted, and coming
-    // back is not refused either.
+    // role being full, and neither is their coming back: the role is
+    // one over then, and no further.
     {
         let (_, one) = with(&[&SAM, &DANA], &[&ERIN], json!({ "owner": { "at_least": 2, "at_most": 2 } })).expect("two owners, exactly");
         let begin = change(&one, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
@@ -4821,15 +4822,22 @@ fn a_role_can_have_at_least_and_at_most_so_many_holders() {
         let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &DANA, &[&DANA], &DANA);
         let times = [(begin.hash(), T0 + DAY_MS), (finish.hash(), T0 + 40 * DAY_MS)];
         let replaced = apply(&waiting, &finish, &NoRecords, &sealed_at(&times)).expect("the role being full does not stop a takeover");
-        assert_eq!(replaced.held_by("owner"), 2, "Erin and Dana; Sam, away, is not counted");
+        assert!(replaced.short_roles().is_empty(), "Erin and Dana fill it; Sam, away, holds it in name");
+        assert_eq!(replaced.held_by("owner"), 3);
         let back = go(&replaced, &change(&replaced, Act::Back, &SAM, &[&SAM], &SAM)).expect("coming back is never refused");
-        assert_eq!(back.held_by("owner"), 3, "over by one until the team sorts it out");
+        assert_eq!(back.held_by("owner"), 3, "one over until the team sorts it out");
         assert!(go(&back, &change(&back, give(&NED, "owner"), &DANA, &[&DANA], &DANA)).is_err(), "and no further");
     }
 
     // Nobody starts a team with more in a role than it holds; fewer is a team still filling its roles.
     let over = with(&[&SAM, &NED], &[], json!({ "owner": { "at_most": 1 } })).unwrap_err();
     assert!(over.contains("has room for 1") && over.contains("2 start the team"), "{over}");
+    {
+        let mut draft = agreement(&[&SAM, &NED], &[], json!({}));
+        draft["blocks"][1]["custom"]["holders"] = json!({ "owner": { "at_most": 1 } });
+        let (read, founders) = crate::rules::rules(&draft).expect("the draft reads");
+        assert_eq!(read.over_at_start(&founders).as_deref(), Some(over.as_str()), "a program can say so before anyone signs");
+    }
     let (_, few) = with(&[&SAM], &[&DANA], json!({ "owner": { "at_least": 3 } })).expect("a team may start short");
     assert_eq!(few.short_roles(), vec![("owner".to_string(), 2)]);
 

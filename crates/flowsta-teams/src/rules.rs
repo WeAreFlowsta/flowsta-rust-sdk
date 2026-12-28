@@ -382,7 +382,7 @@ pub struct Term {
 /// How many hold a role (`roles.custom.holders`): at least so many, at
 /// most so many, or both. A change that would put more in the role than
 /// its most is refused. The least refuses nothing: a role below it is
-/// short until it is given again, and the team is told so. A number in
+/// short until it is given again ([`crate::State::short_roles`]). A number in
 /// an agreement never keeps a team from removing someone or from taking
 /// over from someone who cannot act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -663,6 +663,16 @@ impl Rules {
     /// same as on leaving unless the agreement says otherwise.
     pub fn on_removal(&self) -> (Added, Rights) {
         self.removed.unwrap_or((self.added, self.received))
+    }
+
+    /// The first role more people would start the team with than its
+    /// most, in words: for a program to say before anyone signs a first
+    /// agreement, which [`crate::found`] would then refuse.
+    pub fn over_at_start(&self, founders: &[(String, Vec<String>)]) -> Option<String> {
+        self.holders.iter().find_map(|(role, holders)| {
+            let (most, starting) = (holders.at_most?, founders.iter().filter(|(_, held)| held.contains(role)).count());
+            (starting > most as usize).then(|| format!("The role {role} has room for {most}, and {starting} start the team with it."))
+        })
     }
 
     /// How many hold this role, where the agreement states it.
