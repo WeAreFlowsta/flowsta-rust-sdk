@@ -1130,9 +1130,10 @@ impl State {
         steps
     }
 
-    /// Where the agreement counts giving a role by steps: the giving of
-    /// each role this change adds someone straight into that has a say
-    /// in the team. That is a role holding a counted power ([`COUNTED`]),
+    /// The giving of each role this change adds someone straight into
+    /// that has a say in the team: joining as organizer takes what
+    /// making a member an organizer takes, whether giving a role is
+    /// counted by steps or by one number. That is a role holding a counted power ([`COUNTED`]),
     /// or one whose holders a step counts, now or in a later stage: a
     /// role that only votes in a step is guarded as one that acts, or
     /// those who add members could fill it and carry its step. Such an
@@ -1141,11 +1142,17 @@ impl State {
     /// plain member takes only what adding a member takes.
     fn seats(&self, act: &Act) -> Vec<Act> {
         let Act::Add { member, roles, agreement, .. } = act else { return Vec::new() };
-        if self.rules.path(May::GiveRole.as_str()).is_none() {
+        let by_steps = self.rules.path(May::GiveRole.as_str()).is_some();
+        // Where giving a role is one number, the role must be one
+        // somebody can give, and one that does more than invite: a role
+        // nobody gives is joined by what adding a member takes, and
+        // those who invite may still bring in someone who invites.
+        if !by_steps && !self.rules.roles.iter().any(|(_, may)| may.contains(&May::GiveRole)) {
             return Vec::new();
         }
+        let counts = |may: &May| COUNTED.contains(may) && (by_steps || *may != May::AddMember);
         let in_a_step = |rules: &Rules, role: &String| rules.all_paths().iter().any(|(_, path)| path.roles().contains(role));
-        let has_a_say = |role: &String| self.rules.may(role).iter().any(|may| COUNTED.contains(may)) || in_a_step(&self.rules, role) || self.rules.later.iter().any(|stage| stage.then.may(role).iter().any(|may| COUNTED.contains(may)) || in_a_step(&stage.then, role));
+        let has_a_say = |role: &String| self.rules.may(role).iter().any(counts) || in_a_step(&self.rules, role) || self.rules.later.iter().any(|stage| stage.then.may(role).iter().any(counts) || in_a_step(&stage.then, role));
         roles.iter().filter(|role| has_a_say(role)).map(|role| Act::GiveRole { member: member.clone(), role: role.clone(), agreement: agreement.clone() }).collect()
     }
 
@@ -1239,7 +1246,31 @@ impl State {
         if !seats.is_empty() && needed == 0 {
             return Progress { have: 0, needed: 0, could_sign: Vec::new(), must_sign: Vec::new(), one_must_sign: Vec::new(), steps: Vec::new() };
         }
-        if !seats.is_empty() {
+        let seats_by_steps = self.rules.path(May::GiveRole.as_str()).is_some();
+        if !seats.is_empty() && !seats_by_steps && steps.is_empty() {
+            // One number for adding and one for giving the role: the
+            // part furthest from its number is what is shown, and who
+            // could still sign is asked of every part that lacks it.
+            if have >= needed {
+                could_sign.clear();
+            }
+            for seat in &seats {
+                let Some(ask) = self.ask(seat) else { continue };
+                let (seat_have, seat_needed, seat_could) = self.count(&ask, agreed);
+                if seat_needed == 0 {
+                    return Progress { have: 0, needed: 0, could_sign: Vec::new(), must_sign: Vec::new(), one_must_sign: Vec::new(), steps: Vec::new() };
+                }
+                if seat_have < seat_needed {
+                    could_sign.extend(seat_could);
+                }
+                if seat_needed.saturating_sub(seat_have) > needed.saturating_sub(have) {
+                    (have, needed) = (seat_have.min(seat_needed), seat_needed);
+                }
+            }
+            have = have.min(needed);
+            could_sign.sort();
+            could_sign.dedup();
+        } else if !seats.is_empty() {
             if steps.is_empty() {
                 let roles: Vec<String> = self.rules.roles.iter().filter(|(_, may)| may.contains(&May::AddMember)).map(|(role, _)| role.clone()).collect();
                 steps.push(StepProgress { of: StepOf::Confirmed(WhoMayPause::Named { roles, people: Vec::new() }), says: None, have: have.min(needed), needed, could_sign: could_sign.clone(), passed_over: false });
@@ -1251,7 +1282,18 @@ impl State {
             }
             have = have.min(needed);
             for seat in &seats {
-                let seat_steps = self.step_progress(seat, agreed);
+                let mut seat_steps = self.step_progress(seat, agreed);
+                // Giving the role is one number while adding a member is
+                // counted by steps: that number stands as a step of its own.
+                if seat_steps.is_empty() && !seats_by_steps {
+                    if let Some(ask) = self.ask(seat) {
+                        let (seat_have, seat_needed, seat_could) = self.count(&ask, agreed);
+                        if seat_needed > 0 {
+                            let roles: Vec<String> = self.rules.roles.iter().filter(|(_, may)| may.contains(&May::GiveRole)).map(|(role, _)| role.clone()).collect();
+                            seat_steps.push(StepProgress { of: StepOf::Confirmed(WhoMayPause::Named { roles, people: Vec::new() }), says: None, have: seat_have.min(seat_needed), needed: seat_needed, could_sign: seat_could, passed_over: false });
+                        }
+                    }
+                }
                 // A role nobody can give by its steps: the change cannot be made.
                 if seat_steps.is_empty() {
                     return Progress { have: 0, needed: 0, could_sign: Vec::new(), must_sign: Vec::new(), one_must_sign: Vec::new(), steps: Vec::new() };
@@ -1289,6 +1331,38 @@ impl State {
         Progress { have, needed, could_sign, must_sign: must.filter(|did| !agreed.contains(did)).cloned().into_iter().collect(), one_must_sign, steps }
     }
 
+    /// True when removing this person would be one person's act against
+    /// the only other who could do the same to them: of everyone whose
+    /// signature counts for it, the person is one and exactly one other
+    /// is left. Every other decision of such a pair takes both, so this
+    /// one is not left to whoever moves first. Replacing someone who
+    /// cannot act is not refused by this: it waits, and the person can
+    /// cancel it.
+    fn one_of_a_pair(&self, member: &str) -> bool {
+        let act = Act::Remove { member: member.to_string() };
+        let Some(ask) = self.ask(&act) else { return false };
+        match ask.needed {
+            HowMany::One(_) => {
+                let counted: Vec<&Member> = self.holders(ask.may).into_iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).collect();
+                counted.len() == 2 && counted.iter().any(|m| m.did == member)
+            }
+            HowMany::Steps(path) => {
+                let mut others: Vec<&str> = Vec::new();
+                let mut inside = false;
+                for step in &path.steps {
+                    for person in self.step_people(step) {
+                        if person.did == member {
+                            inside = true;
+                        } else if !others.contains(&person.did.as_str()) {
+                            others.push(person.did.as_str());
+                        }
+                    }
+                }
+                inside && others.len() == 1
+            }
+        }
+    }
+
     /// True for a change one person makes about themselves with nobody
     /// else's signature: giving up a role of their own. `agreed` holds
     /// them when they have signed.
@@ -1297,6 +1371,7 @@ impl State {
     }
 }
 
+const ONE_OF_A_PAIR: &str = "Two people can remove someone here, and this is one of them. Neither removes the other alone: one of them leaves, a role is taken first, or the team is ended.";
 const NOBODY_YET: &str = "The team's agreement names nobody to take over yet. Change the agreement to say who does: the others, counted as removing someone is, or a person named.";
 const NOBODY_YET_FOR_ONE: &str = "The team's agreement names nobody to take over when someone who may change it cannot act. That is an answer only while one person may. Change the agreement to say who takes over first: the others, counted as removing someone is, or a person named.";
 const KEEPS_COPIES_ONLY: &str = "A computer that keeps copies for the team holds no role, answers to nobody and has no end date.";
@@ -1518,9 +1593,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody gives a role that may do more than their own."))?;
             // Joining straight into a role that helps run the team is
-            // also counted as giving that role is, where the agreement
-            // counts giving a role by steps: the count for adding a
-            // member does not stand in for those steps.
+            // also counted as giving that role is: the count for adding
+            // a member does not stand in for it, or one person who may
+            // invite could seat an outsider where the team's own
+            // members are seated by more.
             for seat in state.seats(&proposal.act) {
                 state.enough(&seat, &agreed).map_err(|why| format!("{why} Joining straight into this role is counted as giving it is, beside what adding a member takes."))?;
             }
@@ -1530,6 +1606,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         }
         Act::Remove { member } => {
             state.member(member).ok_or("They are not in the team.")?;
+            if state.one_of_a_pair(member) {
+                return Err(ONE_OF_A_PAIR.into());
+            }
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody removes someone whose role may do more than their own."))?;
             next = state.without(member);
             if let Some(why) = next.short_step() {
