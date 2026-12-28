@@ -154,8 +154,10 @@ pub enum ThoseWhoAnswer {
 /// has stood for `days`, by the network's time, and for 30 days after
 /// that; said again, its days begin again. With `roles`, only for
 /// people who hold one of them, and giving up such a role by oneself is
-/// held to the same notice. Nobody comes under it without their own
-/// signature: a role that carries it is given with theirs. Always at once: with the signatures of
+/// held to the same notice. A role that brings someone under it is
+/// given with their own signature. (Not yet so where roles are handed
+/// on to whoever takes over from someone who cannot act, or where only
+/// a later stage asks for notice.) Always at once: with the signatures of
 /// the people who could remove them; while suspended or marked away;
 /// someone who came in through a link; and the last person in the team.
 #[derive(Clone, Debug, PartialEq, Eq)]

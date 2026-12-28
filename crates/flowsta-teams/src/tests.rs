@@ -5286,6 +5286,9 @@ fn a_person_gives_notice_before_leaving_where_the_agreement_asks_it() {
     assert!(apply(&given, &leaves, &NoRecords, &sealed_at(&at(61))).unwrap_err().contains("Say again"));
     let carried = placed(&given, &leaves.proposal, &[&DANA], &SAM);
     assert!(apply(&given, &carried, &NoRecords, &sealed_at(&[(says.hash(), T0), (carried.hash(), T0 + 30 * DAY_MS)])).unwrap_err().contains("placed by themselves"));
+    // Nor a member's, of whom no notice is asked.
+    let stale = change(&start, Act::Leave, &ERIN, &[&ERIN], &ERIN);
+    assert!(go(&start, &placed(&start, &stale.proposal, &[&ERIN], &SAM)).unwrap_err().contains("placed by themselves"));
     assert!(go(&start, &placed(&start, &says.proposal, &[&DANA], &SAM)).unwrap_err().contains("themselves"));
     // A role that carries notice is given with the signature of whoever gets it.
     let give = |signers: &[&[u8; 32]]| change(&start, Act::GiveRole { member: did(&NED), role: "owner".into(), agreement: start.rules.hash.clone() }, &SAM, signers, &SAM);

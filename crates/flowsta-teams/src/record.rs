@@ -2174,15 +2174,15 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
         }
         Act::Leave => {
+            // A person places their own leaving: nobody carries in one
+            // signed earlier, after things have changed for them.
+            if placer != by {
+                return Err("A person's leaving is placed by themselves.".into());
+            }
             // Notice before leaving, where the agreement asks it of this
             // person: given, and stood for its days; or the people who
             // could remove them sign their leaving, and they go at once.
-            // They place it themselves: nobody carries in a leaving
-            // signed earlier, once its notice has run.
             if let Some(days) = state.owes_notice(by).filter(|_| state.people() > 1) {
-                if placer != by {
-                    return Err("Where the team's agreement asks for notice before leaving, a person's leaving is placed by themselves.".into());
-                }
                 state.notice_stood(by, days, &agreed, sealed, &entry.hash(), "leave")?;
             }
             next = state.without(by);
@@ -2220,7 +2220,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 false => matches!(target.kind, Kind::Person | Kind::ByLink) && notice.roles.contains(role) && !target.roles.iter().any(|held| notice.roles.contains(held)),
             });
             if brings_notice && !agreed.contains(member) {
-                return Err("The team's agreement asks for notice before leaving of whoever holds this role, so giving it takes their own signature too.".into());
+                return Err("With this role the team's agreement would ask them for notice before leaving, so giving it takes their own signature too.".into());
             }
             if target.roles.contains(role) {
                 return Err("They already hold that role.".into());
@@ -2270,7 +2270,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // about has no say.
             if by != member {
                 state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} A role is given, or taken, only up to the giver's own."))?;
-            } else if let Some(days) = state.owes_notice(by).filter(|_| rules.leave_notice.as_ref().is_some_and(|notice| notice.roles.contains(role))) {
+            } else if let Some(days) = state.owes_notice(by).filter(|_| state.people() > 1 && rules.leave_notice.as_ref().is_some_and(|notice| notice.roles.contains(role))) {
                 // Giving up a role that carries notice before leaving is
                 // held to that notice, as leaving is.
                 if placer != by {
