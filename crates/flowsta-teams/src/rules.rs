@@ -153,8 +153,11 @@ pub enum ThoseWhoAnswer {
 /// more than half of the people who count for it, has been shown to the
 /// team for `after_days` by the network's time, and stands at exactly
 /// half, is made with this person's signature. They may be in the team
-/// or not. They settle nothing that is about themselves, and no new
-/// version of the agreement that changes who settles a tie.
+/// or not. They settle adding someone, a link to join with, giving a
+/// role or keeping it longer, keeping someone longer, signing for the
+/// team and removing a person: nothing that is about themselves, no new
+/// version of the agreement, and not ending the team. Their own
+/// signature is never the whole of the half.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TieBreaker {
     pub who: String,
@@ -1507,7 +1510,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                     Some(read) => tie_breaker = Some(read),
                                     None => {
                                         unread.push("tie_breaker".into());
-                                        say(&mut problems, format!("{at}.tie_breaker"), format!("must say who settles a tie and after how long, as {{\"who\": \"did:flowsta:...\", \"after_days\": 7}}, with a whole number of days from 1 to {MAX_SHOWN_DAYS}: a change that needs more than half, has been shown to the team for that long and stands at exactly half is then made with that person's signature."))
+                                        say(&mut problems, format!("{at}.tie_breaker"), format!("must say who settles a tie and after how long, as {{\"who\": \"did:flowsta:...\", \"after_days\": 7}}, with a whole number of days from 1 to {MAX_SHOWN_DAYS}: a change that adds or removes a person, gives a role or signs for the team, needs more than half, has been shown to the team for that long and stands at exactly half is then made with that person's signature."))
                                     }
                                 }
                             }
