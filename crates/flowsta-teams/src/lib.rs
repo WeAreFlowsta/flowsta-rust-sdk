@@ -191,8 +191,10 @@
 //!   number ([`State::below_since`]); the days begin again under a
 //!   version that states the number or the days differently. Placed
 //!   beside another change at one point of the history, the ending
-//!   goes last. A day already past is refused, at the start and in a
-//!   new version. A later stage states the rule again or it no longer
+//!   goes last among changes as well vouched for, so it may need to be
+//!   said again. A day already past is refused: at the start by the
+//!   moment the agreement was complete, in a new version by the time
+//!   its proposer wrote on it. A later stage states the rule again or it no longer
 //!   holds from that stage on.
 //! - A rule can hold until a day ([`End`]): a count, or whether changes
 //!   are shown first. On that day any person in the team
