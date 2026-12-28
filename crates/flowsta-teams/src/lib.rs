@@ -164,6 +164,15 @@
 //!   design: renewing or resuming an AI, resuming a tool, a standing
 //!   yes, and a later stage coming into force (its rules were signed
 //!   when the agreement was).
+//! - An agreement can name who settles a tie (`tie_breaker`), a person
+//!   in the team or not. A change that needs more than half as one
+//!   number, has been shown to the team ([`Act::Open`]) for the days
+//!   stated by the network's time, and is signed by exactly half of the
+//!   people who count for it, is made with that person's signature
+//!   ([`State::at_a_tie`]). They settle nothing that is about
+//!   themselves, nothing while away, suspended or past their day, and
+//!   no new version of the agreement that changes who settles a tie.
+//!   Everything else the agreement asks of a change is asked the same.
 //! - A rule can hold until a day ([`End`]): a count, or whether changes
 //!   are shown first. On that day any person in the team
 //!   says it has come ([`Act::Ended`]), read from the network's time, and

@@ -45,7 +45,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     if let Some(choice) = who_may.get("if_someone_cannot_act") {
         stated["if_someone_cannot_act"] = choice.clone();
     }
-    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left", "removal_notice_days"] {
+    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left", "removal_notice_days", "tie_breaker"] {
         if let Some(answer) = who_may.get(key) {
             stated[key] = answer.clone();
         }
@@ -5089,4 +5089,84 @@ fn a_removal_is_shown_to_the_team_with_its_reason_where_the_agreement_gives_noti
     let plain_removal = change(&plain, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM);
     assert!(go(&plain, &open(&plain, &plain_removal.proposal, &SAM)).unwrap_err().contains("not shown to the team first"));
     assert!(go(&plain, &plain_removal).is_ok());
+}
+
+#[test]
+fn a_tie_is_settled_by_the_person_the_agreement_names() {
+    let half = json!({ "remove_member": "more_than_half", "change_agreement": "more_than_half", "tighten": "more_than_half" });
+    let (document, _, start) = team(&[&SAM, &DANA, &ERIN, &NED], &[&BOT], json!({ "needed": half, "tie_breaker": { "who": did(&MIA), "after_days": 7 } }));
+    assert_eq!(start.rules.tie_breaker, Some(crate::rules::TieBreaker { who: did(&MIA), after_days: 7 }));
+    let blocks = start.rules.blocks(&|_, _| "As set out here.".into());
+    assert_eq!(blocks[1]["custom"]["tie_breaker"], json!({ "who": did(&MIA), "after_days": 7 }));
+    let mut other = document.clone();
+    other["blocks"][2]["custom"]["tie_breaker"] = json!({ "who": did(&MIA), "after_days": 0 });
+    assert!(rules(&other).unwrap_err().iter().any(|problem| problem.to_string().contains("tie_breaker")));
+    other["blocks"][2]["custom"]["tie_breaker"] = json!({ "who": "someone", "after_days": 7 });
+    assert!(rules(&other).unwrap_err().iter().any(|problem| problem.to_string().contains("tie_breaker")));
+
+    // Two of four owners want a member removed: exactly half, so it is not made.
+    let removal = change(&start, Act::Remove { member: did(&BOT) }, &SAM, &[&SAM, &DANA], &SAM);
+    assert!(go(&start, &removal).unwrap_err().contains("exactly half"));
+    assert!(start.at_a_tie(&removal.proposal.act, &dids(&[&SAM, &DANA])));
+    assert!(!start.at_a_tie(&removal.proposal.act, &dids(&[&SAM])));
+    assert!(!start.at_a_tie(&removal.proposal.act, &dids(&[&SAM, &DANA, &ERIN])));
+    // The tie-breaker's signature settles nothing that has not been shown to the team.
+    assert!(go(&start, &placed(&start, &removal.proposal, &[&SAM, &DANA, &MIA], &SAM)).unwrap_err().contains("exactly half"));
+    let shows = open(&start, &removal.proposal, &SAM);
+    let shown = go(&start, &shows).expect("shown");
+    let settled = placed(&shown, &removal.proposal, &[&SAM, &DANA, &MIA], &SAM);
+    let at = |entry: &Entry, days: u64| vec![(shows.hash(), T0), (entry.hash(), T0 + days * DAY_MS)];
+    // Not before its days, by the network's time; then it is made.
+    assert!(go(&shown, &settled).unwrap_err().contains("exactly half"));
+    assert!(apply(&shown, &settled, &NoRecords, &sealed_at(&at(&settled, 6))).unwrap_err().contains("exactly half"));
+    let gone = apply(&shown, &settled, &NoRecords, &sealed_at(&at(&settled, 7))).expect("the tie is settled");
+    assert!(gone.member(&did(&BOT)).is_none());
+    // Without the tie-breaker it stays a tie, and the tie-breaker settles only a tie.
+    let unsettled = placed(&shown, &removal.proposal, &[&SAM, &DANA], &SAM);
+    assert!(apply(&shown, &unsettled, &NoRecords, &sealed_at(&at(&unsettled, 7))).unwrap_err().contains("exactly half"));
+    let few = placed(&shown, &removal.proposal, &[&SAM, &MIA], &SAM);
+    assert!(apply(&shown, &few, &NoRecords, &sealed_at(&at(&few, 7))).unwrap_err().contains("1 of 3 signed"));
+
+    // A version that keeps the tie-breaker is settled the same way; one that names another is not.
+    let version = |change: &dyn Fn(&mut Value)| {
+        let mut next = document.clone();
+        next["replaces"] = json!(start.rules.hash);
+        change(&mut next);
+        with_says(&mut next);
+        next
+    };
+    let kept = version(&|next| next["blocks"][2]["custom"]["needed"]["add_member"] = json!(2));
+    let another = version(&|next| next["blocks"][2]["custom"]["tie_breaker"] = json!({ "who": did(&LINK), "after_days": 7 }));
+    let dropped = version(&|next| {
+        next["blocks"][2]["custom"].as_object_mut().unwrap().remove("tie_breaker");
+    });
+    for (document, settles) in [(kept, true), (another, false), (dropped, false)] {
+        let proposed = change(&start, Act::ChangeAgreement { document }, &SAM, &[&SAM, &DANA], &SAM);
+        let shows = open(&start, &proposed.proposal, &SAM);
+        let shown = go(&start, &shows).expect("shown");
+        let entry = placed(&shown, &proposed.proposal, &[&SAM, &DANA, &MIA], &SAM);
+        let made = apply(&shown, &entry, &NoRecords, &sealed_at(&[(shows.hash(), T0), (entry.hash(), T0 + 7 * DAY_MS)]));
+        assert_eq!(made.is_ok(), settles, "{:?}", made.err());
+    }
+
+    // A tie-breaker in the team: their signature among the half settles it, once shown for its days.
+    let (_, _, chaired) = team(&[&SAM, &DANA, &ERIN, &NED], &[&BOT], json!({ "needed": half, "tie_breaker": { "who": did(&SAM), "after_days": 3 } }));
+    let removal = change(&chaired, Act::Remove { member: did(&BOT) }, &SAM, &[&SAM, &DANA], &SAM);
+    assert!(go(&chaired, &removal).unwrap_err().contains("exactly half"));
+    let shows = open(&chaired, &removal.proposal, &SAM);
+    let shown = go(&chaired, &shows).expect("shown");
+    let entry = placed(&shown, &removal.proposal, &[&SAM, &DANA], &SAM);
+    assert!(apply(&shown, &entry, &NoRecords, &sealed_at(&[(shows.hash(), T0), (entry.hash(), T0 + 3 * DAY_MS)])).is_ok());
+    // The half without them stays a tie.
+    let others = change(&shown, Act::Remove { member: did(&BOT) }, &ERIN, &[&ERIN, &NED], &ERIN);
+    let shows = open(&shown, &others.proposal, &ERIN);
+    let both = go(&shown, &shows).expect("shown");
+    let entry = placed(&both, &others.proposal, &[&ERIN, &NED], &ERIN);
+    assert!(apply(&both, &entry, &NoRecords, &sealed_at(&[(shows.hash(), T0), (entry.hash(), T0 + 3 * DAY_MS)])).unwrap_err().contains("exactly half"));
+    // Nobody settles a tie over a change about themselves.
+    let (_, _, plain) = team(&[&SAM, &DANA, &ERIN, &NED], &[&BOT], json!({ "needed": half, "tie_breaker": { "who": did(&BOT), "after_days": 3 } }));
+    let removal = change(&plain, Act::Remove { member: did(&BOT) }, &SAM, &[&SAM, &DANA], &SAM);
+    assert!(!plain.at_a_tie(&removal.proposal.act, &dids(&[&SAM, &DANA])));
+    // The state handed back never carries the settling over to the next change.
+    assert!(!gone.tie_settled);
 }
