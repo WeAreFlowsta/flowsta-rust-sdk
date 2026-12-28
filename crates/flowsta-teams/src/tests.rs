@@ -45,7 +45,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     if let Some(choice) = who_may.get("if_someone_cannot_act") {
         stated["if_someone_cannot_act"] = choice.clone();
     }
-    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left"] {
+    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left", "removal_notice_days"] {
         if let Some(answer) = who_may.get(key) {
             stated[key] = answer.clone();
         }
@@ -3477,7 +3477,7 @@ fn a_change_that_hands_out_trust_is_shown_to_the_team_first_where_the_agreement_
     assert!(back.shown.is_empty());
     assert!(go(&back, &open(&back, &invite.proposal, &SAM)).unwrap_err().contains("took that change back"));
     // Only a change that hands out trust is shown, and a change shown is whole.
-    let removal = change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM).proposal;
+    let removal = change(&start, Act::TakeRole { member: did(&ERIN), role: "member".into() }, &SAM, &[&SAM], &SAM).proposal;
     let mut written = open(&start, &invite.proposal, &SAM).proposal.to_value();
     assert_eq!(Proposal::from_value(&written).unwrap().to_value(), written);
     written["change"]["shows"] = removal.to_value();
@@ -5008,4 +5008,54 @@ fn the_team_suspends_a_person_and_only_the_team_lifts_it() {
     // Of two who could each do it to the other, neither does it alone; and never one that leaves nobody to run the team.
     let (_, _, pair) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
     assert!(go(&pair, &change(&pair, suspend(&DANA), &SAM, &[&SAM], &SAM)).unwrap_err().contains("Neither does it to the other alone"));
+}
+
+#[test]
+fn a_removal_is_shown_to_the_team_with_its_reason_where_the_agreement_gives_notice() {
+    let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({ "removal_notice_days": 7 }));
+    assert_eq!(start.rules.removal_notice, Some(7));
+    // Written back, the agreement says it again; any other number of days is another agreement, not a tightening.
+    let blocks = start.rules.blocks(&|_, _| "As set out here.".into());
+    assert_eq!(blocks[1]["custom"]["removal_notice_days"], json!(7));
+    let mut other = document.clone();
+    other["blocks"][2]["custom"]["removal_notice_days"] = json!(0);
+    assert!(rules(&other).unwrap_err().iter().any(|problem| problem.to_string().contains("removal_notice_days")));
+
+    // Signed by enough and never shown, it is not made.
+    let remove = |state: &State, note: Option<&str>| {
+        let mut entry = change(state, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM);
+        entry.proposal.note = note.map(str::to_string);
+        placed(state, &entry.proposal, &[&SAM], &SAM)
+    };
+    let quiet = remove(&start, None);
+    assert!(go(&start, &quiet).unwrap_err().contains("has not been shown"));
+    assert_eq!(start.showing(&quiet.proposal.act, &quiet.proposal.hash(), &dids(&[&SAM])), Showing::NotShown);
+    // It is shown only with its reason.
+    assert!(go(&start, &open(&start, &quiet.proposal, &SAM)).unwrap_err().contains("says why"));
+    let removal = remove(&start, Some("Has not paid the fee for a year."));
+    let shows = open(&start, &removal.proposal, &SAM);
+    assert_eq!(Proposal::from_value(&shows.proposal.to_value()).expect("a removal shown reads"), shows.proposal);
+    let shown = go(&start, &shows).expect("shown");
+    assert_eq!(shown.showing(&removal.proposal.act, &removal.proposal.hash(), &dids(&[&SAM])), Showing::Wait { since: shows.hash(), days: 7 });
+    // Made once shown for its days by the network's time, and not before. An objection changes nothing.
+    let later = placed(&shown, &removal.proposal, &[&SAM], &SAM);
+    let at = |days: u64| vec![(shows.hash(), T0), (later.hash(), T0 + days * DAY_MS)];
+    assert!(go(&shown, &later).unwrap_err().contains("has not been found"));
+    assert!(apply(&shown, &later, &NoRecords, &sealed_at(&at(6))).unwrap_err().contains("for 7 days yet"));
+    let gone = apply(&shown, &later, &NoRecords, &sealed_at(&at(7))).expect("removed after the notice");
+    assert!(gone.member(&did(&ERIN)).is_none() && gone.shown.is_empty());
+    // The person removed is in the team meanwhile, and the team can suspend them at once.
+    assert!(shown.membership(&did(&ERIN), T0).is_some());
+    assert!(go(&shown, &change(&shown, Act::Suspend { member: did(&ERIN), agreement: String::new() }, &SAM, &[&SAM], &SAM)).is_ok());
+    // Every person signed, the one who goes too: made at once.
+    let all = placed(&start, &quiet.proposal, &[&SAM, &DANA, &ERIN, &NED], &SAM);
+    assert!(go(&start, &all).is_ok());
+    let all_but_them = placed(&start, &quiet.proposal, &[&SAM, &DANA, &NED], &SAM);
+    assert!(go(&start, &all_but_them).unwrap_err().contains("has not been shown"));
+
+    // Where the agreement gives no notice, a removal is made at once and is not shown.
+    let (_, _, plain) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let plain_removal = change(&plain, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM);
+    assert!(go(&plain, &open(&plain, &plain_removal.proposal, &SAM)).unwrap_err().contains("not shown to the team first"));
+    assert!(go(&plain, &plain_removal).is_ok());
 }

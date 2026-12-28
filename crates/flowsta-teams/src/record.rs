@@ -849,6 +849,21 @@ impl State {
     /// agreement that only takes powers away. Whatever the agreement
     /// says, a change every person in the team has signed is made at once.
     pub fn showing(&self, act: &Act, hash: &str, agreed: &[String]) -> Showing {
+        // A removal of a person, where the agreement gives notice of one:
+        // shown for its days with its reason, whatever anyone objects.
+        // Made at once only when every person signed, the one who goes too.
+        if let (Act::Remove { member }, Some(days)) = (act, self.rules.removal_notice) {
+            if self.person(member).is_none() {
+                return Showing::Free;
+            }
+            if agreed.contains(member) && self.members.iter().filter(|m| m.kind == Kind::Person && m.away.is_none()).all(|person| agreed.contains(&person.did)) {
+                return Showing::Free;
+            }
+            return match self.shown.iter().find(|shown| shown.proposal == hash && !shown.entry.is_empty()) {
+                Some(shown) => Showing::Wait { since: shown.entry.clone(), days },
+                None => Showing::NotShown,
+            };
+        }
         let (notice_days, holds_days) = match self.rules.objection {
             Objection::Said => return Showing::Free,
             Objection::Holds { notice_days, holds_days } => (notice_days, Some(holds_days)),
@@ -2600,6 +2615,15 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             if shows.by != by {
                 return Err("Whoever proposes a change shows it to the team.".into());
+            }
+            // A removal is shown only where the agreement gives notice of one, and says why.
+            if let Act::Remove { member } = &shows.act {
+                if rules.removal_notice.is_none() || state.person(member).is_none() {
+                    return Err("Under this team's agreement a removal like this is not shown to the team first: it is made as soon as enough have signed it.".into());
+                }
+                if shows.note.as_deref().is_none_or(|note| note.trim().is_empty()) {
+                    return Err("A removal shown to the team says why. Write the reason with it.".into());
+                }
             }
             let shown = shows.hash();
             // Alone in the team there is nobody to show it to, and a change

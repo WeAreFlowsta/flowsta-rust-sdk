@@ -621,7 +621,7 @@
         },
         {
           "type": "object",
-          "description": "Whoever proposes a change shows it to the team: shows is the whole proposed change, one that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it. Where the team's agreement states an objection rule, the days a change must be shown for are measured from this entry, by the network's time. It needs nobody else's signature.",
+          "description": "Whoever proposes a change shows it to the team: shows is the whole proposed change, one that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it; or a removal of a person, where the agreement gives notice of one (removal_notice_days), which then carries its reason as the note. Where the team's agreement states an objection rule, the days a change must be shown for are measured from this entry, by the network's time. It needs nobody else's signature.",
           "required": [
             "act",
             "shows"
