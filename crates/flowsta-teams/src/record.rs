@@ -181,6 +181,9 @@ pub struct State {
     /// People the team removed: none of them comes back through a
     /// link. Being added by the team again takes them off it.
     pub turned_away: Vec<String>,
+    /// People the team suspended ([`Act::Suspend`]): each is marked away
+    /// too, and only the team lifts it.
+    pub suspended: Vec<String>,
     /// Who asks that the agreement be looked at again: what is asked
     /// about and the person, in the order they asked. An ask counts while
     /// its author is a person in the team who may ask
@@ -277,6 +280,9 @@ pub struct Membership {
     /// hold no say in the team: nobody in it chose them. An app that
     /// counts people it trusts leaves them out, or says so.
     pub by_link: bool,
+    /// A person the team suspended: in the team, taking no part until
+    /// the team lifts it. They may read and may leave, nothing else.
+    pub suspended: bool,
 }
 
 impl State {
@@ -301,7 +307,7 @@ impl State {
     pub fn may_ask_again(&self) -> Vec<&Member> {
         match self.rules.another_look() {
             None => Vec::new(),
-            Some(look) => self.members.iter().filter(|m| m.kind == Kind::Person && look.from.as_ref().is_none_or(|role| m.roles.contains(role))).collect(),
+            Some(look) => self.members.iter().filter(|m| m.kind == Kind::Person && !self.is_suspended(&m.did) && look.from.as_ref().is_none_or(|role| m.roles.contains(role))).collect(),
         }
     }
 
@@ -576,7 +582,7 @@ impl State {
     /// member holds the power under, a yes may stand that long and the
     /// people who gave it are still enough.
     fn still_stands(&self, standing: &Standing) -> bool {
-        let Some(member) = self.member(&standing.member).filter(|m| self.acting(m)) else { return false };
+        let Some(member) = self.member(&standing.member).filter(|m| self.acting(m) && !self.is_suspended(&m.did)) else { return false };
         let Held::Ask(asks) = self.held(member, &standing.power) else { return false };
         self.tool_paused(&standing.power).is_none() && asks.iter().any(|rule| stands_for(rule, standing.from, standing.until) && self.yes_enough(&[rule], member, &standing.power, &standing.by, Some((standing.from, standing.until))).is_ok())
     }
@@ -959,6 +965,17 @@ impl State {
         self.acting(member) && (member.kind != Kind::Ai || self.answerers(member).iter().any(|person| self.in_their_day(person, now)))
     }
 
+    /// True for a person the agreement names to confirm a step, now or in a later stage.
+    fn named_in_a_step(&self, did: &str) -> bool {
+        let names = |rules: &Rules| names_in_a_step(rules, did);
+        names(&self.rules) || self.to_come().iter().any(|stage| names(&stage.then))
+    }
+
+    /// True for a person the team suspended and has not lifted it for.
+    pub fn is_suspended(&self, did: &str) -> bool {
+        self.suspended.iter().any(|one| one == did)
+    }
+
     /// Whether the team could still add members, change its agreement
     /// and complete each of its steps with this member gone. A person
     /// whose day in the team has come stays while it could not.
@@ -978,8 +995,9 @@ impl State {
     pub fn membership(&self, did: &str, now: u64) -> Option<Membership> {
         let member = self.member(did).filter(|m| !self.ended && self.in_their_day(m, now))?;
         let acting = self.acting_at(member, now);
+        let suspended = self.is_suspended(did);
         // Each power they can use now, and whether it takes a yes.
-        let usable: Vec<(String, bool)> = if acting {
+        let usable: Vec<(String, bool)> = if acting && !suspended {
             self.rules.app_may_of(&member.roles).into_iter().filter(|power| self.tool_paused(power).is_none()).filter_map(|power| {
                 let asks = match self.held(member, &power) {
                     Held::No => return None,
@@ -998,7 +1016,8 @@ impl State {
             roles: member.roles.clone(),
             // Someone marked away holds nothing that is counted until they are back.
             // Nor does someone who came in through a link, whatever a later stage gives their role.
-            may: if acting { self.rules.may_of(&member.roles).into_iter().filter(|may| (member.away.is_none() && member.kind != Kind::ByLink) || !COUNTED.contains(may)).collect() } else { Vec::new() },
+            // Someone the team suspended reads, and nothing more.
+            may: if acting { self.rules.may_of(&member.roles).into_iter().filter(|may| (member.away.is_none() && member.kind != Kind::ByLink) || !COUNTED.contains(may)).filter(|may| !suspended || *may == May::Read).collect() } else { Vec::new() },
             app_may: usable.iter().filter(|(_, asks)| !asks).map(|(power, _)| power.clone()).collect(),
             app_ask: usable.iter().filter(|(_, asks)| *asks).map(|(power, _)| power.clone()).collect(),
             answers_to: member.answers_to.clone(),
@@ -1008,6 +1027,7 @@ impl State {
             since: member.since,
             away: member.away.is_some(),
             by_link: member.kind == Kind::ByLink,
+            suspended,
         })
     }
 
@@ -1018,6 +1038,7 @@ impl State {
     fn without(&self, did: &str) -> State {
         let mut next = self.clone();
         next.members.retain(|m| m.did != did && m.answers_to.as_deref() != Some(did));
+        next.suspended.retain(|gone| gone != did);
         // A wait goes with the person it is about and with whoever was
         // to take the role. Not with whoever proposed it: where the
         // others decide, the count began it, and a person named to take
@@ -1025,6 +1046,11 @@ impl State {
         next.replacing.retain(|r| r.who != did && r.takes.as_deref() != Some(did));
         next
     }
+}
+
+/// True where these rules name this person to confirm a step.
+fn names_in_a_step(rules: &Rules, did: &str) -> bool {
+    rules.all_paths().iter().any(|(_, path)| path.steps.iter().any(|step| matches!(&step.of, StepOf::Confirmed(WhoMayPause::Named { people, .. }) if people.iter().any(|one| one == did))))
 }
 
 /// How a change stands while it collects signatures.
@@ -1134,6 +1160,7 @@ impl State {
         let plain = |may: May| Ask { may, needed: how_many(may.as_str()), covers: Vec::new(), except: None, about: None, half_at_most: false, rest: None };
         Some(match act {
             Act::Add { roles, .. } => Ask { covers: roles.iter().map(String::as_str).collect(), ..plain(May::AddMember) },
+            Act::Suspend { member, .. } | Act::Unsuspend { member, .. } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
             Act::Remove { member } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
             Act::GiveRole { member, role, .. } => Ask { covers: vec![role.as_str()], about: Some(member.as_str()), ..plain(May::GiveRole) },
             Act::TakeRole { member, role } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), ..plain(May::GiveRole) },
@@ -1409,7 +1436,7 @@ impl State {
             }
         }
         // Of a pair, neither removes the other alone: nobody can sign it.
-        if matches!(act, Act::Remove { member } if self.one_of_a_pair(member)) {
+        if matches!(act, Act::Remove { member } | Act::Suspend { member, .. } if self.one_of_a_pair(member)) {
             return Progress { have: 0, needed: 0, could_sign: Vec::new(), must_sign: Vec::new(), one_must_sign: Vec::new(), steps: Vec::new() };
         }
         let mut steps = self.step_progress(act, agreed);
@@ -1555,6 +1582,7 @@ impl State {
 
 const ONE_OF_A_PAIR: &str = "Two people can remove someone here, and this is one of them. Neither removes the other alone: one of them leaves, or the team is ended.";
 const PAIR_ROLE: &str = "Two people can remove someone here, and this is one of them. Taking this role from them would leave it to the other alone. They give it up themselves, or sign this too.";
+const SUSPENDED: &str = "The team suspended you, so you take no part in it until the team lifts that. You can still leave.";
 const AWAY: &str = "You are marked away in this team. Say you are back first: you are counted again at once.";
 const NOBODY_YET: &str = "The team's agreement names nobody to take over yet. Change the agreement to say who does: the others, counted as removing someone is, or a person named.";
 const NOBODY_YET_FOR_ONE: &str = "The team's agreement names nobody to take over when someone who may change it cannot act. That is an answer only while one person may. Change the agreement to say who takes over first: the others, counted as removing someone is, or a person named.";
@@ -1586,7 +1614,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), suspended: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
     // Nobody starts a team with more in a role than it holds: by the
     // agreement as written, and by a stage that is in force from the start.
     if let Some(over) = state.over_its_most() {
@@ -1700,6 +1728,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         });
     }
 
+    if state.is_suspended(by) && !matches!(proposal.act, Act::Leave) {
+        return Err(SUSPENDED.into());
+    }
     if state.person(by).is_some_and(|member| member.away.is_some()) && !matches!(proposal.act, Act::Back | Act::Leave) {
         return Err(AWAY.into());
     }
@@ -1711,6 +1742,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     let joins = matches!(&proposal.act, Act::Add { member, kind: Kind::Person, .. } if member == placer) || ((joins_by_link || by_link_leaves) && placer == by);
     if state.person(placer).is_none() && !joins && !(replacing && named == Some(placer)) {
         return Err("This change was placed in the history by someone who is not a person in the team.".into());
+    }
+    if state.is_suspended(placer) && !(placer == by && matches!(proposal.act, Act::Leave)) {
+        return Err(SUSPENDED.into());
     }
     entry.placed.holds(&place_text(&state.team, &hash, &entry.previous, entry.number, placer, entry.placed.at), records)?;
     if proposal.open_until.is_some_and(|until| entry.placed.at > until) {
@@ -1922,6 +1956,13 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         }
         Act::Leave => {
             next = state.without(by);
+            // Whoever leaves while suspended does not come back through a link: the team adds them again.
+            if state.is_suspended(by) && !next.turned_away.iter().any(|did| did == by) {
+                next.turned_away.push(by.to_string());
+                if next.turned_away.len() > 2 * MAX_MEMBERS {
+                    next.turned_away.remove(0);
+                }
+            }
             if !next.members.iter().any(|m| m.kind == Kind::Person) {
                 next.members.clear();
                 next.ended = true;
@@ -2059,8 +2100,24 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 if state.person(who).is_some_and(|person| person.until.is_some()) {
                     return Err("The person named to take over is in the team until a day. Keep them with no end day first, or name someone else.".into());
                 }
+                if state.is_suspended(who) {
+                    return Err("The person named to take over is suspended. Lift that first, or name someone else.".into());
+                }
+            }
+            let named_later = |member: &String| new.later.iter().any(|stage| names_in_a_step(&stage.then, member) || matches!(&stage.then.if_someone_cannot_act, IfSomeoneCannotAct::Named { who, .. } if who == member));
+            if state.suspended.iter().any(|member| names_in_a_step(&new, member) || named_later(member)) {
+                return Err("Someone this version names, to confirm a step or to take over, is suspended. Lift that first, or name someone else.".into());
             }
             state.enough(&proposal.act, &agreed)?;
+            // Where every person signs a new version, nobody is set
+            // aside for the vote and bound by it afterwards.
+            // Not where nobody is left who could lift it: the agreement is then the way out.
+            // Asked as it would be counted: with every person taking part having signed.
+            let everyone: Vec<String> = state.members.iter().filter(|m| m.kind == Kind::Person && m.away.is_none()).map(|m| m.did.clone()).collect();
+            let can_be_lifted = |member: &String| state.enough(&Act::Unsuspend { member: member.clone(), agreement: rules.hash.clone() }, &everyone).is_ok();
+            if rules.a_new_agreement_needs_everyone && !state.renames(document) && state.suspended.iter().any(can_be_lifted) {
+                return Err("Every person in this team signs a new version of its agreement, and someone is suspended. Lift the suspension, or remove them, first.".into());
+            }
             let missing = state.everyone_for_a_new_agreement(document, &agreed);
             if !missing.is_empty() {
                 return Err(format!("Under this team's agreement every person in it signs a new version. {} of them {} not.", missing.len(), if missing.len() == 1 { "has" } else { "have" }));
@@ -2277,6 +2334,13 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("The day they are in the team until has not come.".into());
             }
             next = state.without(member);
+            // Whoever goes while suspended does not come back through a link.
+            if state.is_suspended(member) && !next.turned_away.contains(member) {
+                next.turned_away.push(member.clone());
+                if next.turned_away.len() > 2 * MAX_MEMBERS {
+                    next.turned_away.remove(0);
+                }
+            }
             // No date leaves a team with nobody able to act: they stay
             // then, until someone else holds their role (or, where
             // others can, the team keeps them longer). Removing them is
@@ -2361,7 +2425,67 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             };
             next.replacing.push(Replacing { start: hash.clone(), entry: entry.hash(), who: who.clone(), takes, by: by.to_string(), days, rest });
         }
+        Act::Suspend { member, agreement } => {
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
+            let target = state.member(member).filter(|m| m.kind == Kind::Person).ok_or("Only a person in the team is suspended. An AI, or someone who came in through a link, is removed.")?;
+            if member == by {
+                return Err("Nobody suspends themselves. You can leave the team.".into());
+            }
+            if state.is_suspended(member) {
+                return Err("They are suspended already.".into());
+            }
+            if target.away.is_some() {
+                return Err("They are marked away, and counted in nothing until they say they are back.".into());
+            }
+            // Whoever is to take over from someone stays able to: that
+            // safety net is changed by changing the agreement, not by a suspension.
+            let named = |rules: &Rules| matches!(&rules.if_someone_cannot_act, IfSomeoneCannotAct::Named { who, .. } if who == member);
+            if named(rules) || state.to_come().iter().any(|stage| named(&stage.then)) {
+                return Err("The agreement names them to take over when someone cannot act. Change who it names first.".into());
+            }
+            if state.named_in_a_step(member) {
+                return Err("The agreement names them to confirm one of its steps. Change the agreement first.".into());
+            }
+            if state.one_of_a_pair(member) {
+                return Err("Two people can remove or suspend someone here, and this is one of them. Neither does it to the other alone.".into());
+            }
+            state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Suspending someone is counted as removing them is."))?;
+            next.suspended.push(member.clone());
+            // What they held open goes quiet with them: an objection of
+            // theirs no longer holds a change, and a wait in which they
+            // were to take over ends.
+            next.objections.retain(|(_, by)| by != member);
+            next.replacing.retain(|wait| wait.takes.as_deref() != Some(member.as_str()));
+            if let Some(suspended) = next.members.iter_mut().find(|m| m.did == *member) {
+                suspended.away.get_or_insert(entry.number);
+            }
+            // As for a removal: never one that leaves the team unable to go on.
+            if let Some(why) = next.short_step() {
+                return Err(why);
+            }
+            if !next.can_go_on() || !next.someone_may_change() {
+                return Err("This would leave nobody able to add members or change the agreement. Give that role to someone else first.".into());
+            }
+        }
+        Act::Unsuspend { member, agreement } => {
+            if *agreement != rules.hash {
+                return Err("The team's agreement changed since this was proposed. Propose it again under the agreement as it is now.".into());
+            }
+            if !state.is_suspended(member) {
+                return Err("They are not suspended.".into());
+            }
+            state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Lifting a suspension is counted as removing someone is."))?;
+            next.suspended.retain(|one| one != member);
+            if let Some(lifted) = next.members.iter_mut().find(|m| m.did == *member) {
+                lifted.away = None;
+            }
+        }
         Act::Back => {
+            if state.is_suspended(by) {
+                return Err(SUSPENDED.into());
+            }
             if state.person(by).is_none_or(|member| member.away.is_none()) {
                 return Err("You are not marked away in this team.".into());
             }
@@ -2621,7 +2745,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         Act::Remove { member } => state.member(member).is_some_and(|member| member.kind == Kind::ByLink),
         _ => false,
     };
-    if !through_a_link && matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
+    if !through_a_link && matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::Suspend { .. } | Act::Unsuspend { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
         next.asks_from = entry.hash();
     }
     next.number = entry.number;
@@ -2809,7 +2933,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
             }
         }
         // Counted: the people in the team at this point, each once.
-        let vouched = |hash: &str| vouchers.iter().find(|(have, _)| have == hash).map_or(0, |(_, people)| people.iter().filter(|did| state.person(did).is_some()).count());
+        let vouched = |hash: &str| vouchers.iter().find(|(have, _)| have == hash).map_or(0, |(_, people)| people.iter().filter(|did| state.person(did).is_some() && !state.is_suspended(did)).count());
         // Among those vouched for alike, a person saying they can act goes
         // before anything else: whoever began the wait cannot place another
         // change beside the cancel and have it set aside.
@@ -2828,7 +2952,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // or their leaving, goes after anything the team's own people
         // placed at that point: a link sets nothing of theirs aside.
         let through_a_link = |entry: &Entry| matches!(entry.proposal.act, Act::Join { .. }) || state.member(&entry.proposal.by).is_some_and(|member| member.kind == Kind::ByLink);
-        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), through_a_link(entry), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), through_a_link(entry), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
         holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };
@@ -2871,7 +2995,7 @@ pub fn check_shown(state: &State, member: &str, head: &Head, now: u64, records: 
     }
     let voucher = head.signed.signer.as_str();
     let people = state.members.iter().filter(|m| m.kind == Kind::Person).count();
-    if state.person(voucher).is_none_or(|person| !state.in_their_day(person, now)) || (voucher == member && people > 1) {
+    if state.person(voucher).is_none_or(|person| !state.in_their_day(person, now)) || state.is_suspended(voucher) || (voucher == member && people > 1) {
         return Err("A membership is vouched for by another person in the team.".into());
     }
     if head.signed.at > now.saturating_add(CLOCK_ALLOWANCE_MS) {
@@ -3035,6 +3159,9 @@ fn asked_holds<'a>(state: &'a State, ask: &Asked, now: u64, records: &impl Recor
     }
     let asker = ask.signed.signer.as_str();
     let member = state.member(asker).filter(|_| state.membership(asker, now).is_some()).ok_or("Whoever asks is not a member of this team.")?;
+    if state.is_suspended(asker) {
+        return Err("The team suspended whoever asks.".into());
+    }
     if !state.acting_at(member, now) || state.tool_paused(&ask.power).is_some() {
         return Err("It is paused.".into());
     }
@@ -3112,7 +3239,7 @@ pub fn signals<'a>(state: &State, given: &'a [crate::change::Signal], now: u64, 
     let mut stand: Vec<&crate::change::Signal> = Vec::new();
     for signal in given {
         // One dated ahead of now is left out: it would stand over every later word of its author.
-        if signal.team != state.team || signal.signed.at > now.saturating_add(CLOCK_ALLOWANCE_MS) || state.person(&signal.signed.signer).is_none() || signal.holds(records).is_err() {
+        if signal.team != state.team || signal.signed.at > now.saturating_add(CLOCK_ALLOWANCE_MS) || state.person(&signal.signed.signer).is_none() || state.is_suspended(&signal.signed.signer) || signal.holds(records).is_err() {
             continue;
         }
         // The later of two by one person on one change; of two at one

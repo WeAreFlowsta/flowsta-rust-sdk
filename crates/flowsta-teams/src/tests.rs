@@ -118,6 +118,8 @@ fn named(state: &State, act: Act) -> Act {
         Act::EndTerm { member, role, agreement } if agreement.is_empty() => Act::EndTerm { member, role, agreement: state.rules.hash.clone() },
         Act::RenewMember { member, until, agreement } if agreement.is_empty() => Act::RenewMember { member, until, agreement: state.rules.hash.clone() },
         Act::EndMember { member, agreement } if agreement.is_empty() => Act::EndMember { member, agreement: state.rules.hash.clone() },
+        Act::Suspend { member, agreement } if agreement.is_empty() => Act::Suspend { member, agreement: state.rules.hash.clone() },
+        Act::Unsuspend { member, agreement } if agreement.is_empty() => Act::Unsuspend { member, agreement: state.rules.hash.clone() },
         Act::ReplaceStart { who, takes, agreement } if agreement.is_empty() => Act::ReplaceStart { who, takes, agreement: state.rules.hash.clone() },
         Act::Ended { rule, agreement } if agreement.is_empty() => Act::Ended { rule, agreement: state.rules.hash.clone() },
         Act::AskAgain { rule, agreement } if agreement.is_empty() => Act::AskAgain { rule, agreement: state.rules.hash.clone() },
@@ -1942,7 +1944,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 31);
+    assert_eq!(kinds.len(), 33);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
@@ -4950,4 +4952,60 @@ fn a_person_can_be_in_the_team_until_a_day() {
     let visiting = go(&others, &change(&others, add(&ERIN, Some(day)), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
     let takeover = change(&visiting, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
     assert!(go(&visiting, &takeover).unwrap_err().contains("in the team until a day"));
+}
+
+#[test]
+fn the_team_suspends_a_person_and_only_the_team_lifts_it() {
+    let (_, _, start) = team(&[&SAM, &DANA, &NED], &[&ERIN], json!({}));
+    let suspend = |who: &[u8; 32]| Act::Suspend { member: did(who), agreement: String::new() };
+    let lift = |who: &[u8; 32]| Act::Unsuspend { member: did(who), agreement: String::new() };
+    // Written and read again, both kinds are the same; suspending takes trust away, so it goes first.
+    for act in [suspend(&ERIN), lift(&ERIN)] {
+        let proposal = change(&start, act, &SAM, &[&SAM], &SAM).proposal;
+        assert_eq!(Proposal::from_value(&proposal.to_value()).expect("reads again"), proposal);
+    }
+    assert!(suspend(&ERIN).reduces_trust() && !lift(&ERIN).hands_out_trust());
+
+    // By the count for removing, never by someone whose role may do less, never of oneself.
+    assert!(go(&start, &change(&start, suspend(&SAM), &ERIN, &[&ERIN], &ERIN)).is_err(), "a member does not suspend an owner");
+    assert!(go(&start, &change(&start, suspend(&SAM), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("Nobody suspends themselves"));
+    assert!(go(&start, &change(&start, lift(&ERIN), &SAM, &[&SAM], &SAM)).unwrap_err().contains("not suspended"));
+    let out = go(&start, &change(&start, suspend(&ERIN), &SAM, &[&SAM], &SAM)).expect("suspended");
+    assert!(out.is_suspended(&did(&ERIN)) && out.member(&did(&ERIN)).unwrap().away.is_some());
+    assert!(go(&out, &change(&out, suspend(&ERIN), &DANA, &[&DANA], &DANA)).unwrap_err().contains("suspended already"));
+
+    // In the team, reading and nothing more; they say nothing in it, and do not say they are back. They can leave.
+    let theirs = out.membership(&did(&ERIN), T0).unwrap();
+    assert!(theirs.suspended && theirs.away && theirs.may == vec![May::Read] && theirs.app_may.is_empty() && theirs.app_ask.is_empty());
+    assert!(!start.membership(&did(&ERIN), T0).unwrap().suspended);
+    assert!(go(&out, &change(&out, Act::Back, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("The team suspended you"));
+    assert!(go(&out, &change(&out, lift(&ERIN), &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("The team suspended you"));
+    let left = go(&out, &change(&out, Act::Leave, &ERIN, &[&ERIN], &ERIN)).expect("they can leave");
+    assert!(left.suspended.is_empty() && left.member(&did(&ERIN)).is_none());
+    let removed = go(&out, &change(&out, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).expect("or be removed");
+    assert!(removed.suspended.is_empty());
+
+    // The team lifts it, by the same count: they are counted again from then.
+    let back = go(&out, &change(&out, lift(&ERIN), &DANA, &[&DANA], &DANA)).expect("lifted");
+    assert!(!back.is_suspended(&did(&ERIN)) && back.member(&did(&ERIN)).unwrap().away.is_none());
+    assert!(!back.membership(&did(&ERIN), T0).unwrap().suspended);
+    assert_eq!(back.asks_from, back.head, "the team's asks are put again");
+
+    // A suspended owner counts for nothing: their signature adds nobody.
+    let fewer = go(&start, &change(&start, suspend(&NED), &SAM, &[&SAM], &SAM)).expect("an owner suspended by another");
+    assert!(!fewer.may_change(&did(&NED)));
+    assert!(go(&fewer, &change(&fewer, add(&MIA, "member"), &NED, &[&NED, &MIA], &MIA)).unwrap_err().contains("The team suspended you"));
+    let (_, _, two_needed) = team(&[&SAM, &DANA, &NED], &[&ERIN], json!({ "needed": { "add_member": 2 } }));
+    let short = go(&two_needed, &change(&two_needed, suspend(&NED), &SAM, &[&SAM], &SAM)).expect("suspended");
+    assert!(go(&short, &change(&short, add(&MIA, "member"), &SAM, &[&SAM, &NED, &MIA], &MIA)).unwrap_err().contains("1 of 2"), "their signature is not counted");
+    assert!(go(&short, &change(&short, add(&MIA, "member"), &SAM, &[&SAM, &DANA, &MIA], &NED)).unwrap_err().contains("The team suspended you"), "nor do they place a change");
+    assert_eq!(left.turned_away, vec![did(&ERIN)], "leaving while suspended, they do not come back through a link");
+
+    // Whoever the agreement names to take over is not suspended: that is changed in the agreement.
+    let (_, _, with_named) = team(&[&SAM, &DANA, &MIA], &[&NED], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 30 } }));
+    assert!(go(&with_named, &change(&with_named, suspend(&NED), &SAM, &[&SAM], &SAM)).unwrap_err().contains("names them to take over"));
+
+    // Of two who could each do it to the other, neither does it alone; and never one that leaves nobody to run the team.
+    let (_, _, pair) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    assert!(go(&pair, &change(&pair, suspend(&DANA), &SAM, &[&SAM], &SAM)).unwrap_err().contains("Neither does it to the other alone"));
 }

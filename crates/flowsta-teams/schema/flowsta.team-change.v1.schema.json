@@ -431,6 +431,50 @@
         },
         {
           "type": "object",
+          "description": "The team suspends a person: they stay in the team, are counted in nothing and take no part until the team lifts it. Counted as removing them is. Nobody suspends themselves; of two people who could each do it to the other, neither does it alone; refused where nobody could then add members or change the agreement.",
+          "required": [
+            "act",
+            "member",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "suspend"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The team lifts a suspension, by the count for removing a member: the person is counted again from this change.",
+          "required": [
+            "act",
+            "member",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "unsuspend"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "The day a person is in the team until has come, by the network's time: they are in it no longer. Anyone in the team places it. Refused where nobody could then add members or change the agreement.",
           "required": [
             "act",
