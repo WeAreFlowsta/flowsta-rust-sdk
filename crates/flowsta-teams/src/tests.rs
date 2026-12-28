@@ -4897,4 +4897,47 @@ fn a_person_can_be_in_the_team_until_a_day() {
     assert_eq!(stays.member(&did(&ERIN)).unwrap().until, None);
     assert!(go(&stays, &change(&stays, renew(&ERIN, Some(day * 2)), &SAM, &[&SAM], &SAM)).unwrap_err().contains("no end day already"));
     assert!(go(&joined, &change(&joined, renew(&DANA, None), &SAM, &[&SAM], &SAM)).unwrap_err().contains("no end day already"));
+
+    // Their going puts the team's asks again, as any leaving does.
+    assert_eq!(ended.asks_from, ending.hash());
+
+    // Their own AI does nothing once their day has passed, and goes when they do.
+    let helped = go(&joined, &change(&joined, add_ai(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).expect("their AI joins");
+    assert!(!helped.membership(&did(&BOT), day).unwrap().may.is_empty());
+    assert!(helped.membership(&did(&BOT), day + 1).unwrap().may.is_empty(), "nobody in the team answers for it now");
+    let over = change(&helped, end(&ERIN), &DANA, &[&DANA], &DANA);
+    assert!(apply(&helped, &over, &NoRecords, &sealed_at(&[(over.hash(), day + 1)])).unwrap().member(&did(&BOT)).is_none());
+
+    // In a role that helps run the team, keeping them longer takes what giving that role takes.
+    let (_, _, counted) = team(&[&SAM, &DANA], &[], json!({ "needed": { "give_role": 2 } }));
+    let owner = Act::Add { member: did(&ERIN), kind: Kind::Person, roles: vec!["owner".into()], answers_to: None, answers_to_role: None, until: Some(day), agreement: String::new() };
+    let seated = go(&counted, &change(&counted, owner, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).expect("seated by two");
+    assert!(go(&seated, &change(&seated, renew(&ERIN, None), &SAM, &[&SAM], &SAM)).unwrap_err().contains("counted as giving it is"));
+    assert!(go(&seated, &change(&seated, renew(&ERIN, None), &SAM, &[&SAM, &ERIN], &SAM)).is_err(), "their own signature counts for nothing");
+    assert!(go(&seated, &change(&seated, renew(&ERIN, None), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
+
+    // Where changes are shown to the team first, keeping someone longer is one of them.
+    let (_, _, careful) = team(&[&SAM, &DANA], &[&NED], json!({ "objection": { "notice_days": 2, "holds_days": 7 } }));
+    let guest = placed(&careful, &change(&careful, add(&ERIN, Some(day)), &SAM, &[&SAM], &SAM).proposal, &[&SAM, &DANA, &NED, &ERIN], &SAM);
+    let with_guest = go(&careful, &guest).expect("everyone signed");
+    let keep = change(&with_guest, renew(&ERIN, None), &SAM, &[&SAM, &DANA], &SAM);
+    assert!(renew(&ERIN, None).hands_out_trust());
+    assert!(go(&with_guest, &keep).unwrap_err().contains("has not been shown"));
+    let shows = open(&with_guest, &keep.proposal, &SAM);
+    assert_eq!(Proposal::from_value(&shows.proposal.to_value()).expect("a showing of it reads"), shows.proposal);
+    assert!(go(&with_guest, &shows).is_ok());
+
+    // A team that could not go on without them keeps them, and says what to do.
+    let (_, _, small) = team(&[&SAM], &[], json!({}));
+    let second = Act::Add { member: did(&ERIN), kind: Kind::Person, roles: vec!["owner".into()], answers_to: None, answers_to_role: None, until: Some(day), agreement: String::new() };
+    let pair = go(&small, &change(&small, second, &SAM, &[&SAM, &ERIN], &SAM)).expect("a second owner until a day");
+    let alone = go(&pair, &change(&pair, Act::Leave, &SAM, &[&SAM], &SAM)).expect("the first owner leaves");
+    let last = change(&alone, end(&ERIN), &ERIN, &[&ERIN], &ERIN);
+    assert!(apply(&alone, &last, &NoRecords, &sealed_at(&[(last.hash(), day + 1)])).unwrap_err().contains("so they stay"));
+
+    // Nobody with an end day is named to take over from someone.
+    let (_, _, others) = team(&[&SAM, &DANA], &[], json!({}));
+    let visiting = go(&others, &change(&others, add(&ERIN, Some(day)), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    let takeover = change(&visiting, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
+    assert!(go(&visiting, &takeover).unwrap_err().contains("with no end day"));
 }

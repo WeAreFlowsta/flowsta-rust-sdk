@@ -35,7 +35,8 @@ pub struct Member {
     /// The team's AI: the role whose holders answer for it. It stays when
     /// one of them leaves, and does not act while nobody holds the role.
     pub answers_to_role: Option<String>,
-    /// An AI: when its membership ends unless a person renews it.
+    /// When the membership ends unless it is renewed: always set for an
+    /// AI, and set for a person who is in the team until a day.
     pub until: Option<u64>,
     pub paused: Option<Paused>,
     /// The number of the change that added them; 0 for the people who
@@ -945,14 +946,17 @@ impl State {
     }
 
     /// What `did` is in the team at `now`, if a member. An AI whose end
-    /// date has passed is no longer one.
+    /// date has passed is no longer one, nor a person past the day they
+    /// are in the team until, though the history counts that person
+    /// until the change that ends their membership is placed.
     ///
     /// A computer that keeps copies ([`Kind::Keeper`]) has a membership
     /// too, with no role and nothing it may do: read `kind` before
     /// treating an answer as "a member who may read".
     pub fn membership(&self, did: &str, now: u64) -> Option<Membership> {
         let member = self.member(did).filter(|m| !self.ended && m.until.is_none_or(|until| now <= until))?;
-        let acting = self.acting(member);
+        // An AI does nothing once every person who answers for it is past their day in the team.
+        let acting = self.acting(member) && (member.kind != Kind::Ai || self.answerers(member).iter().any(|person| person.until.is_none_or(|until| now <= until)));
         // Each power they can use now, and whether it takes a yes.
         let usable: Vec<(String, bool)> = if acting {
             self.rules.app_may_of(&member.roles).into_iter().filter(|power| self.tool_paused(power).is_none()).filter_map(|power| {
@@ -1282,7 +1286,13 @@ impl State {
     /// other change, and for a role with no such say: joining as a
     /// plain member takes only what adding a member takes.
     fn seats(&self, act: &Act) -> Vec<Act> {
-        let Act::Add { member, roles, agreement, .. } = act else { return Vec::new() };
+        // Keeping a person in the team longer takes what adding them
+        // into the roles they hold would.
+        let (member, roles, agreement) = match act {
+            Act::Add { member, roles, agreement, .. } => (member, roles.clone(), agreement),
+            Act::RenewMember { member, agreement, .. } => (member, self.member(member).map(|m| m.roles.clone()).unwrap_or_default(), agreement),
+            _ => return Vec::new(),
+        };
         let by_steps = self.rules.path(May::GiveRole.as_str()).is_some();
         // Where giving a role is one number, the role must be one
         // somebody can give, and one that does more than invite: a role
@@ -1294,7 +1304,10 @@ impl State {
         let counts = |may: &May| COUNTED.contains(may) && (by_steps || *may != May::AddMember);
         let in_a_step = |rules: &Rules, role: &String| rules.all_paths().iter().any(|(_, path)| path.roles().contains(role));
         let has_a_say = |role: &String| self.rules.may(role).iter().any(counts) || in_a_step(&self.rules, role) || self.rules.later.iter().any(|stage| stage.then.may(role).iter().any(counts) || in_a_step(&stage.then, role));
-        roles.iter().filter(|role| has_a_say(role)).map(|role| Act::GiveRole { member: member.clone(), role: role.clone(), agreement: agreement.clone() }).collect()
+        // Someone kept longer is counted as a role kept longer is: their
+        // own signature counts for nothing, in a number or in a step.
+        let kept = matches!(act, Act::RenewMember { .. });
+        roles.iter().filter(|role| has_a_say(role)).map(|role| if kept { Act::RenewRole { member: member.clone(), role: role.clone(), agreement: agreement.clone() } } else { Act::GiveRole { member: member.clone(), role: role.clone(), agreement: agreement.clone() } }).collect()
     }
 
     /// The steps of a change the agreement counts by steps, as they
@@ -2022,6 +2035,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 if state.members.iter().any(|m| m.did == *who && new.may_of(&m.roles).contains(&May::ChangeAgreement)) {
                     return Err("The person named to take over is one of those who may change the agreement. Name someone else.".into());
                 }
+                if state.person(who).is_some_and(|person| person.until.is_some()) {
+                    return Err("The person named to take over is in the team until a day. Keep them with no end day first, or name someone else.".into());
+                }
             }
             state.enough(&proposal.act, &agreed)?;
             let missing = state.everyone_for_a_new_agreement(document, &agreed);
@@ -2216,6 +2232,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("The new day is not later than the one they have.".into());
             }
             state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Keeping someone in the team longer is counted as adding them is."))?;
+            // In a role that helps run the team, it takes what giving
+            // that role takes too, as joining straight into it does.
+            for seat in state.seats(&proposal.act) {
+                state.enough(&seat, &agreed).map_err(|why| format!("{why} Keeping someone longer in this role is counted as giving it is, beside what adding a member takes."))?;
+            }
             if let Some(renewed) = next.members.iter_mut().find(|m| m.did == *member) {
                 renewed.until = *until;
             }
@@ -2236,9 +2257,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             next = state.without(member);
             // No date leaves a team with nobody able to act: they stay
-            // then, until the team keeps them longer or removes them.
+            // then, until someone else holds their role or the team
+            // keeps them longer. Removing them is refused just the same.
             if next.short_step().is_some() || !next.can_go_on() || !next.someone_may_change() {
-                return Err("Without them nobody could add members or change the agreement, so they stay in the team until it keeps them longer or removes them.".into());
+                return Err("Without them the team could not add members, change its agreement or complete one of its steps, so they stay. Give their role to someone else first, or keep them in the team longer.".into());
             }
         }
         Act::RenewAi { ai, until, agreement } => {
@@ -2266,6 +2288,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             if state.replacing.iter().any(|r| r.who == *who) {
                 return Err("The wait to replace them has already begun.".into());
+            }
+            if takes.as_ref().is_some_and(|takes| state.person(takes).is_some_and(|taker| taker.until.is_some())) {
+                return Err("Whoever takes over is in the team with no end day. Keep them with no end day first, or name someone else.".into());
             }
             let rest = state.rest_steps_in(who).is_some();
             let (days, takes) = match &rules.if_someone_cannot_act {
@@ -2570,7 +2595,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         Act::Remove { member } => state.member(member).is_some_and(|member| member.kind == Kind::ByLink),
         _ => false,
     };
-    if !through_a_link && matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
+    if !through_a_link && matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
         next.asks_from = entry.hash();
     }
     next.number = entry.number;
