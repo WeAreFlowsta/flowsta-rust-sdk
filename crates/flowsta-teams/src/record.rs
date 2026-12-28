@@ -1751,6 +1751,20 @@ const RESUME_IS_OLD: &str = "Something in the team changed since this resume was
 const NOT_A_TOOL: &str = "That names no tool: \"app:<the app's id>\" for everything an app does in the team, or \"app:<the app's id>:<the tool's id>\" for one tool.";
 const NOT_AN_AI: &str = "An AI cannot hold this. No AI can own a team, change or end its agreement, add or remove members, give roles, sign for the team, or decide what is kept or deleted.";
 
+/// The name under which the time is asked that the days of "too few
+/// people" count from ([`State::below_since`]): `since:` and the hash of
+/// the change that took the team below its number.
+///
+/// That change may rest on the network's time itself (a leaving on
+/// notice, the end of someone's day), and the time it was made by is
+/// not the time a count of days can safely start from: whoever placed
+/// it could have had it timed long before anyone else saw it. So the
+/// two are asked apart, and whoever answers gives, under this name, a
+/// time not before someone else in the team had seen the change.
+pub fn since_key(entry: &str) -> String {
+    format!("since:{entry}")
+}
+
 /// Works out the team a founding agreement starts, from the document and
 /// the records of the people who signed it. The team exists once every
 /// person the agreement names has signed.
@@ -2952,7 +2966,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             } else {
                 let Some((people, days)) = rules.team_ends.below else { return Err("The team's agreement does not say the team ends when it has too few people.".into()) };
                 let Some(since) = &state.below_since else { return Err(format!("The team has {people} people or more, so it goes on.")) };
-                let Some(began) = sealed(since) else {
+                let Some(began) = sealed(&since_key(since)) else {
                     return Err("How long the team has had too few people is measured by the network's time, and that time has not been found.".into());
                 };
                 if now < began.saturating_add(u64::from(days) * DAY_MS) {

@@ -5211,7 +5211,9 @@ fn a_team_ends_by_itself_on_its_day_or_with_too_few_people() {
     let two = go(&start, &leaves).expect("one leaves");
     assert_eq!(two.below_since, Some(leaves.hash()));
     let few = says(&two, crate::rules::TEAM_ENDS_BELOW, &SAM);
-    let at = |days: u64| vec![(leaves.hash(), T0), (few.hash(), T0 + days * DAY_MS)];
+    let at = |days: u64| vec![(crate::since_key(&leaves.hash()), T0), (few.hash(), T0 + days * DAY_MS)];
+    // The time the leaving was made by is not what the days count from: that is asked under its own name.
+    assert!(apply(&two, &few, &NoRecords, &sealed_at(&[(leaves.hash(), T0), (few.hash(), T0 + 99 * DAY_MS)])).unwrap_err().contains("has not been found"));
     assert!(apply(&two, &few, &NoRecords, &sealed_at(&at(13))).unwrap_err().contains("for 14 days yet"));
     assert!(apply(&two, &few, &NoRecords, &sealed_at(&at(14))).expect("too few for its days").ended);
     // Another change meanwhile does not begin the days again; someone added takes the team back above its number.
