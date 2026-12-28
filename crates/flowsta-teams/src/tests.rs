@@ -3442,7 +3442,7 @@ fn a_change_that_hands_out_trust_is_shown_to_the_team_first_where_the_agreement_
     assert!(go(&start, &open(&start, &invite.proposal, &DANA)).unwrap_err().contains("Whoever proposes a change shows it"));
     let shows = open(&start, &invite.proposal, &SAM);
     let shown = go(&start, &shows).unwrap();
-    assert_eq!(shown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: shows.hash(), by: did(&SAM), removes: None }]);
+    assert_eq!(shown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: shows.hash(), by: did(&SAM), removes: None, notice: false }]);
     assert_eq!(shown.showing(&invite.proposal.act, &invite.proposal.hash(), &dids(&[&SAM, &NED])), Showing::Wait { since: shows.hash(), days: 2 });
     // It is made once it has been shown for the days the agreement states, by the network's time and no other.
     let accept = placed(&shown, &invite.proposal, &[&SAM, &NED], &NED);
@@ -3471,7 +3471,7 @@ fn a_change_that_hands_out_trust_is_shown_to_the_team_first_where_the_agreement_
     // Showing it again begins its days again.
     let again = open(&shown, &invite.proposal, &SAM);
     let reshown = go(&shown, &again).unwrap();
-    assert_eq!(reshown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: again.hash(), by: did(&SAM), removes: None }]);
+    assert_eq!(reshown.shown, vec![Shown { proposal: invite.proposal.hash(), entry: again.hash(), by: did(&SAM), removes: None, notice: false }]);
     // Taken back, it is no longer shown, and cannot be shown again.
     let back = go(&shown, &change(&shown, Act::TakeBack { proposal: invite.proposal.hash() }, &SAM, &[&SAM], &SAM)).unwrap();
     assert!(back.shown.is_empty());
@@ -5143,9 +5143,16 @@ fn a_tie_is_settled_by_the_person_the_agreement_names() {
     assert!(why.contains("2 of 3 signed"), "{why}");
     // A removal settled this way does not keep forever.
     assert!(apply(&shown, &settled, &NoRecords, &sealed_at(&at(&settled, 7 + 30))).is_ok());
-    assert!(apply(&shown, &settled, &NoRecords, &sealed_at(&at(&settled, 7 + 31))).unwrap_err().contains("exactly half"));
-    // Shown for a tie is not notice: a version that adds notice has it shown again, with its reason.
-    assert_eq!(shown.shown[0].removes, None);
+    assert!(apply(&shown, &settled, &NoRecords, &sealed_at(&at(&settled, 7 + 31))).unwrap_err().contains("Show it again"));
+    // Shown for a tie is not notice: a new version has it shown again.
+    assert!(!shown.shown[0].notice);
+    assert_eq!(shown.shown[0].removes, Some(did(&BOT)));
+    // The tie-breaker joins and is removed by the team: they settle nothing after that.
+    let mut turned = shown.clone();
+    turned.turned_away.push(did(&MIA));
+    assert!(apply(&turned, &settled, &NoRecords, &sealed_at(&at(&settled, 7))).unwrap_err().contains("exactly half"));
+    // Adding the tie-breaker themselves is not theirs to settle.
+    assert!(!start.at_a_tie(&Act::Add { member: did(&MIA), kind: Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None, agreement: start.rules.hash.clone() }, &dids(&[&SAM, &DANA])));
 
     // A tie-breaker in the team: their signature among the half settles it, once shown for its days.
     let (_, _, chaired) = team(&[&SAM, &DANA, &ERIN, &NED], &[&BOT], json!({ "needed": half, "tie_breaker": { "who": did(&SAM), "after_days": 3 } }));

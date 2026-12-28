@@ -204,7 +204,18 @@ pub struct State {
     /// kind the agreement's tie-breaker settles: true once they signed
     /// it and it has been shown for the days that takes. Never set on a
     /// state handed back.
-    pub(crate) tie: Option<bool>,
+    pub(crate) tie: Option<Tie>,
+}
+
+/// How a tie over the change being applied stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tie {
+    /// The tie-breaker has not signed, cannot act now, or the change
+    /// has not been shown for its days.
+    Waits,
+    Settled,
+    /// A removal shown too long ago to be settled.
+    Expired,
 }
 
 /// A role a member holds, and since which change.
@@ -230,11 +241,13 @@ pub struct Shown {
     pub entry: String,
     /// Who proposed it and showed it.
     pub by: String,
-    /// For a removal the agreement gives notice of, shown as that
-    /// notice: the person it removes. (A removal shown only so a tie
-    /// over it can be settled carries none.) Such a showing stays here after the time it can be made
+    /// For the removal of a person: the person it removes. Such a showing stays here after the time it can be made
     /// in has passed ([`REMOVAL_KEEPS_DAYS`]): a caller with a clock compares.
     pub removes: Option<String>,
+    /// True for a removal shown as the notice the agreement gives of
+    /// one, with its reason. False for one shown only so a tie over it
+    /// can be settled: that showing is not notice.
+    pub notice: bool,
 }
 
 /// The most changes one person has shown to the team and not yet made.
@@ -784,8 +797,8 @@ impl State {
         // Notice of a removal already given stays given: its days are
         // read from the rules in force when it is made.
         let objections = &self.objections;
-        self.shown.retain(|shown| shown.removes.is_some() || objections.iter().any(|(proposal, _)| *proposal == shown.proposal));
-        for shown in self.shown.iter_mut().filter(|shown| shown.removes.is_none()) {
+        self.shown.retain(|shown| shown.notice || objections.iter().any(|(proposal, _)| *proposal == shown.proposal));
+        for shown in self.shown.iter_mut().filter(|shown| !shown.notice) {
             shown.entry.clear();
         }
     }
@@ -872,7 +885,7 @@ impl State {
                 return Showing::Free;
             }
             // Only a showing made as notice, with its reason, counts as notice.
-            return match self.shown.iter().find(|shown| shown.proposal == hash && !shown.entry.is_empty() && shown.removes.is_some()) {
+            return match self.shown.iter().find(|shown| shown.proposal == hash && !shown.entry.is_empty() && shown.notice) {
                 Some(shown) => Showing::Wait { since: shown.entry.clone(), days },
                 None => Showing::NotShown,
             };
@@ -1473,9 +1486,11 @@ impl State {
             return Err(format!("Nobody in the team may do this ({}).", ask.may.as_str()));
         }
         if have < needed {
-            if let Some(settled) = self.tie.filter(|_| self.tied(ask, agreed)) {
-                if settled {
-                    return Ok(());
+            if let Some(tie) = self.tie.filter(|_| self.tied(ask, agreed)) {
+                match tie {
+                    Tie::Settled => return Ok(()),
+                    Tie::Expired => return Err(format!("{have} of {needed} signed, which is exactly half. A tie over a removal can be settled for {REMOVAL_KEEPS_DAYS} days after its days are over, and that time has passed. Show it again.")),
+                    Tie::Waits => {}
                 }
                 let days = self.rules.tie_breaker.as_ref().map(|tie| tie.after_days).unwrap_or(0);
                 return Err(format!("{have} of {needed} signed, which is exactly half of the people who count for this ({}). Once it has been shown to the team for {days} days, the signature of the person the agreement names to settle a tie makes it.", ask.may.as_str()));
@@ -1803,17 +1818,19 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // Counts that stand at exactly half then pass. A removal settled
     // this way is made within the time a removal shown keeps.
     let tie = rules.tie_breaker.as_ref().filter(|_| state.tie_settles(&proposal.act)).map(|tie| {
-        agreed.contains(&tie.who)
-            && !state.turned_away.contains(&tie.who)
-            && state.shown.iter().find(|shown| shown.proposal == hash && !shown.entry.is_empty()).is_some_and(|shown| match (sealed(&shown.entry), sealed(&entry.hash())) {
-                (Some(began), Some(now)) => {
-                    let keeps = u64::from(tie.after_days.max(rules.removal_notice.unwrap_or(0))) + REMOVAL_KEEPS_DAYS;
-                    now >= began.saturating_add(u64::from(tie.after_days) * DAY_MS)
-                        && (!matches!(proposal.act, Act::Remove { .. }) || now <= began.saturating_add(keeps * DAY_MS))
-                        && state.member(&tie.who).is_none_or(|member| member.kind == Kind::Person && member.away.is_none() && state.in_their_day(member, now))
-                }
-                _ => false,
-            })
+        if !agreed.contains(&tie.who) || state.turned_away.contains(&tie.who) {
+            return Tie::Waits;
+        }
+        let Some(shown) = state.shown.iter().find(|shown| shown.proposal == hash && !shown.entry.is_empty()) else { return Tie::Waits };
+        let (Some(began), Some(now)) = (sealed(&shown.entry), sealed(&entry.hash())) else { return Tie::Waits };
+        let keeps = u64::from(tie.after_days.max(rules.removal_notice.unwrap_or(0))) + REMOVAL_KEEPS_DAYS;
+        if now < began.saturating_add(u64::from(tie.after_days) * DAY_MS) || !state.member(&tie.who).is_none_or(|member| member.kind == Kind::Person && member.away.is_none() && state.in_their_day(member, now)) {
+            Tie::Waits
+        } else if matches!(proposal.act, Act::Remove { .. }) && now > began.saturating_add(keeps * DAY_MS) {
+            Tie::Expired
+        } else {
+            Tie::Settled
+        }
     });
     let counted;
     let state = if tie.is_some() {
@@ -2761,7 +2778,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if next.shown.iter().filter(|have| have.by == by).count() >= MAX_SHOWN_EACH {
                 return Err(format!("You have {MAX_SHOWN_EACH} changes shown to the team that are not made yet, which is the most. Take one back first."));
             }
-            next.shown.push(Shown { proposal: shown, entry: entry.hash(), by: by.to_string(), removes: match &shows.act { Act::Remove { member } if rules.removal_notice.is_some() => Some(member.clone()), _ => None } });
+            next.shown.push(Shown { proposal: shown, entry: entry.hash(), by: by.to_string(), notice: rules.removal_notice.is_some() && matches!(shows.act, Act::Remove { .. }), removes: match &shows.act { Act::Remove { member } => Some(member.clone()), _ => None } });
         }
         Act::Object { proposal } => {
             if rules.objection == Objection::Said {
@@ -2852,7 +2869,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             // Notice of a removal does not keep: one shown long ago is shown again.
             // Where a tie over it is settled only later, it keeps from then.
-            let ready = rules.tie_breaker.as_ref().map_or(ready, |tie| ready.max(began.saturating_add(u64::from(tie.after_days) * DAY_MS)));
+            let ready = rules.tie_breaker.as_ref().filter(|_| state.tie == Some(Tie::Settled) && state.at_a_tie(&proposal.act, &agreed)).map_or(ready, |tie| ready.max(began.saturating_add(u64::from(tie.after_days) * DAY_MS)));
             if matches!(proposal.act, Act::Remove { .. }) && now > ready.saturating_add(REMOVAL_KEEPS_DAYS * DAY_MS) {
                 return Err(format!("This removal could be made for {REMOVAL_KEEPS_DAYS} days after its notice ended, and that time has passed. Show it again."));
             }

@@ -173,8 +173,10 @@
 //!   people who count for it, is made with that person's signature
 //!   ([`State::at_a_tie`]). Their own signature is never the whole of
 //!   the half. They settle nothing about themselves or an AI that
-//!   answers to them, nothing while away, suspended, past their day or
-//!   turned away from the team, no new version of the agreement, and
+//!   answers to them, nothing while away, suspended or past their day,
+//!   nothing once the team removed them or they left while suspended
+//!   (someone who simply left is still the person named), no new
+//!   version of the agreement, and
 //!   not ending the team. Everything else the agreement asks of a
 //!   change is asked the same. A removal shown only for this is not
 //!   notice of a removal.
