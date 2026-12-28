@@ -24,7 +24,7 @@
       "oneOf": [
         {
           "type": "object",
-          "description": "Someone joins, with one or more roles. A person signs it too: that is their acceptance. An AI never signs and has until (its end date). An AI is one of two kinds, and names exactly one of: answers_to (a person's own AI, helping in the team: that person, who signs, and it leaves when they do) or answers_to_role (the team's AI: whoever holds that role answers for it, one of them signs, it stays when they leave and does not act while nobody holds the role).",
+          "description": "Someone joins, with one or more roles. A person signs it too: that is their acceptance, and may have until (the day they are in the team until: a guest, a trial, a year's membership; kept longer by renew_member, ended by end_member once the day has come). An AI never signs and has until (its end date). An AI is one of two kinds, and names exactly one of: answers_to (a person's own AI, helping in the team: that person, who signs, and it leaves when they do) or answers_to_role (the team's AI: whoever holds that role answers for it, one of them signs, it stays when they leave and does not act while nobody holds the role).",
           "required": [
             "act",
             "member",
@@ -406,6 +406,53 @@
         },
         {
           "type": "object",
+          "description": "A person is in the team until another day, later than the one they have, or with no end day when until is left out. Counted as adding them is; the person it is about has no say.",
+          "required": [
+            "act",
+            "member",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "renew_member"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "until": {
+              "$ref": "#/$defs/time"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "The day a person is in the team until has come, by the network's time: they are in it no longer. Anyone in the team places it. Refused where nobody could then add members or change the agreement.",
+          "required": [
+            "act",
+            "member",
+            "agreement"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "end_member"
+            },
+            "member": {
+              "$ref": "#/$defs/identity"
+            },
+            "agreement": {
+              "$ref": "#/$defs/hash",
+              "description": "The version of the team's agreement this is made under. It is refused under any other."
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "The person an AI answers to, or someone who may change the agreement, gives it a later end date.",
           "required": [
             "act",
@@ -530,7 +577,7 @@
         },
         {
           "type": "object",
-          "description": "Whoever proposes a change shows it to the team: shows is the whole proposed change, one that adds someone, gives a role, changes the agreement, ends the team or signs for it. Where the team's agreement states an objection rule, the days a change must be shown for are measured from this entry, by the network's time. It needs nobody else's signature.",
+          "description": "Whoever proposes a change shows it to the team: shows is the whole proposed change, one that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it. Where the team's agreement states an objection rule, the days a change must be shown for are measured from this entry, by the network's time. It needs nobody else's signature.",
           "required": [
             "act",
             "shows"

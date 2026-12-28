@@ -148,6 +148,18 @@ pub enum Act {
     /// from its holder, once the time has ended by the network's time for
     /// this change. Anyone in the team places it; nothing is counted.
     EndTerm { member: String, role: String, agreement: String },
+    /// A person is in the team until another day, or with no end day.
+    /// It takes what adding them into their roles would take, and their
+    /// own signature counts for nothing in it. Where the agreement has
+    /// changes shown to the team first, this is one of them.
+    RenewMember { member: String, until: Option<u64>, agreement: String },
+    /// The day a person is in the team until has come, by the network's
+    /// time: they are in it no longer. Anyone in the team places it.
+    /// Placed at the same point as a change that keeps them longer, it
+    /// goes first, and they are invited again. It is refused while the
+    /// team could not go on without them: they stay until someone else
+    /// holds their role, or the team keeps them longer.
+    EndMember { member: String, agreement: String },
     /// Something the agreement says brings a later stage into force has
     /// happened: its date has come, or the people it names confirm it.
     /// `event` is the stage's name in the agreement.
@@ -230,6 +242,8 @@ impl Act {
             Act::RenewAi { .. } => "renew_ai",
             Act::RenewRole { .. } => "renew_role",
             Act::EndTerm { .. } => "end_term",
+            Act::RenewMember { .. } => "renew_member",
+            Act::EndMember { .. } => "end_member",
             Act::Happened { .. } => "happened",
             Act::ReplaceStart { .. } => "replace_start",
             Act::ReplaceCancel { .. } => "replace_cancel",
@@ -255,14 +269,14 @@ impl Act {
     /// act. A new version of the agreement that only takes powers away is
     /// left out where the change is applied.
     pub fn hands_out_trust(&self) -> bool {
-        matches!(self, Act::Add { .. } | Act::OpenLink { .. } | Act::GiveRole { .. } | Act::RenewRole { .. } | Act::ChangeAgreement { .. } | Act::EndTeam | Act::SignFor { .. })
+        matches!(self, Act::Add { .. } | Act::OpenLink { .. } | Act::GiveRole { .. } | Act::RenewRole { .. } | Act::RenewMember { .. } | Act::ChangeAgreement { .. } | Act::EndTeam | Act::SignFor { .. })
     }
 
     /// True for a change that takes trust away. When two changes are placed
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. })
     }
 }
 
@@ -424,6 +438,17 @@ impl Proposal {
             Act::RenewAi { ai, until, agreement } => {
                 act.insert("ai".into(), json!(ai));
                 act.insert("until".into(), json!(until));
+                act.insert("agreement".into(), json!(agreement));
+            }
+            Act::RenewMember { member, until, agreement } => {
+                act.insert("member".into(), json!(member));
+                if let Some(until) = until {
+                    act.insert("until".into(), json!(until));
+                }
+                act.insert("agreement".into(), json!(agreement));
+            }
+            Act::EndMember { member, agreement } => {
+                act.insert("member".into(), json!(member));
                 act.insert("agreement".into(), json!(agreement));
             }
             Act::RenewRole { member, role, agreement } | Act::EndTerm { member, role, agreement } => {
@@ -598,6 +623,15 @@ impl Proposal {
                 let member = did(c, "member", what)?;
                 if name == "standing_yes" { Act::StandingYes { member, power, until: whole(c, "until", what)?, since: hash_of(c, "since", what)? } } else { Act::EndStandingYes { member, power } }
             }
+            "renew_member" => {
+                let c = fields(&["member", "until", "agreement"])?;
+                let until = if c.contains_key("until") { Some(whole(c, "until", what)?) } else { None };
+                Act::RenewMember { member: did(c, "member", what)?, until, agreement: hash_of(c, "agreement", what)? }
+            }
+            "end_member" => {
+                let c = fields(&["member", "agreement"])?;
+                Act::EndMember { member: did(c, "member", what)?, agreement: hash_of(c, "agreement", what)? }
+            }
             "renew_ai" => {
                 let c = fields(&["ai", "until", "agreement"])?;
                 Act::RenewAi { ai: did(c, "ai", what)?, until: whole(c, "until", what)?, agreement: hash_of(c, "agreement", what)? }
@@ -628,12 +662,12 @@ impl Proposal {
             "open" => {
                 let shown = fields(&["shows"])?.get("shows").ok_or(format!("{what} shows nothing"))?;
                 // Said before reading it, so a showing inside a showing is never read down.
-                if !["add", "give_role", "change_agreement", "end_team", "sign_for"].contains(&shown["change"]["act"].as_str().unwrap_or("")) {
-                    return Err(format!("{what}: only a change that adds someone, gives a role, changes the agreement, ends the team or signs for it is shown to the team first"));
+                if !["add", "open_link", "give_role", "renew_role", "renew_member", "change_agreement", "end_team", "sign_for"].contains(&shown["change"]["act"].as_str().unwrap_or("")) {
+                    return Err(format!("{what}: only a change that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it is shown to the team first"));
                 }
                 let shows = Proposal::from_value(shown).map_err(|why| format!("{what} shows a change that does not read: {why}"))?;
                 if !shows.act.hands_out_trust() {
-                    return Err(format!("{what}: only a change that adds someone, gives a role, changes the agreement, ends the team or signs for it is shown to the team first"));
+                    return Err(format!("{what}: only a change that adds someone or keeps them longer, opens a link to join with, gives a role or keeps it longer, changes the agreement, ends the team or signs for it is shown to the team first"));
                 }
                 Act::Open { shows: Box::new(shows) }
             }

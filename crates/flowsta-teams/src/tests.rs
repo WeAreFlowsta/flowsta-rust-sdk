@@ -116,6 +116,8 @@ fn named(state: &State, act: Act) -> Act {
         Act::RenewAi { ai, until, agreement } if agreement.is_empty() => Act::RenewAi { ai, until, agreement: state.rules.hash.clone() },
         Act::RenewRole { member, role, agreement } if agreement.is_empty() => Act::RenewRole { member, role, agreement: state.rules.hash.clone() },
         Act::EndTerm { member, role, agreement } if agreement.is_empty() => Act::EndTerm { member, role, agreement: state.rules.hash.clone() },
+        Act::RenewMember { member, until, agreement } if agreement.is_empty() => Act::RenewMember { member, until, agreement: state.rules.hash.clone() },
+        Act::EndMember { member, agreement } if agreement.is_empty() => Act::EndMember { member, agreement: state.rules.hash.clone() },
         Act::ReplaceStart { who, takes, agreement } if agreement.is_empty() => Act::ReplaceStart { who, takes, agreement: state.rules.hash.clone() },
         Act::Ended { rule, agreement } if agreement.is_empty() => Act::Ended { rule, agreement: state.rules.hash.clone() },
         Act::AskAgain { rule, agreement } if agreement.is_empty() => Act::AskAgain { rule, agreement: state.rules.hash.clone() },
@@ -1940,7 +1942,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 29);
+    assert_eq!(kinds.len(), 31);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
@@ -2431,6 +2433,14 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     let approved = check(&[said(&DANA), said(&NED)]).unwrap();
     assert_eq!((approved.asker.clone(), approved.power.as_str(), approved.request.clone(), approved.emergency), (did(&BOT), PROD, "ab".repeat(32), false));
     assert_eq!({ let mut by = approved.by.clone(); by.sort(); by }, sorted(&[&DANA, &NED]));
+    // Someone past the day they are in the team until says yes to nothing, and their AI asks for nothing.
+    let past = |who: &[u8; 32]| {
+        let mut team = team.clone();
+        team.members.iter_mut().find(|m| m.did == did(who)).unwrap().until = Some(now - 1);
+        team
+    };
+    assert!(check_ask(&past(&NED), &ask, &[said(&DANA), said(&NED)], now, &NoRecords).unwrap_err().contains("1 of 2"));
+    assert!(check_ask(&past(&ERIN), &ask, &[said(&DANA), said(&NED)], now, &NoRecords).unwrap_err().contains("paused"));
     // Erin answers for the AI: one of the two yeses may be hers, not both of two that are needed with nobody else.
     assert!(check(&[said(&ERIN), said(&DANA)]).is_ok());
     assert!(check(&[said(&ERIN)]).unwrap_err().contains("1 of 2"));
@@ -4852,4 +4862,92 @@ fn a_role_can_have_at_least_and_at_most_so_many_holders() {
         assert!(refused(wrong.clone()).contains("must be"), "{wrong}");
     }
     assert_eq!(refused(json!({ "member": { "at_least": 1 }, "owner": { "at_most": 3 } })), "");
+}
+
+#[test]
+fn a_person_can_be_in_the_team_until_a_day() {
+    let (_, _, start) = team(&[&SAM, &DANA], &[], json!({}));
+    let day = T0 + 30 * DAY_MS;
+    let add = |who: &[u8; 32], until: Option<u64>| Act::Add { member: did(who), kind: Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until, agreement: String::new() };
+    let renew = |who: &[u8; 32], until: Option<u64>| Act::RenewMember { member: did(who), until, agreement: String::new() };
+    let end = |who: &[u8; 32]| Act::EndMember { member: did(who), agreement: String::new() };
+
+    // Added until a day, by the count for adding and their own acceptance.
+    assert!(go(&start, &change(&start, add(&ERIN, Some(T0 - 1)), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("has passed already"));
+    let joined = go(&start, &change(&start, add(&ERIN, Some(day)), &SAM, &[&SAM, &ERIN], &SAM)).expect("a guest joins");
+    assert_eq!(joined.member(&did(&ERIN)).unwrap().until, Some(day));
+    assert!(joined.membership(&did(&ERIN), day).is_some() && joined.membership(&did(&ERIN), day + 1).is_none(), "past the day they may do nothing");
+    // Written and read again, both new kinds of change are the same.
+    for act in [renew(&ERIN, Some(day + 1)), renew(&ERIN, None), end(&ERIN)] {
+        let proposal = change(&joined, act, &SAM, &[&SAM], &SAM).proposal;
+        assert_eq!(Proposal::from_value(&proposal.to_value()).expect("reads again"), proposal);
+    }
+
+    // The day has come only by the network's time, and then anyone in the team says so.
+    let ending = change(&joined, end(&ERIN), &DANA, &[&DANA], &DANA);
+    assert!(apply(&joined, &ending, &NoRecords, &|_| None).unwrap_err().contains("has not been found"));
+    assert!(apply(&joined, &ending, &NoRecords, &sealed_at(&[(ending.hash(), day)])).unwrap_err().contains("has not come"));
+    let ended = apply(&joined, &ending, &NoRecords, &sealed_at(&[(ending.hash(), day + 1)])).expect("the day has come");
+    assert!(ended.member(&did(&ERIN)).is_none() && !ended.turned_away.contains(&did(&ERIN)), "gone, and free to be invited again");
+    assert!(end(&ERIN).reduces_trust());
+    // Not of someone with no end day, or of nobody.
+    let no_day = change(&joined, end(&DANA), &SAM, &[&SAM], &SAM);
+    assert!(apply(&joined, &no_day, &NoRecords, &sealed_at(&[(no_day.hash(), day + 1)])).unwrap_err().contains("no end day"));
+
+    // Kept longer by the count for adding, with no say of their own; to a later day, or with no end day.
+    assert!(go(&joined, &change(&joined, renew(&ERIN, Some(day)), &SAM, &[&SAM], &SAM)).unwrap_err().contains("not later"));
+    assert!(go(&joined, &change(&joined, renew(&ERIN, Some(day + DAY_MS)), &ERIN, &[&ERIN], &ERIN)).is_err(), "nobody keeps themselves in");
+    let longer = go(&joined, &change(&joined, renew(&ERIN, Some(day + DAY_MS)), &SAM, &[&SAM], &SAM)).expect("kept longer");
+    assert_eq!(longer.member(&did(&ERIN)).unwrap().until, Some(day + DAY_MS));
+    let late = change(&longer, end(&ERIN), &DANA, &[&DANA], &DANA);
+    assert!(apply(&longer, &late, &NoRecords, &sealed_at(&[(late.hash(), day + 1)])).unwrap_err().contains("has not come"));
+    let stays = go(&longer, &change(&longer, renew(&ERIN, None), &SAM, &[&SAM], &SAM)).expect("with no end day");
+    assert_eq!(stays.member(&did(&ERIN)).unwrap().until, None);
+    assert!(go(&stays, &change(&stays, renew(&ERIN, Some(day * 2)), &SAM, &[&SAM], &SAM)).unwrap_err().contains("no end day already"));
+    assert!(go(&joined, &change(&joined, renew(&DANA, None), &SAM, &[&SAM], &SAM)).unwrap_err().contains("no end day already"));
+
+    // Their going puts the team's asks again, as any leaving does.
+    assert_eq!(ended.asks_from, ending.hash());
+
+    // Their own AI does nothing once their day has passed, and goes when they do.
+    let helped = go(&joined, &change(&joined, add_ai(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).expect("their AI joins");
+    assert!(!helped.membership(&did(&BOT), day).unwrap().may.is_empty());
+    assert!(helped.membership(&did(&BOT), day + 1).unwrap().may.is_empty(), "nobody in the team answers for it now");
+    let over = change(&helped, end(&ERIN), &DANA, &[&DANA], &DANA);
+    assert!(apply(&helped, &over, &NoRecords, &sealed_at(&[(over.hash(), day + 1)])).unwrap().member(&did(&BOT)).is_none());
+
+    // In a role that helps run the team, keeping them longer takes what giving that role takes.
+    let (_, _, counted) = team(&[&SAM, &DANA], &[], json!({ "needed": { "give_role": 2 } }));
+    let owner = Act::Add { member: did(&ERIN), kind: Kind::Person, roles: vec!["owner".into()], answers_to: None, answers_to_role: None, until: Some(day), agreement: String::new() };
+    let seated = go(&counted, &change(&counted, owner, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).expect("seated by two");
+    assert!(go(&seated, &change(&seated, renew(&ERIN, None), &SAM, &[&SAM], &SAM)).unwrap_err().contains("counted as giving it is"));
+    assert!(go(&seated, &change(&seated, renew(&ERIN, None), &SAM, &[&SAM, &ERIN], &SAM)).is_err(), "their own signature counts for nothing");
+    assert!(go(&seated, &change(&seated, renew(&ERIN, None), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
+
+    // Where changes are shown to the team first, keeping someone longer is one of them.
+    let (_, _, careful) = team(&[&SAM, &DANA], &[&NED], json!({ "objection": { "notice_days": 2, "holds_days": 7 } }));
+    let guest = placed(&careful, &change(&careful, add(&ERIN, Some(day)), &SAM, &[&SAM], &SAM).proposal, &[&SAM, &DANA, &NED, &ERIN], &SAM);
+    let with_guest = go(&careful, &guest).expect("everyone signed");
+    let keep = change(&with_guest, renew(&ERIN, None), &SAM, &[&SAM, &DANA], &SAM);
+    assert!(renew(&ERIN, None).hands_out_trust());
+    assert!(go(&with_guest, &keep).unwrap_err().contains("has not been shown"));
+    let shows = open(&with_guest, &keep.proposal, &SAM);
+    assert_eq!(Proposal::from_value(&shows.proposal.to_value()).expect("a showing of it reads"), shows.proposal);
+    assert!(go(&with_guest, &shows).is_ok());
+
+    // A team that could not go on without them keeps them, and says what to do.
+    let (_, _, small) = team(&[&SAM], &[], json!({}));
+    let second = Act::Add { member: did(&ERIN), kind: Kind::Person, roles: vec!["owner".into()], answers_to: None, answers_to_role: None, until: Some(day), agreement: String::new() };
+    let pair = go(&small, &change(&small, second, &SAM, &[&SAM, &ERIN], &SAM)).expect("a second owner until a day");
+    let alone = go(&pair, &change(&pair, Act::Leave, &SAM, &[&SAM], &SAM)).expect("the first owner leaves");
+    let last = change(&alone, end(&ERIN), &ERIN, &[&ERIN], &ERIN);
+    assert!(apply(&alone, &last, &NoRecords, &sealed_at(&[(last.hash(), day + 1)])).unwrap_err().contains("so they stay"));
+    assert!(!alone.goes_on_without(&did(&ERIN)) && joined.goes_on_without(&did(&ERIN)));
+    assert!(alone.membership(&did(&ERIN), day + 1).is_some(), "kept by the history, they can still act to mend the team");
+
+    // Nobody with an end day is named to take over from someone.
+    let (_, _, others) = team(&[&SAM, &DANA], &[], json!({}));
+    let visiting = go(&others, &change(&others, add(&ERIN, Some(day)), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    let takeover = change(&visiting, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
+    assert!(go(&visiting, &takeover).unwrap_err().contains("in the team until a day"));
 }
