@@ -4390,6 +4390,21 @@ fn neither_of_a_pair_removes_the_other_alone() {
     assert!(go(&start, &change(&start, remove(&SAM), &DANA, &[&DANA], &DANA)).unwrap_err().contains("Neither removes the other alone"));
     // The member is not one of the pair: removed as before.
     assert!(go(&start, &change(&start, remove(&ERIN), &SAM, &[&SAM, &DANA], &SAM)).is_ok());
+    let stands = start.progress(&remove(&DANA), &[did(&SAM)]);
+    assert_eq!((stands.have, stands.needed, stands.could_sign.len()), (0, 0, 0), "nobody can sign it");
+    // Nor by taking the other's role first: Dana is given a second role, and her owner's role is not taken without her.
+    let two_roles = go(&start, &change(&start, give(&DANA, "member"), &SAM, &[&SAM], &SAM)).unwrap();
+    let take = Act::TakeRole { member: did(&DANA), role: "owner".into() };
+    assert!(go(&two_roles, &change(&two_roles, take.clone(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("leave it to the other alone"));
+    assert!(go(&two_roles, &change(&two_roles, take.clone(), &SAM, &[&SAM, &DANA], &SAM)).is_ok(), "with her signature it is taken");
+    assert!(go(&two_roles, &change(&two_roles, take, &DANA, &[&DANA], &DANA)).is_ok(), "she gives it up herself");
+    // Someone above the person removes them as before: an owner and one member who may remove.
+    {
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+        document["blocks"][1]["custom"]["roles"]["member"] = json!(["remove_member", "read", "contribute"]);
+        let state = found(&document, &signed(&document, &[&SAM, &ERIN]), &NoRecords).unwrap();
+        assert!(go(&state, &change(&state, remove(&ERIN), &SAM, &[&SAM], &SAM)).is_ok());
+    }
     // One of them can still leave.
     assert!(go(&start, &change(&start, Act::Leave, &DANA, &[&DANA], &DANA)).is_ok());
     // With a third owner it is no pair: the two others remove one.

@@ -1233,6 +1233,10 @@ impl State {
                 }
             }
         }
+        // Of a pair, neither removes the other alone: nobody can sign it.
+        if matches!(act, Act::Remove { member } if self.one_of_a_pair(member)) {
+            return Progress { have: 0, needed: 0, could_sign: Vec::new(), must_sign: Vec::new(), one_must_sign: Vec::new(), steps: Vec::new() };
+        }
         let mut steps = self.step_progress(act, agreed);
         let (mut have, mut needed, mut could_sign) = match self.ask(act).filter(|_| !self.alone(act, agreed)) {
             Some(ask) => self.count(&ask, agreed),
@@ -1334,17 +1338,19 @@ impl State {
     /// True when removing this person would be one person's act against
     /// the only other who could do the same to them: of everyone whose
     /// signature counts for it, the person is one and exactly one other
-    /// is left. Every other decision of such a pair takes both, so this
-    /// one is not left to whoever moves first. Replacing someone who
-    /// cannot act is not refused by this: it waits, and the person can
+    /// is left, and each of the two could do it to the other (someone
+    /// above the person removes them as before). This one is not left
+    /// to whoever moves first. Taking a role from the person so that
+    /// they stop being one of the pair is refused with it. Replacing
+    /// someone who cannot act is not: it waits, and the person can
     /// cancel it.
     fn one_of_a_pair(&self, member: &str) -> bool {
         let act = Act::Remove { member: member.to_string() };
-        let Some(ask) = self.ask(&act) else { return false };
+        let (Some(ask), Some(target)) = (self.ask(&act), self.member(member)) else { return false };
         match ask.needed {
             HowMany::One(_) => {
                 let counted: Vec<&Member> = self.holders(ask.may).into_iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).collect();
-                counted.len() == 2 && counted.iter().any(|m| m.did == member)
+                counted.len() == 2 && counted.iter().any(|m| m.did == member) && counted.iter().all(|m| self.rules.covered(&m.roles, &target.roles))
             }
             HowMany::Steps(path) => {
                 let mut others: Vec<&str> = Vec::new();
@@ -1358,7 +1364,7 @@ impl State {
                         }
                     }
                 }
-                inside && others.len() == 1
+                inside && others.len() == 1 && self.member(others[0]).is_some_and(|other| self.rules.covered(&other.roles, &target.roles) && self.rules.covered(&target.roles, &other.roles))
             }
         }
     }
@@ -1371,7 +1377,8 @@ impl State {
     }
 }
 
-const ONE_OF_A_PAIR: &str = "Two people can remove someone here, and this is one of them. Neither removes the other alone: one of them leaves, a role is taken first, or the team is ended.";
+const ONE_OF_A_PAIR: &str = "Two people can remove someone here, and this is one of them. Neither removes the other alone: one of them leaves, or the team is ended.";
+const PAIR_ROLE: &str = "Two people can remove someone here, and this is one of them. Taking this role from them would leave it to the other alone. They give it up themselves, or sign this too.";
 const NOBODY_YET: &str = "The team's agreement names nobody to take over yet. Change the agreement to say who does: the others, counted as removing someone is, or a person named.";
 const NOBODY_YET_FOR_ONE: &str = "The team's agreement names nobody to take over when someone who may change it cannot act. That is an answer only while one person may. Change the agreement to say who takes over first: the others, counted as removing someone is, or a person named.";
 const KEEPS_COPIES_ONLY: &str = "A computer that keeps copies for the team holds no role, answers to nobody and has no end date.";
@@ -1683,6 +1690,11 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             let held: Vec<String> = target.roles.iter().filter(|have| *have != role).cloned().collect();
             if let Some(changed) = next.members.iter_mut().find(|m| m.did == *member) {
                 changed.roles = held.clone();
+            }
+            // Of a pair, neither removes the other alone, and neither
+            // gets there by taking the other's role first.
+            if by != member && !agreed.contains(member) && state.one_of_a_pair(member) && !next.one_of_a_pair(member) {
+                return Err(PAIR_ROLE.into());
             }
             // Their own AIs never hold more than they do.
             let lowered: Vec<String> = next.members.iter().filter(|m| m.answers_to.as_deref() == Some(member.as_str()) && !rules.covered(&m.roles, &held)).map(|m| m.did.clone()).collect();
