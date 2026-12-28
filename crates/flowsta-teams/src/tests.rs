@@ -4503,6 +4503,7 @@ fn when_nobody_who_runs_a_team_is_left_the_rest_name_who_takes_over_where_the_ag
     // Three quarters of the four others: three. Sam's own signature is not one of theirs.
     let stands = start.progress(&Act::ReplaceStart { who: did(&SAM), takes: Some(did(&DANA)), agreement: start.rules.hash.clone() }, &[did(&DANA)]);
     assert_eq!((stands.have, stands.needed), (1, 3));
+    assert!(start.rest_decides(&did(&SAM)) && !start.rest_decides(&did(&DANA)));
     assert!(go(&start, &begin(&start, Some(&DANA), &[&DANA, &ERIN])).unwrap_err().contains("2 of 3"));
     assert!(go(&start, &begin(&start, Some(&DANA), &[&DANA, &SAM, &ERIN])).unwrap_err().contains("2 of 3"));
     // They say who takes over.

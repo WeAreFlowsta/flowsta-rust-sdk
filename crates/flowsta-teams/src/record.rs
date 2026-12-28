@@ -1089,6 +1089,13 @@ impl State {
         })
     }
 
+    /// True when marking this person away falls to the rest of the
+    /// team, who name the person to take over: a page asks for that
+    /// person before the change is proposed.
+    pub fn rest_decides(&self, who: &str) -> bool {
+        self.rest_steps_in(who).is_some()
+    }
+
     /// Where the agreement lets the rest of the team name who takes
     /// over, and this person is the only one taking part who runs it:
     /// the share it takes and the number of the last change the person
