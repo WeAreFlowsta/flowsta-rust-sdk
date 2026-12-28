@@ -1772,9 +1772,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("The team's agreement changed since you read it. Open the link again, so you read the agreement as it is now.".into());
             }
             let Some(role) = &rules.join_open else { return Err(NOT_OPEN.into()) };
-            if placer != by {
-                return Err("A person who joins through a link places their own joining.".into());
-            }
+            // Placed by the person themselves or carried in by a person
+            // in the team (the check above): either way it is theirs,
+            // proposed and signed by them and named by the link's signature.
             if format::did_key(by).is_none() {
                 return Err("The one to add is not a Flowsta identity.".into());
             }
@@ -1807,7 +1807,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if hex::decode_to_slice(key, &mut link_key).is_err() || hex::decode_to_slice(signed, &mut link_signed).is_err() || !flowsta_certificates::signed_by(&link_key, &link_signed, join_text(&state.team, key, by, agreement).as_bytes()) {
                 return Err("This joining is not signed by the team's link.".into());
             }
-            next.members.push(Member { did: by.to_string(), kind: Kind::ByLink, roles: vec![role.clone()], answers_to: None, answers_to_role: None, until: None, paused: None, since: entry.number, away: None, last: entry.number });
+            next.members.push(Member { did: by.to_string(), kind: Kind::ByLink, roles: vec![role.clone()], answers_to: None, answers_to_role: None, until: None, paused: None, since: entry.number, away: None, last: if placer == by { entry.number } else { 0 } });
             // A link lets in so many people in all, then it has ended: the team opens another by its count.
             if let Some(link) = next.links.iter_mut().find(|link| link.key == *key) {
                 link.joined += 1;

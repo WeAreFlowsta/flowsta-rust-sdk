@@ -4630,11 +4630,17 @@ fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_
     other_key.signatures = vec![sign(&NED, &sign_text(&opened.team, &hash, &did(&NED), other_key.proposal.at + 1), other_key.proposal.at + 1)];
     other_key.placed = sign(&NED, &place_text(&opened.team, &hash, &opened.head, 2, &did(&NED), other_key.proposal.at + 2), other_key.proposal.at + 2);
     assert!(enter(&opened, &other_key).unwrap_err().contains("not signed by the team's link"));
-    // Nobody places another person's joining.
+    // A person in the team may carry someone's joining into the history.
     let mut carried = join(&opened, &LINK, &NED);
     let hash = carried.proposal.hash();
     carried.placed = sign(&ERIN, &place_text(&opened.team, &hash, &opened.head, 2, &did(&ERIN), carried.proposal.at + 2), carried.proposal.at + 2);
-    assert!(enter(&opened, &carried).is_err());
+    let carried_in = enter(&opened, &carried).unwrap();
+    assert!(carried_in.member(&did(&NED)).is_some_and(|ned| ned.kind == Kind::ByLink && ned.last == 0), "a person in the team carries it in; it is still Ned's own joining");
+    // Someone outside the team carries nobody's joining in.
+    let mut by_a_stranger = join(&opened, &LINK, &NED);
+    let hash = by_a_stranger.proposal.hash();
+    by_a_stranger.placed = sign(&MIA, &place_text(&opened.team, &hash, &opened.head, 2, &did(&MIA), by_a_stranger.proposal.at + 2), by_a_stranger.proposal.at + 2);
+    assert!(enter(&opened, &by_a_stranger).unwrap_err().contains("not a person in the team"));
     // Without the network's time for it, a joining waits.
     assert!(go(&opened, &join(&opened, &LINK, &NED)).unwrap_err().contains("network's time"));
     // Past its time by the network's time for the joining, the link lets nobody in.

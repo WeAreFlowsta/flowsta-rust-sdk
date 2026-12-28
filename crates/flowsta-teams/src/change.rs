@@ -94,8 +94,9 @@ pub enum Act {
     /// A link stops: nobody joins through it from here on. One person
     /// who may add or remove members places it; nothing is counted.
     EndLink { key: String },
-    /// A person who has a link the team opened joins, proposed, signed
-    /// and placed by themselves. `signed` is the link key's signature
+    /// A person who has a link the team opened joins: proposed and
+    /// signed by themselves, and placed by them or carried into the
+    /// history by a person in the team. `signed` is the link key's signature
     /// over [`join_text`] (128 characters, 0-9 and a-f), which names
     /// them and the version of the agreement they read.
     Join { key: String, signed: String, agreement: String },
