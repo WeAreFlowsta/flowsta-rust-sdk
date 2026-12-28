@@ -225,7 +225,9 @@ pub struct Shown {
     pub entry: String,
     /// Who proposed it and showed it.
     pub by: String,
-    /// For a removal the agreement gives notice of: the person it removes.
+    /// For a removal the agreement gives notice of: the person it
+    /// removes. Such a showing stays here after the time it can be made
+    /// in has passed ([`REMOVAL_KEEPS_DAYS`]): a caller with a clock compares.
     pub removes: Option<String>,
 }
 
@@ -2644,6 +2646,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 if state.one_of_a_pair(member) {
                     return Err(ONE_OF_A_PAIR.into());
                 }
+                // One at a time from each person: no row of notices kept ready.
+                if state.shown.iter().any(|have| have.by == by && have.removes.as_deref() == Some(member.as_str()) && have.proposal != shows.hash()) {
+                    return Err("You have shown the team a removal of this person already. Take that one back, or show it again.".into());
+                }
             }
             let shown = shows.hash();
             // Alone in the team there is nobody to show it to, and a change
@@ -2754,7 +2760,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             // Notice of a removal does not keep: one shown long ago is shown again.
             if matches!(proposal.act, Act::Remove { .. }) && now > ready.saturating_add(REMOVAL_KEEPS_DAYS * DAY_MS) {
-                return Err(format!("This removal was shown to the team more than {REMOVAL_KEEPS_DAYS} days before it could be made. Show it again."));
+                return Err(format!("This removal could be made for {REMOVAL_KEEPS_DAYS} days after its notice ended, and that time has passed. Show it again."));
             }
         }
     }
