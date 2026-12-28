@@ -379,6 +379,20 @@ pub struct Term {
     pub lapses: bool,
 }
 
+/// How many hold a role (`roles.custom.holders`): at least so many, at
+/// most so many, or both. A change that would put more in the role than
+/// its most is refused; so is one by which the team takes the role from
+/// someone, or removes them, and leaves fewer than its least. Someone
+/// leaving, and a term that ends, are never held up by it: the role is
+/// then short until it is given again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holders {
+    pub at_least: Option<u32>,
+    pub at_most: Option<u32>,
+}
+
+const HOLDERS_SHAPE: &str = "{\"<a role>\": {\"at_least\": 1 to 500, \"at_most\": 1 to 500}}, either number or both, the least no more than the most";
+
 /// The most rules of one agreement that carry a life of their own.
 pub const MAX_LIFE: usize = 8;
 /// What stands for the agreement as a whole where a rule is named.
@@ -531,6 +545,8 @@ pub struct Rules {
     /// The roles held for a time, sorted by role. A role not listed is
     /// held until it is taken away.
     pub terms: Vec<(String, Term)>,
+    /// How many hold each role that states it, sorted by role.
+    pub holders: Vec<(String, Holders)>,
     /// The roles whose holders let in a person who asks to join through
     /// a link, sorted (`who_may.custom.join`). `None` when the agreement
     /// names nobody for it: a program may then show an ask to whoever
@@ -647,6 +663,11 @@ impl Rules {
     /// same as on leaving unless the agreement says otherwise.
     pub fn on_removal(&self) -> (Added, Rights) {
         self.removed.unwrap_or((self.added, self.received))
+    }
+
+    /// How many hold this role, where the agreement states it.
+    pub fn holders(&self, role: &str) -> Option<Holders> {
+        self.holders.iter().find(|(name, _)| name == role).map(|(_, holders)| *holders)
     }
 
     /// The time this role is held for, where the agreement states one.
@@ -838,6 +859,7 @@ impl Rules {
             && self.paths == new.paths
             // A term added, lengthened, shortened or taken out is not only taking powers away.
             && self.terms == new.terms
+            && self.holders == new.holders
             // Nor is a day a rule ends on, or how many asking has the
             // agreement looked at again, added, moved or taken out.
             && self.life == new.life
@@ -1173,6 +1195,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut join_written: Option<(Value, String)> = None;
     let mut life_written: Option<(Value, String)> = None;
     let mut terms: Vec<(String, Term)> = Vec::new();
+    let mut holders_written: Option<(Value, String)> = None;
+    let mut holders: Vec<(String, Holders)> = Vec::new();
     let mut later_written: Option<(Value, String)> = None;
     let mut hows: Vec<(String, String, How)> = Vec::new();
     let mut says: Vec<(String, String)> = Vec::new();
@@ -1207,7 +1231,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 let at = format!("{at}.custom");
                 match kind {
                     "roles" => {
-                        only(custom, &at, &["roles", "open_to_ais", "says", "is", "terms"], &mut problems);
+                        only(custom, &at, &["roles", "open_to_ais", "says", "is", "terms", "holders"], &mut problems);
+                        if let Some(stated) = custom.get("holders") {
+                            holders_written = Some((stated.clone(), format!("{at}.holders")));
+                        }
                         if let Some(stated) = custom.get("terms") {
                             terms_written = Some((stated.clone(), format!("{at}.terms")));
                         }
@@ -1563,6 +1590,35 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     }
     terms.sort_by(|a, b| a.0.cmp(&b.0));
 
+    // How many hold a role, read once every role is known.
+    if let Some((stated, at)) = &holders_written {
+        match stated.as_object() {
+            None => say(&mut problems, at, format!("must be an object: {HOLDERS_SHAPE}.")),
+            Some(by_role) => {
+                for (role, stated) in by_role {
+                    let at = format!("{at}.{role}");
+                    if !roles.iter().any(|(name, _)| name == role) {
+                        say(&mut problems, &at, "names a role the agreement does not have.");
+                        continue;
+                    }
+                    let number = |key: &str| match stated.get(key) {
+                        None => Some(None),
+                        Some(n) => n.as_u64().filter(|n| (1..=MAX_MEMBERS as u64).contains(n)).map(|n| Some(n as u32)),
+                    };
+                    let read = stated.as_object().filter(|stated| !stated.is_empty() && stated.keys().all(|key| ["at_least", "at_most"].contains(&key.as_str()))).and_then(|_| {
+                        let (at_least, at_most) = (number("at_least")?, number("at_most")?);
+                        (!matches!((at_least, at_most), (Some(least), Some(most)) if least > most)).then_some(Holders { at_least, at_most })
+                    });
+                    match read {
+                        None => say(&mut problems, &at, format!("must be {HOLDERS_SHAPE}.")),
+                        Some(read) => holders.push((role.clone(), read)),
+                    }
+                }
+            }
+        }
+    }
+    holders.sort_by(|a, b| a.0.cmp(&b.0));
+
     // Who lets in a person who asks through a link, read once every role
     // is known: each role named is one the agreement has, and one that
     // may add members, so the rule gives nobody a power they lack.
@@ -1821,6 +1877,13 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
             }
         }
     }
+    // Nobody starts a team with more in a role than it holds.
+    for (role, stated) in &holders {
+        let starting = founders.iter().filter(|(_, held)| held.contains(role)).count();
+        if stated.at_most.is_some_and(|most| starting > most as usize) {
+            say(&mut problems, format!("{}.{role}", holders_written.as_ref().map(|(_, at)| at.as_str()).unwrap_or("roles.custom.holders")), format!("allows at most {} to hold the role, and {starting} start the team with it.", stated.at_most.unwrap_or_default()));
+        }
+    }
     if founders.len() > MAX_MEMBERS {
         say(&mut problems, "the parties block", format!("names more than {MAX_MEMBERS} people."));
     }
@@ -1863,7 +1926,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -2168,6 +2231,19 @@ impl Rules {
                 Value::Object(out)
             };
             roles_custom.insert("terms".into(), Value::Object(self.terms.iter().map(|(role, term)| (role.clone(), written(term))).collect()));
+        }
+        if !self.holders.is_empty() {
+            let written = |holders: &Holders| {
+                let mut out = Map::new();
+                if let Some(least) = holders.at_least {
+                    out.insert("at_least".into(), Value::from(least));
+                }
+                if let Some(most) = holders.at_most {
+                    out.insert("at_most".into(), Value::from(most));
+                }
+                Value::Object(out)
+            };
+            roles_custom.insert("holders".into(), Value::Object(self.holders.iter().map(|(role, holders)| (role.clone(), written(holders))).collect()));
         }
         if !self.says.is_empty() {
             roles_custom.insert("says".into(), Value::Object(self.says.iter().map(|(power, words)| (power.clone(), Value::from(words.as_str()))).collect()));

@@ -203,6 +203,27 @@
             "maxLength": 200
           }
         },
+        "holders": {
+          "type": "object",
+          "description": "How many hold a role, by role name: at least so many, at most so many, or both (the least no more than the most). A change that would put more in the role than its most is refused; so is one by which the team takes the role from someone, or removes them, and leaves fewer than its least. Someone leaving and a term that ends are not held up by it.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "at_least": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500
+              },
+              "at_most": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500
+              }
+            }
+          }
+        },
         "terms": {
           "type": "object",
           "description": "Roles held for a time, by role name. When the time has ended the holder keeps the role, marked as ended, until it is given again or renewed (renew_role); with at_end \"lapses\" it is taken from them by an end_term change instead, unless it is the only role they hold: then they keep it, marked as ended. A term in days is counted from the network's time for the change that gave the role, and for a role held since the team was founded from the network's time for the founding agreement. A new version or a stage that states another term for a role starts it again for everyone who holds the role; a stage that states no terms has none.",

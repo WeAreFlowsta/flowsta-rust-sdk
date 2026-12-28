@@ -4748,3 +4748,74 @@ fn people_who_came_in_through_a_link_do_not_name_who_takes_over() {
     expected.sort();
     assert_eq!((stands.needed, could), (3, expected));
 }
+
+#[test]
+fn a_role_can_have_at_least_and_at_most_so_many_holders() {
+    let with = |owners: &[&[u8; 32]], members: &[&[u8; 32]], holders: Value| {
+        let mut document = agreement(owners, members, json!({}));
+        document["blocks"][1]["custom"]["holders"] = holders;
+        let records = signed(&document, &[owners, members].concat());
+        found(&document, &records, &NoRecords).map(|state| (document, state))
+    };
+    let add = |who: &[u8; 32], role: &str| Act::Add { member: did(who), kind: Kind::Person, roles: vec![role.into()], answers_to: None, answers_to_role: None, until: None, agreement: String::new() };
+    let give = |who: &[u8; 32], role: &str| Act::GiveRole { member: did(who), role: role.into(), agreement: String::new() };
+    let take = |who: &[u8; 32], role: &str| Act::TakeRole { member: did(who), role: role.into() };
+    let remove = |who: &[u8; 32]| Act::Remove { member: did(who) };
+
+    let (document, start) = with(&[&SAM, &NED], &[&DANA], json!({ "owner": { "at_least": 2, "at_most": 2 }, "member": { "at_most": 2 } })).expect("the team is founded");
+    assert_eq!(start.rules.holders("owner"), Some(Holders { at_least: Some(2), at_most: Some(2) }));
+    assert_eq!(start.rules.holders("member"), Some(Holders { at_least: None, at_most: Some(2) }));
+    assert_eq!((start.held_by("owner"), start.held_by("member")), (2, 1));
+    assert!(start.short_roles().is_empty());
+    // Written out and read again, it is the same.
+    {
+        let mut again = document.clone();
+        for (at, block) in start.rules.blocks(&|_, _| "As set out here.".into()).into_iter().enumerate() {
+            again["blocks"][at + 1] = block;
+        }
+        assert_eq!(crate::rules::rules(&again).expect("reads again").0.holders, start.rules.holders);
+    }
+
+    // A third owner is one too many, by giving the role or by adding someone with it.
+    let full = go(&start, &change(&start, give(&DANA, "owner"), &SAM, &[&SAM, &NED], &SAM)).unwrap_err();
+    assert!(full.contains("At most 2 hold the role owner"), "{full}");
+    let full = go(&start, &change(&start, add(&ERIN, "owner"), &SAM, &[&SAM, &NED, &ERIN], &SAM)).unwrap_err();
+    assert!(full.contains("At most 2 hold the role owner"), "{full}");
+    // The team takes the role from nobody, and removes nobody, below its least.
+    let both = go(&start, &change(&start, give(&NED, "member"), &SAM, &[&SAM], &SAM)).expect("an owner is a member too");
+    let short = go(&both, &change(&both, take(&NED, "owner"), &SAM, &[&SAM, &NED], &SAM)).unwrap_err();
+    assert!(short.contains("At least 2 hold the role owner"), "{short}");
+    let (_, three) = with(&[&SAM, &NED, &ERIN], &[], json!({ "owner": { "at_least": 3 } })).expect("three owners");
+    let short = go(&three, &change(&three, remove(&NED), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err();
+    assert!(short.contains("At least 3 hold the role owner"), "{short}");
+    // A second member fits, a third does not.
+    let two = go(&start, &change(&start, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).expect("a second member");
+    assert_eq!(two.held_by("member"), 2);
+    let third: [u8; 32] = [9; 32];
+    let full = go(&two, &change(&two, add(&third, "member"), &SAM, &[&SAM, &third], &SAM)).unwrap_err();
+    assert!(full.contains("At most 2 hold the role member"), "{full}");
+    // Someone leaving is held up by nothing: the role is short until it is given again.
+    let left = go(&two, &change(&two, Act::Leave, &NED, &[&NED], &NED)).expect("anyone may leave");
+    assert_eq!(left.short_roles(), vec![("owner".to_string(), 1)]);
+    // Short already, it is made no worse by the team, and filled again by its count.
+    let filled = go(&left, &change(&left, give(&DANA, "owner"), &SAM, &[&SAM], &SAM)).expect("the role is given again");
+    assert!(filled.short_roles().is_empty() && filled.held_by("owner") == 2);
+
+    // Nobody starts a team with more in a role than it holds; fewer is a team still filling its roles.
+    let over = with(&[&SAM, &NED], &[], json!({ "owner": { "at_most": 1 } })).unwrap_err();
+    assert!(over.contains("at most 1") && over.contains("2 start the team"), "{over}");
+    let (_, few) = with(&[&SAM], &[&DANA], json!({ "owner": { "at_least": 3 } })).expect("a team may start short");
+    assert_eq!(few.short_roles(), vec![("owner".to_string(), 2)]);
+
+    // What does not read, each said in words.
+    let refused = |holders: Value| {
+        let mut document = agreement(&[&SAM], &[&DANA], json!({}));
+        document["blocks"][1]["custom"]["holders"] = holders;
+        crate::rules::rules(&document).err().map(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+    };
+    assert!(refused(json!({ "treasurer": { "at_most": 1 } })).contains("names a role the agreement does not have"));
+    for wrong in [json!({ "member": {} }), json!({ "member": { "at_most": 0 } }), json!({ "member": { "at_least": 501 } }), json!({ "member": { "at_least": 3, "at_most": 2 } }), json!({ "member": { "about": 2 } }), json!({ "member": 2 }), json!([])] {
+        assert!(refused(wrong.clone()).contains("must be"), "{wrong}");
+    }
+    assert_eq!(refused(json!({ "member": { "at_least": 1 }, "owner": { "at_most": 3 } })), "");
+}

@@ -700,6 +700,17 @@ impl State {
         (next.can_go_on() && next.someone_may_change() && !(next.rules.if_someone_cannot_act == IfSomeoneCannotAct::NobodyYet && more_than_one)).then_some(next)
     }
 
+    /// How many hold a role now: people, AIs and those who came in
+    /// through a link, not someone who only keeps copies.
+    pub fn held_by(&self, role: &str) -> usize {
+        self.members.iter().filter(|member| member.kind != Kind::Keeper && member.roles.iter().any(|held| held == role)).count()
+    }
+
+    /// The roles short of their least, each with how many more it needs.
+    pub fn short_roles(&self) -> Vec<(String, u32)> {
+        self.rules.holders.iter().filter_map(|(role, holders)| holders.at_least.map(|least| (role.clone(), least.saturating_sub(self.held_by(role) as u32)))).filter(|(_, more)| *more > 0).collect()
+    }
+
     /// Brings into force the furthest stage still to come that waits on
     /// the team's size and has it: a team that already has the people
     /// for two stages goes straight to the later one. One the team could
@@ -2551,6 +2562,20 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     next.note_held(Some(&state.rules), &at);
     next.drop_ended_waits();
     next.drop_ended_shows();
+    // How many hold a role: no change puts more in it than its most,
+    // and the team takes it from nobody, and removes nobody, below its
+    // least. Someone leaving and a term that ends are held up by
+    // nothing; a role already over or short is not made worse.
+    let by_themselves = matches!(proposal.act, Act::Leave | Act::EndTerm { .. });
+    for (role, holders) in &next.rules.holders {
+        let (before, after) = (state.held_by(role), next.held_by(role));
+        if holders.at_most.is_some_and(|most| after > most as usize && after > before) {
+            return Err(format!("At most {} hold the role {role}. Take it from someone first.", holders.at_most.unwrap_or_default()));
+        }
+        if !by_themselves && holders.at_least.is_some_and(|least| after < least as usize && after < before) {
+            return Err(format!("At least {} hold the role {role}. Give it to someone else first.", holders.at_least.unwrap_or_default()));
+        }
+    }
     Ok(next)
 }
 
