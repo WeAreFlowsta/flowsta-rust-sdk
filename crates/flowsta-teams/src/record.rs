@@ -200,6 +200,11 @@ pub struct State {
     done: Vec<String>,
     /// Proposals taken back, each with who took it back.
     taken_back: Vec<(String, String)>,
+    /// Where the agreement says the team ends once it has fewer people
+    /// than a number for some days, and it has fewer now: the hash of
+    /// the change since which it has, whose network time the days are
+    /// counted from. `None` while it has enough.
+    pub below_since: Option<String>,
     /// Set only while one change is being applied, where it is of a
     /// kind the agreement's tie-breaker settles: true once they signed
     /// it and it has been shown for the days that takes. Never set on a
@@ -309,6 +314,12 @@ pub struct Membership {
 }
 
 impl State {
+    /// How many people are in the team, as a person or through a link,
+    /// away or not.
+    pub fn people(&self) -> usize {
+        self.members.iter().filter(|member| matches!(member.kind, Kind::Person | Kind::ByLink)).count()
+    }
+
     pub fn member(&self, did: &str) -> Option<&Member> {
         self.members.iter().find(|m| m.did == did)
     }
@@ -1714,7 +1725,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), suspended: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new(), tie: None };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), suspended: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new(), below_since: None, tie: None };
     // Nobody starts a team with more in a role than it holds: by the
     // agreement as written, and by a stage that is in force from the start.
     if let Some(over) = state.over_its_most() {
@@ -2801,6 +2812,30 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             }
             next.objections.retain(|(to, who)| !(to == proposal && who == by));
         }
+        Act::Ended { rule, agreement } if rule == crate::rules::TEAM_ENDS_ON || rule == crate::rules::TEAM_ENDS_BELOW => {
+            if *agreement != rules.hash {
+                return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
+            }
+            let Some(now) = sealed(&entry.hash()) else {
+                return Err("A date is read from the network's time for the change that says it has come, and that time has not been found.".into());
+            };
+            if rule == crate::rules::TEAM_ENDS_ON {
+                let Some(on) = rules.team_ends.on else { return Err("The team's agreement gives the team no day it ends on.".into()) };
+                if now < on {
+                    return Err("That day has not come.".into());
+                }
+            } else {
+                let Some((people, days)) = rules.team_ends.below else { return Err("The team's agreement does not say the team ends when it has too few people.".into()) };
+                let Some(since) = &state.below_since else { return Err(format!("The team has {people} people or more, so it goes on.")) };
+                let Some(began) = sealed(since) else {
+                    return Err("How long the team has had too few people is measured by the network's time, and that time has not been found.".into());
+                };
+                if now < began.saturating_add(u64::from(days) * DAY_MS) {
+                    return Err(format!("The team has not had fewer than {people} people for {days} days yet."));
+                }
+            }
+            next.ended = true;
+        }
         Act::Ended { rule, agreement } => {
             if *agreement != rules.hash {
                 return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
@@ -2998,6 +3033,16 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         }
     }
     next.tie = None;
+    // Too few people: the days are counted from the change that left
+    // the team with fewer than its agreement says, and begin again
+    // under a version that says it differently.
+    next.below_since = match next.rules.team_ends.below {
+        Some((people, _)) if !next.ended && next.people() < people as usize => match &state.below_since {
+            Some(since) if state.rules.team_ends.below == next.rules.team_ends.below => Some(since.clone()),
+            _ => Some(entry.hash()),
+        },
+        _ => None,
+    };
     Ok(next)
 }
 

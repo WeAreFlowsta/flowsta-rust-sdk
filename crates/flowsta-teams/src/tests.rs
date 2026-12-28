@@ -45,7 +45,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     if let Some(choice) = who_may.get("if_someone_cannot_act") {
         stated["if_someone_cannot_act"] = choice.clone();
     }
-    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left", "removal_notice_days", "tie_breaker"] {
+    for key in ["pause", "how", "a_new_agreement_needs", "objection", "join", "life", "if_nobody_is_left", "removal_notice_days", "tie_breaker", "team_ends"] {
         if let Some(answer) = who_may.get(key) {
             stated[key] = answer.clone();
         }
@@ -5180,4 +5180,51 @@ fn a_tie_is_settled_by_the_person_the_agreement_names() {
     assert!(!plain.at_a_tie(&removal.proposal.act, &dids(&[&SAM, &DANA])));
     // The state handed back never carries the settling over to the next change.
     assert!(gone.tie.is_none());
+}
+
+#[test]
+fn a_team_ends_by_itself_on_its_day_or_with_too_few_people() {
+    let day = T0 + 365 * DAY_MS;
+    let (document, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({ "team_ends": { "on": day, "below": 3, "after_days": 14 } }));
+    assert_eq!(start.rules.team_ends, crate::rules::TeamEnds { on: Some(day), below: Some((3, 14)) });
+    let blocks = start.rules.blocks(&|_, _| "As set out here.".into());
+    assert_eq!(blocks[1]["custom"]["team_ends"], json!({ "on": day, "below": 3, "after_days": 14 }));
+    for wrong in [json!({}), json!({ "below": 3 }), json!({ "below": 1, "after_days": 14 }), json!({ "on": 5 }), json!({ "below": 4, "after_days": 14 })] {
+        let mut other = document.clone();
+        other["blocks"][2]["custom"]["team_ends"] = wrong.clone();
+        assert!(rules(&other).unwrap_err().iter().any(|problem| problem.to_string().contains("team_ends")), "{wrong}");
+    }
+    let says = |state: &State, rule: &str, by: &[u8; 32]| change(state, Act::Ended { rule: rule.into(), agreement: state.rules.hash.clone() }, by, &[by], by);
+
+    // Its day: any person says it has come, by the network's time, and not before.
+    let come = says(&start, crate::rules::TEAM_ENDS_ON, &ERIN);
+    assert!(go(&start, &come).unwrap_err().contains("has not been found"));
+    assert!(apply(&start, &come, &NoRecords, &sealed_at(&[(come.hash(), day - 1)])).unwrap_err().contains("has not come"));
+    let over = apply(&start, &come, &NoRecords, &sealed_at(&[(come.hash(), day)])).expect("the team ends on its day");
+    assert!(over.ended && over.below_since.is_none());
+
+    // Three people: enough. One leaves, and the days begin with that change.
+    assert_eq!(start.below_since, None);
+    let few = says(&start, crate::rules::TEAM_ENDS_BELOW, &SAM);
+    assert!(apply(&start, &few, &NoRecords, &sealed_at(&[(few.hash(), T0)])).unwrap_err().contains("so it goes on"));
+    let leaves = change(&start, Act::Leave, &ERIN, &[&ERIN], &ERIN);
+    let two = go(&start, &leaves).expect("one leaves");
+    assert_eq!(two.below_since, Some(leaves.hash()));
+    let few = says(&two, crate::rules::TEAM_ENDS_BELOW, &SAM);
+    let at = |days: u64| vec![(leaves.hash(), T0), (few.hash(), T0 + days * DAY_MS)];
+    assert!(apply(&two, &few, &NoRecords, &sealed_at(&at(13))).unwrap_err().contains("for 14 days yet"));
+    assert!(apply(&two, &few, &NoRecords, &sealed_at(&at(14))).expect("too few for its days").ended);
+    // Another change meanwhile does not begin the days again; someone added takes the team back above its number.
+    let add = change(&two, Act::Add { member: did(&NED), kind: Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: None, agreement: String::new() }, &SAM, &[&SAM, &NED], &NED);
+    let three = go(&two, &add).expect("someone joins");
+    assert_eq!(three.below_since, None);
+    let few = says(&three, crate::rules::TEAM_ENDS_BELOW, &SAM);
+    assert!(apply(&three, &few, &NoRecords, &sealed_at(&[(few.hash(), T0 + 99 * DAY_MS)])).unwrap_err().contains("so it goes on"));
+
+    // A team whose agreement says neither is not ended this way.
+    let (_, _, plain) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let come = says(&plain, crate::rules::TEAM_ENDS_ON, &SAM);
+    assert!(apply(&plain, &come, &NoRecords, &sealed_at(&[(come.hash(), day)])).unwrap_err().contains("no day it ends on"));
+    let few = says(&plain, crate::rules::TEAM_ENDS_BELOW, &SAM);
+    assert!(apply(&plain, &few, &NoRecords, &sealed_at(&[(few.hash(), day)])).unwrap_err().contains("too few people"));
 }

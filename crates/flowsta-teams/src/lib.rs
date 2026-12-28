@@ -180,6 +180,13 @@
 //!   not ending the team. Everything else the agreement asks of a
 //!   change is asked the same. A removal shown only for this is not
 //!   notice of a removal.
+//! - A team can end by itself (`team_ends`): on a day, or once it has
+//!   had fewer people than a number for so many days. Any person in the
+//!   team then says so ([`Act::Ended`] naming [`TEAM_ENDS_ON`] or
+//!   [`TEAM_ENDS_BELOW`]), read from the network's time, and the team
+//!   is ended. Before that, a new version of the agreement moves the
+//!   day or drops the rule by its own count, and adding people takes
+//!   the team back above its number ([`State::below_since`]).
 //! - A rule can hold until a day ([`End`]): a count, or whether changes
 //!   are shown first. On that day any person in the team
 //!   says it has come ([`Act::Ended`]), read from the network's time, and
