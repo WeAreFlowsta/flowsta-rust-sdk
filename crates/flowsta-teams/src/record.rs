@@ -701,9 +701,10 @@ impl State {
     }
 
     /// How many hold a role now: people, AIs and those who came in
-    /// through a link, not someone who only keeps copies.
+    /// through a link. Not someone who only keeps copies, and not
+    /// someone marked away: whoever takes over from them holds it then.
     pub fn held_by(&self, role: &str) -> usize {
-        self.members.iter().filter(|member| member.kind != Kind::Keeper && member.roles.iter().any(|held| held == role)).count()
+        self.members.iter().filter(|member| member.kind != Kind::Keeper && member.away.is_none() && member.roles.iter().any(|held| held == role)).count()
     }
 
     /// The roles short of their least, each with how many more it needs.
@@ -1533,6 +1534,13 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     }
     if standing.complete_at.is_none() {
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
+    }
+    // Nobody starts a team with more in a role than it holds.
+    for (role, holders) in &rules.holders {
+        let starting = founders.iter().filter(|(_, held)| held.contains(role)).count();
+        if let Some(most) = holders.at_most.filter(|most| starting > *most as usize) {
+            return Err(format!("The role {role} has room for {most}, and {starting} start the team with it."));
+        }
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0 }).collect();
     let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new() };
@@ -2562,18 +2570,23 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     next.note_held(Some(&state.rules), &at);
     next.drop_ended_waits();
     next.drop_ended_shows();
-    // How many hold a role: no change puts more in it than its most,
-    // and the team takes it from nobody, and removes nobody, below its
-    // least. Someone leaving and a term that ends are held up by
-    // nothing; a role already over or short is not made worse.
-    let by_themselves = matches!(proposal.act, Act::Leave | Act::EndTerm { .. });
-    for (role, holders) in &next.rules.holders {
-        let (before, after) = (state.held_by(role), next.held_by(role));
-        if holders.at_most.is_some_and(|most| after > most as usize && after > before) {
-            return Err(format!("At most {} hold the role {role}. Take it from someone first.", holders.at_most.unwrap_or_default()));
-        }
-        if !by_themselves && holders.at_least.is_some_and(|least| after < least as usize && after < before) {
-            return Err(format!("At least {} hold the role {role}. Give it to someone else first.", holders.at_least.unwrap_or_default()));
+    // How many hold a role: no change puts more in it than its most.
+    // Someone coming back is never refused, and a role already over is
+    // not made worse. The least refuses nothing: a role below it is
+    // short ([`State::short_roles`]) until it is given again, so no
+    // number in an agreement keeps a team from removing someone, from
+    // taking over from someone who cannot act, or from going on.
+    if !matches!(proposal.act, Act::Back { .. }) {
+        for (role, holders) in &next.rules.holders {
+            let Some(most) = holders.at_most else { continue };
+            let (before, after) = (state.held_by(role), next.held_by(role));
+            if after > most as usize && after > before {
+                return Err(if matches!(proposal.act, Act::Join { .. }) {
+                    format!("Every place for the role {role} in this team is taken.")
+                } else {
+                    format!("The role {role} has room for {most}, and this would make {after}. Take it from someone first.")
+                });
+            }
         }
     }
     Ok(next)

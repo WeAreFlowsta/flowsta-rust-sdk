@@ -381,10 +381,10 @@ pub struct Term {
 
 /// How many hold a role (`roles.custom.holders`): at least so many, at
 /// most so many, or both. A change that would put more in the role than
-/// its most is refused; so is one by which the team takes the role from
-/// someone, or removes them, and leaves fewer than its least. Someone
-/// leaving, and a term that ends, are never held up by it: the role is
-/// then short until it is given again.
+/// its most is refused. The least refuses nothing: a role below it is
+/// short until it is given again, and the team is told so. A number in
+/// an agreement never keeps a team from removing someone or from taking
+/// over from someone who cannot act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Holders {
     pub at_least: Option<u32>,
@@ -1875,13 +1875,6 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 Party::Team(_) => say(&mut problems, format!("the parties block, role {role}"), "names a team. A team is started by people."),
                 Party::Open(label) => say(&mut problems, format!("the parties block, role {role}"), format!("is held open for \"{label}\". A team is started by the people it names; anyone else is invited once it exists.")),
             }
-        }
-    }
-    // Nobody starts a team with more in a role than it holds.
-    for (role, stated) in &holders {
-        let starting = founders.iter().filter(|(_, held)| held.contains(role)).count();
-        if stated.at_most.is_some_and(|most| starting > most as usize) {
-            say(&mut problems, format!("{}.{role}", holders_written.as_ref().map(|(_, at)| at.as_str()).unwrap_or("roles.custom.holders")), format!("allows at most {} to hold the role, and {starting} start the team with it.", stated.at_most.unwrap_or_default()));
         }
     }
     if founders.len() > MAX_MEMBERS {

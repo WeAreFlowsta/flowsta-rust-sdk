@@ -4778,32 +4778,58 @@ fn a_role_can_have_at_least_and_at_most_so_many_holders() {
 
     // A third owner is one too many, by giving the role or by adding someone with it.
     let full = go(&start, &change(&start, give(&DANA, "owner"), &SAM, &[&SAM, &NED], &SAM)).unwrap_err();
-    assert!(full.contains("At most 2 hold the role owner"), "{full}");
+    assert!(full.contains("The role owner has room for 2, and this would make 3"), "{full}");
     let full = go(&start, &change(&start, add(&ERIN, "owner"), &SAM, &[&SAM, &NED, &ERIN], &SAM)).unwrap_err();
-    assert!(full.contains("At most 2 hold the role owner"), "{full}");
-    // The team takes the role from nobody, and removes nobody, below its least.
+    assert!(full.contains("The role owner has room for 2"), "{full}");
+    // The least refuses nothing: the team takes the role, or removes
+    // someone, and the role is short until it is given again. So a role
+    // with exactly so many holders is handed on: taken, then given.
     let both = go(&start, &change(&start, give(&NED, "member"), &SAM, &[&SAM], &SAM)).expect("an owner is a member too");
-    let short = go(&both, &change(&both, take(&NED, "owner"), &SAM, &[&SAM, &NED], &SAM)).unwrap_err();
-    assert!(short.contains("At least 2 hold the role owner"), "{short}");
+    let taken = go(&both, &change(&both, take(&NED, "owner"), &SAM, &[&SAM, &NED], &SAM)).expect("the team takes the role");
+    assert_eq!(taken.short_roles(), vec![("owner".to_string(), 1)]);
+    let handed = go(&taken, &change(&taken, give(&DANA, "owner"), &SAM, &[&SAM], &SAM)).expect("and gives it to someone else");
+    assert!(handed.short_roles().is_empty() && handed.held_by("owner") == 2);
     let (_, three) = with(&[&SAM, &NED, &ERIN], &[], json!({ "owner": { "at_least": 3 } })).expect("three owners");
-    let short = go(&three, &change(&three, remove(&NED), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err();
-    assert!(short.contains("At least 3 hold the role owner"), "{short}");
+    let removed = go(&three, &change(&three, remove(&NED), &SAM, &[&SAM, &ERIN], &SAM)).expect("nobody is kept in a team by a number");
+    assert_eq!(removed.short_roles(), vec![("owner".to_string(), 1)]);
     // A second member fits, a third does not.
     let two = go(&start, &change(&start, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).expect("a second member");
     assert_eq!(two.held_by("member"), 2);
     let third: [u8; 32] = [9; 32];
     let full = go(&two, &change(&two, add(&third, "member"), &SAM, &[&SAM, &third], &SAM)).unwrap_err();
-    assert!(full.contains("At most 2 hold the role member"), "{full}");
-    // Someone leaving is held up by nothing: the role is short until it is given again.
+    assert!(full.contains("The role member has room for 2"), "{full}");
+    // Someone leaving is held up by nothing either.
     let left = go(&two, &change(&two, Act::Leave, &NED, &[&NED], &NED)).expect("anyone may leave");
     assert_eq!(left.short_roles(), vec![("owner".to_string(), 1)]);
-    // Short already, it is made no worse by the team, and filled again by its count.
     let filled = go(&left, &change(&left, give(&DANA, "owner"), &SAM, &[&SAM], &SAM)).expect("the role is given again");
     assert!(filled.short_roles().is_empty() && filled.held_by("owner") == 2);
+    // Someone marked away is not counted: whoever takes over from them
+    // holds the role then, though it has room for one.
+    {
+        let mut away = start.clone();
+        away.members.iter_mut().find(|member| member.did == did(&NED)).unwrap().away = Some(1);
+        assert_eq!((away.held_by("owner"), away.short_roles()), (1, vec![("owner".to_string(), 1)]));
+    }
+
+    // Taking over from an owner who cannot act is never refused for the
+    // role being full: the one marked away is not counted, and coming
+    // back is not refused either.
+    {
+        let (_, one) = with(&[&SAM, &DANA], &[&ERIN], json!({ "owner": { "at_least": 2, "at_most": 2 } })).expect("two owners, exactly");
+        let begin = change(&one, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: String::new() }, &DANA, &[&DANA], &DANA);
+        let waiting = go(&one, &begin).expect("the wait begins");
+        let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &DANA, &[&DANA], &DANA);
+        let times = [(begin.hash(), T0 + DAY_MS), (finish.hash(), T0 + 40 * DAY_MS)];
+        let replaced = apply(&waiting, &finish, &NoRecords, &sealed_at(&times)).expect("the role being full does not stop a takeover");
+        assert_eq!(replaced.held_by("owner"), 2, "Erin and Dana; Sam, away, is not counted");
+        let back = go(&replaced, &change(&replaced, Act::Back, &SAM, &[&SAM], &SAM)).expect("coming back is never refused");
+        assert_eq!(back.held_by("owner"), 3, "over by one until the team sorts it out");
+        assert!(go(&back, &change(&back, give(&NED, "owner"), &DANA, &[&DANA], &DANA)).is_err(), "and no further");
+    }
 
     // Nobody starts a team with more in a role than it holds; fewer is a team still filling its roles.
     let over = with(&[&SAM, &NED], &[], json!({ "owner": { "at_most": 1 } })).unwrap_err();
-    assert!(over.contains("at most 1") && over.contains("2 start the team"), "{over}");
+    assert!(over.contains("has room for 1") && over.contains("2 start the team"), "{over}");
     let (_, few) = with(&[&SAM], &[&DANA], json!({ "owner": { "at_least": 3 } })).expect("a team may start short");
     assert_eq!(few.short_roles(), vec![("owner".to_string(), 2)]);
 
