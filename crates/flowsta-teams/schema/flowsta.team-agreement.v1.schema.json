@@ -399,6 +399,26 @@
           "minimum": 1,
           "maximum": 90
         },
+        "tie_breaker": {
+          "description": "Optional. Names the person who settles a tie, who may be in the team or not. It covers adding someone, a link to join with, giving a role or keeping it longer, keeping someone in the team longer, signing for the team, and removing a person. Such a change, where it needs more_than_half as one number (not counted by steps), has been shown to the team for after_days by the network's time, and is signed by exactly half of the people who count for it, is made with this person's signature beside theirs. Where they are in the team and their own signature is among the half, that settles it, but their signature alone is never the whole of the half. They settle nothing while away, suspended or past their day in the team, nothing once the team removed them or they left it while suspended (someone who simply left is still the person named), nothing about themselves or an AI that answers to them, no new version of the agreement, and not ending the team. Whatever else the agreement asks of a change (being shown first, an objection, notice of a removal) is asked the same. Where this is stated, the removal of a person can be shown to the team without notice; that showing is not notice, and a removal settled this way is made within 30 days of the later of its notice and these days. A later stage states it again or it no longer holds from that stage on.",
+          "type": "object",
+          "required": [
+            "who",
+            "after_days"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "who": {
+              "type": "string",
+              "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$"
+            },
+            "after_days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 90
+            }
+          }
+        },
         "objection": {
           "description": "Optional. Left out, a change is made as soon as enough have signed it, and an objection is words beside it. Stated, a change that hands out trust (adding someone, giving a role, a new version of the agreement that does more than take powers away, ending the team, signing for it) is first shown to the team and is made once it has been shown for notice_days with no objection standing. With an objection standing it waits until it has been shown for holds_days and then the count decides, or with stops it is not made while the objection stands (allowed only where some role that may remove members holds every power of every role, so no objector is beyond removal).  An objection stands while its author is a person in the team. Whatever is stated, a change every person in the team has signed is made at once, and nothing that takes trust away is slowed (but see removal_notice_days). Days are measured by the network's time. A later stage states it again or it no longer holds from that stage on.",
           "oneOf": [

@@ -149,6 +149,21 @@ pub enum ThoseWhoAnswer {
     MayNot,
 }
 
+/// Who settles a tie (`who_may.custom.tie_breaker`): a change that needs
+/// more than half of the people who count for it, has been shown to the
+/// team for `after_days` by the network's time, and stands at exactly
+/// half, is made with this person's signature. They may be in the team
+/// or not. They settle adding someone, a link to join with, giving a
+/// role or keeping it longer, keeping someone longer, signing for the
+/// team and removing a person: nothing that is about themselves, no new
+/// version of the agreement, and not ending the team. Their own
+/// signature is never the whole of the half.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TieBreaker {
+    pub who: String,
+    pub after_days: u32,
+}
+
 /// A power held by asking: each use takes a yes from people.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskRule {
@@ -596,6 +611,9 @@ pub struct Rules {
     /// made, with its reason (`who_may.custom.removal_notice_days`).
     /// None: a removal is made as soon as enough have signed it.
     pub removal_notice: Option<u32>,
+    /// Who settles a change that stands at exactly half, and after how
+    /// many days shown (`who_may.custom.tie_breaker`).
+    pub tie_breaker: Option<TieBreaker>,
     /// What becomes of what a person added, when they leave or are removed.
     pub added: Added,
     /// Whether someone who leaves or is removed may keep what others added
@@ -898,6 +916,8 @@ impl Rules {
             && self.objection == new.objection
             // Nor is changing how long a removal is shown first.
             && self.removal_notice == new.removal_notice
+            // Nor is naming, dropping or changing who settles a tie.
+            && self.tie_breaker == new.tie_breaker
             && self.added == new.added
             && self.received == new.received
             && self.removed == new.removed
@@ -1198,6 +1218,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut a_new_agreement_needs_everyone = false;
     let mut objection = Objection::Said;
     let mut removal_notice: Option<u32> = None;
+    let mut tie_breaker: Option<TieBreaker> = None;
     let mut added: Option<Added> = None;
     let mut received: Option<Rights> = None;
     let mut removed: Option<(Added, Rights)> = None;
@@ -1328,7 +1349,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "if_nobody_is_left", "objection", "removal_notice_days", "pause", "how", "limits", "later", "join", "life"], &mut problems);
+                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "if_nobody_is_left", "objection", "removal_notice_days", "tie_breaker", "pause", "how", "limits", "later", "join", "life"], &mut problems);
                         if let Some(stated) = custom.get("if_nobody_is_left") {
                             let read = stated.as_object().filter(|rest| rest.keys().all(|key| ["the_rest", "after_days"].contains(&key.as_str()))).and_then(|rest| {
                                 let needed = rest.get("the_rest").and_then(needed_of).filter(|needed| !matches!(needed, Needed::Count(_)))?;
@@ -1476,6 +1497,23 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                     say(&mut problems, format!("{at}.removal_notice_days"), format!("must be a whole number of days from 1 to {MAX_SHOWN_DAYS}: a removal of a person is then shown to the team for that long, with its reason, before it is made."))
                                 }
                             },
+                        }
+                        match custom.get("tie_breaker") {
+                            None => {}
+                            Some(stated) => {
+                                let read = stated.as_object().filter(|choice| choice.keys().all(|key| ["who", "after_days"].contains(&key.as_str()))).and_then(|choice| {
+                                    let who = choice.get("who").and_then(Value::as_str).filter(|did| format::did_key(did).is_some())?;
+                                    let days = choice.get("after_days").and_then(Value::as_u64).filter(|days| (1..=MAX_SHOWN_DAYS).contains(days))?;
+                                    Some(TieBreaker { who: who.to_string(), after_days: days as u32 })
+                                });
+                                match read {
+                                    Some(read) => tie_breaker = Some(read),
+                                    None => {
+                                        unread.push("tie_breaker".into());
+                                        say(&mut problems, format!("{at}.tie_breaker"), format!("must say who settles a tie and after how long, as {{\"who\": \"did:flowsta:...\", \"after_days\": 7}}, with a whole number of days from 1 to {MAX_SHOWN_DAYS}: a change that adds or removes a person, gives a role or signs for the team, needs more than half, has been shown to the team for that long and stands at exactly half is then made with that person's signature."))
+                                    }
+                                }
+                            }
                         }
                         match custom.get("objection") {
                             None => {}
@@ -1946,7 +1984,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, removal_notice, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, removal_notice, tie_breaker, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -2322,6 +2360,9 @@ impl Rules {
         }
         if let Some(days) = self.removal_notice {
             who_may.insert("removal_notice_days".into(), serde_json::json!(days));
+        }
+        if let Some(tie) = &self.tie_breaker {
+            who_may.insert("tie_breaker".into(), serde_json::json!({ "who": tie.who, "after_days": tie.after_days }));
         }
         match self.objection {
             Objection::Said => {}
