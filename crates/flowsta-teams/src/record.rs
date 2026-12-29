@@ -1475,7 +1475,16 @@ impl State {
     /// ([`Rules::a_new_agreement_needs_everyone`]). Empty when it does
     /// not, and for a change of the name alone that the agreement counts
     /// by a number of its own: everyone signed the version that says so.
+    ///
+    /// Whatever the agreement asks, a version that asks notice before
+    /// leaving of more people or for longer, or that drops or shortens
+    /// the notice before a removal, takes the signature of every person,
+    /// whoever is away too: those are listed as well.
     fn everyone_for_a_new_agreement(&self, document: &Value, agreed: &[String]) -> Vec<String> {
+        let binds = crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.asks_more_notice_to_leave(&new) || self.rules.eases_removal_notice(&new));
+        if binds {
+            return self.members.iter().filter(|member| member.kind == Kind::Person && !agreed.contains(&member.did)).map(|member| member.did.clone()).collect();
+        }
         if !self.rules.a_new_agreement_needs_everyone || self.renames(document) {
             return Vec::new();
         }
@@ -2380,19 +2389,13 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             // Notice before leaving binds each person it is asked of: a
             // version that asks it of more people or for longer, now or
             // in a later stage, takes every person's signature.
-            let asks_more = std::iter::once(&new).chain(new.later.iter().map(|stage| &stage.then)).any(|then| match (&rules.leave_notice, &then.leave_notice) {
-                (_, None) => false,
-                (None, Some(_)) => true,
-                (Some(now), Some(then)) => then.days > now.days || (!now.roles.is_empty() && (then.roles.is_empty() || then.roles.iter().any(|role| !now.roles.contains(role)))),
-            });
-            if asks_more && state.members.iter().any(|member| member.kind == Kind::Person && !agreed.contains(&member.did)) {
+            if rules.asks_more_notice_to_leave(&new) && state.members.iter().any(|member| member.kind == Kind::Person && !agreed.contains(&member.did)) {
                 return Err("This version asks notice before leaving of more people, or for longer. That takes the signature of every person in the team.".into());
             }
             // The notice before a removal protects each person: a version
             // that drops or shortens it, now or in a later stage, takes
             // every person's signature, whoever is away or suspended too.
-            let least = std::iter::once(&new).chain(new.later.iter().map(|stage| &stage.then)).map(|rules| rules.removal_notice.unwrap_or(0)).min().unwrap_or(0);
-            if rules.removal_notice.is_some_and(|days| least < days) && state.members.iter().any(|member| member.kind == Kind::Person && !agreed.contains(&member.did)) {
+            if rules.eases_removal_notice(&new) && state.members.iter().any(|member| member.kind == Kind::Person && !agreed.contains(&member.did)) {
                 return Err("This version drops or shortens the notice before a removal. That takes the signature of every person in the team.".into());
             }
             // Where every person signs a new version, nobody is set
