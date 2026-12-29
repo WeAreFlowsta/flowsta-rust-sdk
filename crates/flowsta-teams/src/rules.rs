@@ -754,6 +754,23 @@ impl Rules {
         self.holders.iter().find(|(name, _)| name == role).map(|(_, holders)| *holders)
     }
 
+    /// True where `new` asks notice before leaving of more people or for
+    /// longer than these rules do, now or in a later stage.
+    pub(crate) fn asks_more_notice_to_leave(&self, new: &Rules) -> bool {
+        std::iter::once(new).chain(new.later.iter().map(|stage| &stage.then)).any(|then| match (&self.leave_notice, &then.leave_notice) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(now), Some(then)) => then.days > now.days || (!now.roles.is_empty() && (then.roles.is_empty() || then.roles.iter().any(|role| !now.roles.contains(role)))),
+        })
+    }
+
+    /// True where `new` drops or shortens the notice before a removal
+    /// these rules give, now or in a later stage.
+    pub(crate) fn eases_removal_notice(&self, new: &Rules) -> bool {
+        let least = std::iter::once(new).chain(new.later.iter().map(|stage| &stage.then)).map(|rules| rules.removal_notice.unwrap_or(0)).min().unwrap_or(0);
+        self.removal_notice.is_some_and(|days| least < days)
+    }
+
     /// The time this role is held for, where the agreement states one.
     pub fn term(&self, role: &str) -> Option<Term> {
         self.terms.iter().find(|(name, _)| name == role).map(|(_, term)| *term)

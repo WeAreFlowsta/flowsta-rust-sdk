@@ -5316,5 +5316,9 @@ fn a_person_gives_notice_before_leaving_where_the_agreement_asks_it() {
     wider["blocks"][2]["custom"]["leave_notice"] = json!({ "days": 30 });
     with_says(&mut wider);
     assert!(go(&start, &change(&start, Act::ChangeAgreement { document: wider.clone() }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("every person in the team"));
+    // And says so while it waits: whoever has not signed is still needed, whatever the count.
+    let waits = start.progress(&Act::ChangeAgreement { document: wider.clone() }, &[did(&SAM), did(&DANA)]);
+    assert!(!waits.complete() && waits.must_sign.contains(&did(&ERIN)) && waits.must_sign.contains(&did(&NED)), "{:?}", waits.must_sign);
+    assert!(start.progress(&Act::ChangeAgreement { document: wider.clone() }, &[did(&SAM), did(&DANA), did(&ERIN), did(&NED)]).complete());
     assert!(go(&start, &change(&start, Act::ChangeAgreement { document: wider }, &SAM, &[&SAM, &DANA, &ERIN, &NED], &SAM)).is_ok());
 }
