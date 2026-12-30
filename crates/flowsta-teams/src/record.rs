@@ -924,6 +924,7 @@ impl State {
         let mut state = State { rules: self.rules.called_as_in(&new)?, ..self.clone() };
         for member in &mut state.members {
             member.roles.iter_mut().for_each(now);
+            member.roles.sort();
             member.answers_to_role.iter_mut().for_each(now);
         }
         state.held.iter_mut().for_each(|held| now(&mut held.role));
@@ -1503,6 +1504,9 @@ impl State {
     /// the notice before a removal, takes the signature of every person,
     /// whoever is away too: those are listed as well.
     fn everyone_for_a_new_agreement(&self, document: &Value, agreed: &[String]) -> Vec<String> {
+        // Asked of a team whose roles are called so already, as in
+        // [`apply`], the names do not match a second time and this says
+        // nothing of notice to leave: that is checked there by itself.
         let binds = crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.called_as_in(&new).is_ok_and(|mine| mine.asks_more_notice_to_leave(&new)) || self.rules.eases_removal_notice(&new));
         if binds {
             return self.members.iter().filter(|member| member.kind == Kind::Person && !agreed.contains(&member.did)).map(|member| member.did.clone()).collect();

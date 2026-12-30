@@ -256,12 +256,11 @@ impl Lengths {
 /// Everything `who_may` can state.
 pub(crate) const WHO_MAY_KEYS: [&str; 17] = ["needed", "a_new_agreement_needs", "if_someone_cannot_act", "if_nobody_is_left", "objection", "removal_notice_days", "tie_breaker", "team_ends", "leave_notice", "who_can_be", "lengths", "pause", "how", "limits", "later", "join", "life"];
 
-/// The most characters of a role's name, where one is given anew.
-pub const MAX_ROLE_NAME: usize = 64;
-
-/// A name a role can be given: one line, with nothing around it.
+/// A name a role can be given anew: as the parties block takes one
+/// (a to z, 0 to 9 and _, a letter first, 40 at most), and not the word
+/// that means everyone where a rule names who.
 fn is_role_name(name: &str) -> bool {
-    !name.is_empty() && name.trim() == name && format::text_problem(name, MAX_ROLE_NAME, false).is_none()
+    name.len() <= 40 && name.bytes().next().is_some_and(|first| first.is_ascii_lowercase()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && name != "every_person"
 }
 
 /// The most characters of who can be a member ([`WhoCanBe`]).
@@ -900,15 +899,32 @@ impl Rules {
         self.terms.iter().find(|(name, _)| name == role).map(|(_, term)| *term)
     }
 
+    /// These rules to write the next version from: what a role was called
+    /// ([`Rules::was`]) was said once, of the version before this one, and
+    /// a version that says it again is refused.
+    pub fn for_the_next_version(&self) -> Rules {
+        Rules { was: Vec::new(), ..self.clone() }
+    }
+
     /// Calls a role by another name everywhere these rules name it, later
-    /// stages too. False, and nothing is changed, where there is no role
-    /// by the first name or there is one by the second. What the version
-    /// is to say of it ([`Rules::was`]) is for whoever writes the version.
+    /// stages too, and notes what it was called ([`Rules::was`]). Start
+    /// from [`Rules::for_the_next_version`]. False, and nothing is
+    /// changed, where there is no role by the first name, there is one by
+    /// the second or it is what another role was called, or it is no name
+    /// for a role.
     pub fn rename_role(&mut self, from: &str, to: &str) -> bool {
-        if !self.has_role(from) || self.names_role(to) || !is_role_name(to) {
+        let another = self.was.iter().any(|(now, before)| before == to && now != from);
+        if !self.has_role(from) || self.names_role(to) || another || !is_role_name(to) {
             return false;
         }
         self.call_role(from, to);
+        match self.was.iter_mut().find(|(now, _)| now == from) {
+            Some((now, _)) => *now = to.to_string(),
+            None => self.was.push((to.to_string(), from.to_string())),
+        }
+        // Called what it was before: nothing to say.
+        self.was.retain(|(now, before)| now != before);
+        self.was.sort();
         true
     }
 
@@ -999,7 +1015,7 @@ impl Rules {
             if !self.has_role(from) {
                 return Err(format!("The new agreement says the role {to} was called {from}, and the team has no role by that name."));
             }
-            if self.has_role(to) {
+            if self.names_role(to) {
                 return Err(format!("The new agreement calls the role {from} {to}, and the team has a role by that name already."));
             }
             mine.call_role(from, to);
@@ -1589,7 +1605,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         match custom.get("was") {
                             None => {}
                             Some(stated) => {
-                                let read = stated.as_object().filter(|stated| !stated.is_empty() && stated.len() <= MAX_ROLES).and_then(|stated| stated.iter().map(|(now, before)| Some((now.clone(), before.as_str().filter(|before| is_role_name(before))?.to_string()))).collect::<Option<Vec<_>>>());
+                                let read = stated.as_object().filter(|stated| !stated.is_empty() && stated.len() <= MAX_ROLES).and_then(|stated| stated.iter().map(|(now, before)| Some((now.clone(), before.as_str().filter(|before| !before.is_empty())?.to_string()))).collect::<Option<Vec<_>>>());
                                 match read {
                                     Some(read) => was = read,
                                     None => say(&mut problems, format!("{at}.was"), "must be an object: a role of this agreement, and what the version before called it."),
@@ -2360,6 +2376,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         let at = place("roles", &format!("was.{now}"));
         if !roles.iter().any(|(name, _)| name == now) {
             say(&mut problems, at, "is not a role the agreement has.");
+        } else if !is_role_name(now) {
+            say(&mut problems, at, "is not a name a role is given anew: 1 to 40 of a to z, 0 to 9 and _, a letter first, and not every_person.");
         } else if roles.iter().any(|(name, _)| name == before) {
             say(&mut problems, at, format!("says the role was called {before}, which is still the name of a role."));
         } else if was.iter().filter(|(_, other)| other == before).count() > 1 {
@@ -2449,6 +2467,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 say(&mut problems, format!("{at}[{n}].when.from"), "is not after the date of a stage listed before it. List the stages in the order they come.");
                             } else if matches!(stage.when, When::People(count) if listed.iter().any(|earlier| matches!(earlier.when, When::People(before) if before >= count))) {
                                 say(&mut problems, format!("{at}[{n}].when.people"), "is not more than the number of a stage listed before it. List the stages in the order they come.");
+                            } else if let Some((_, before)) = rules.was.iter().find(|(_, before)| stage.then.has_role(before)) {
+                                say(&mut problems, format!("{at}[{n}]"), format!("has a role called {before}, which is what this version says another role was called."));
                             } else if !stage.then.was.is_empty() {
                                 say(&mut problems, format!("{at}[{n}]"), "calls a role by another name (roles.custom.was). A stage keeps the names of the agreement it is in.");
                             } else if !stage.then.life.is_empty() {
@@ -2690,7 +2710,7 @@ impl Rules {
     ///
     /// So a program holds a team's rules, changes them, and writes a new
     /// version of the agreement without knowing how any answer is
-    /// spelled. The words are the program's own: this library reads only
+    /// spelled. It starts from [`Rules::for_the_next_version`]. The words are the program's own: this library reads only
     /// `custom`, so whoever shows an agreement should make its words
     /// from the rules, never trust the words beside them.
     pub fn blocks(&self, text: &dyn Fn(&Rules, &str) -> String) -> Vec<Value> {

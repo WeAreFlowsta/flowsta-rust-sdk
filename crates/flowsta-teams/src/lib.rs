@@ -216,8 +216,9 @@
 //!   [`Rules::was`]): it says what the version before called it, and
 //!   whoever holds the role holds it still, for the time they had it.
 //!   It takes what any change of the agreement takes. The next version
-//!   does not say it again. [`Rules::rename_role`] renames it everywhere
-//!   the rules name it; the parties block, which names the people who
+//!   does not say it again: write it from
+//!   [`Rules::for_the_next_version`]. [`Rules::rename_role`] renames a
+//!   role everywhere the rules name it; the parties block, which names the people who
 //!   started the team by their roles, is the writer's to change too.
 //! - An agreement can say who can be a member, in the team's own words
 //!   (`who_can_be`, [`WhoCanBe`]), and that the team looks at it again

@@ -5463,12 +5463,10 @@ fn who_can_be_a_member_is_said_in_the_teams_own_words_and_refuses_nothing() {
 /// writer makes it: everywhere in the rules, in the parties block, and
 /// said once in the roles block.
 fn calling(document: &Value, state: &State, names: &[(&str, &str)]) -> Value {
-    let mut rules = state.rules.clone();
-    rules.was.clear();
+    let mut rules = state.rules.for_the_next_version();
     let mut next = document.clone();
     for (from, to) in names {
         assert!(rules.rename_role(from, to), "{from} {to}");
-        rules.was.push((to.to_string(), from.to_string()));
         let parties = next["blocks"][0]["roles"].as_object_mut().unwrap();
         if let Some(people) = parties.remove(*from) {
             parties.insert(to.to_string(), people);
@@ -5566,7 +5564,7 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
         (json!("member"), "must be an object"),
         (json!({ "volunteer": "" }), "must be an object"),
         (json!({ "volunteer": 7 }), "must be an object"),
-        (json!({ "volunteer": "x".repeat(65) }), "must be an object"),
+        (json!({ "volunteer": "x".repeat(65) }), "the team has no role by that name"),
         (json!({ "helper": "member" }), "is not a role the agreement has"),
         (json!({ "volunteer": "editor" }), "still the name of a role"),
         (json!({ "volunteer": "member", "keeper": "member" }), "so does another role"),
@@ -5579,12 +5577,27 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     // Nor does it when the role taken in is gone from the version.
     let mut merged = start.rules.clone();
     assert!(!merged.rename_role("member", "editor") && !merged.rename_role("nobody", "someone") && !merged.rename_role("member", "") && !merged.rename_role("member", " x"));
+    // Only a name the parties block takes too, and never the word for everyone.
+    for wrong in ["Working member", "Volunteer", "9th", "every_person", &"x".repeat(41)] {
+        assert!(!merged.rename_role("member", wrong), "{wrong}");
+    }
+    assert!(merged == start.rules);
+    // Twice in one version is once; back to what it was is nothing to say; and a name just given up is not taken by another role.
+    assert!(merged.rename_role("member", "helper") && merged.rename_role("helper", "volunteer") && merged.was == [("volunteer".to_string(), "member".to_string())]);
+    assert!(!merged.rename_role("editor", "member"));
+    assert!(merged.rename_role("volunteer", "member") && merged == start.rules);
     let mut taken_in = document.clone();
     taken_in["replaces"] = json!(start.rules.hash);
     taken_in["blocks"][0]["roles"] = json!({ "owner": [did(&SAM)], "editor": [did(&DANA)] });
     taken_in["blocks"][1]["custom"]["roles"].as_object_mut().unwrap().remove("member");
     taken_in["blocks"][1]["custom"]["was"] = json!({ "editor": "member" });
     assert!(turn(&taken_in).unwrap_err().contains("has a role by that name already"));
+    // A role of any name today can be given a proper one.
+    let mut odd = document.clone();
+    odd["blocks"][1]["custom"]["roles"]["Odd one"] = json!(["read"]);
+    let odd_start = found(&odd, &signed(&odd, &[&SAM, &DANA]), &NoRecords).unwrap();
+    let named = calling(&odd, &odd_start, &[("Odd one", "helper")]);
+    assert!(go(&odd_start, &change(&odd_start, Act::ChangeAgreement { document: named }, &SAM, &[&SAM], &SAM)).unwrap().rules.has_role("helper"));
     // A first agreement has no version before it, and a stage keeps the agreement's names.
     let mut first = good.clone();
     first.as_object_mut().unwrap().remove("replaces");
@@ -5593,4 +5606,67 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     let then: Vec<Value> = staged["blocks"].as_array().unwrap()[1..4].to_vec();
     staged["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "says": "Once the team has ten people.", "when": { "people": 10 }, "blocks": then }]);
     assert!(rules(&staged).unwrap_err().iter().any(|problem| problem.to_string().contains("A stage keeps the names")));
+}
+
+#[test]
+fn a_rename_reaches_every_rule_every_stage_and_everyone_who_holds_the_role() {
+    let who_may = json!({ "needed": { "change_agreement": 1 }, "pause": { "ais": { "roles": ["editor"] }, "tools": { "roles": ["editor"] }, "for": { "app:proofpoll": { "roles": ["editor"] } } } });
+    let mut document = agreement(&[&SAM], &[&DANA], who_may);
+    document["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute", "app:proofpoll:vote"]);
+    with_says(&mut document);
+    let read = rules(&document);
+    let Ok((plain, _)) = read else { panic!("{read:?}") };
+    let mut whole = plain.clone();
+    let WhoMayPause::Named { roles: editors, .. } = plain.pause.ais.clone() else { panic!("a role pauses") };
+    // Put straight into the rules, so that this says what each place holds and not how it is spelled.
+    whole.limits = vec![("editor".into(), "app:proofpoll:vote".into(), "{}".into())];
+    whole.open_to_ais = vec!["app:proofpoll:vote".into()];
+    whole.how = vec![("editor".into(), "app:proofpoll:vote".into(), How::Ask(AskRule { everyone: true, yes_from: editors.clone(), needed: Needed::Count(1), those_who_answer: ThoseWhoAnswer::MayNot, waits_hours: 24, standing_yes_hours: None, emergency: false }))];
+    whole.join = Some(vec!["editor".into(), "owner".into()]);
+    whole.set_path("remove_member", Some(Path { steps: vec![Step { of: StepOf::Role("editor".into()), needed: Needed::All, says: None }, Step { of: StepOf::Confirmed(WhoMayPause::Named { roles: editors.clone(), people: Vec::new() }), needed: Needed::All, says: Some("It happened".into()) }] }));
+    let stage = Later { id: "grown".into(), when: When::Confirmed { by: WhoMayPause::Named { roles: editors, people: Vec::new() }, needed: Needed::All }, says: "Grown.".into(), then: whole.clone() };
+    whole.later = vec![stage];
+    let before = format!("{whole:?}").matches("\"editor\"").count();
+    assert!(before > 20, "{before}");
+    assert!(whole.rename_role("editor", "writer"));
+    let after = format!("{whole:?}");
+    assert_eq!((after.matches("\"editor\"").count(), after.matches("\"writer\"").count()), (1, before + 1), "all but what it was called: {after}");
+
+    // Someone in two roles, and an AI that answers to a role: each holds it by its new name, in order.
+    let (document, _, start) = team(&[&SAM], &[&DANA], json!({ "needed": { "change_agreement": "all" } }));
+    let start = go(&start, &change(&start, give(&SAM, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
+    let start = go(&start, &change(&start, add_team_ai("editor", "member"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(start.person(&did(&SAM)).unwrap().roles, ["editor", "owner"]);
+    let next = Act::ChangeAgreement { document: calling(&document, &start, &[("editor", "writer")]) };
+    // What it takes is said the same while it waits as when it is made.
+    let waits = start.progress(&next, &[]);
+    assert_eq!((waits.have, waits.needed, waits.could_sign), (0, 1, vec![did(&SAM)]));
+    let after = go(&start, &change(&start, next, &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(after.person(&did(&SAM)).unwrap().roles, ["owner", "writer"], "sorted, as everywhere");
+    let bot = after.member(&did(&BOT)).unwrap();
+    assert_eq!((bot.answers_to_role.as_deref(), after.answerers(bot).len()), (Some("writer"), 1));
+    assert!(after.membership(&did(&BOT), T0 + 20_000).is_some_and(|membership| !membership.paused));
+
+    // A version that renames a role and leaves it more people than it has room for is refused only where it makes it worse.
+    let mut full = document.clone();
+    full["blocks"][1]["custom"]["holders"] = json!({ "member": { "at_most": 1 } });
+    full["blocks"][2]["custom"]["needed"]["change_agreement"] = json!(1);
+    let start = found(&full, &signed(&full, &[&SAM, &DANA]), &NoRecords).unwrap();
+    let renamed = go(&start, &change(&start, Act::ChangeAgreement { document: calling(&full, &start, &[("member", "volunteer")]) }, &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(renamed.held_by("volunteer"), 1);
+    assert!(go(&renamed, &change(&renamed, add(&ERIN, "volunteer"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("has room for 1"));
+}
+
+#[test]
+fn a_role_and_its_time_can_change_in_one_version_with_its_name() {
+    let mut document = agreement(&[&SAM], &[&DANA], json!({ "needed": { "change_agreement": 1 } }));
+    document["blocks"][1]["custom"]["terms"] = json!({ "member": { "days": 365 }, "owner": { "days": 365 } });
+    let start = found(&document, &signed(&document, &[&SAM, &DANA]), &NoRecords).unwrap();
+    let mut next = calling(&document, &start, &[("member", "volunteer"), ("owner", "keeper")]);
+    next["blocks"][1]["custom"]["terms"]["volunteer"] = json!({ "days": 30 });
+    let entry = change(&start, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM);
+    let after = go(&start, &entry).unwrap();
+    let since = |member: &[u8; 32], role: &str| after.held.iter().find(|held| held.member == did(member) && held.role == role).map(|held| held.entry.clone());
+    assert_eq!(since(&DANA, "volunteer"), Some(entry.hash()), "another time is counted from this version on");
+    assert_eq!(since(&SAM, "keeper"), Some(start.team.clone()), "the same time goes on");
 }
