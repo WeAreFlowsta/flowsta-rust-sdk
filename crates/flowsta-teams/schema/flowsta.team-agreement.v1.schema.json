@@ -184,6 +184,20 @@
           },
           "description": "The powers of apps' own an AI member may hold. None unless listed."
         },
+        "was": {
+          "description": "Optional, in a version that replaces another. Roles this version calls by another name than the version before: each role of this agreement, and what it was called. Who holds the role holds it still, for the time they had it. No role of this agreement or of a later stage of it has the old name, and none of the version before, or of its stages to come, had the new one. A later stage says none.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 20,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,39}$",
+            "not": { "const": "every_person" }
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "is": {
           "type": "string",
           "minLength": 1,
@@ -398,6 +412,26 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 90
+        },
+        "who_can_be": {
+          "description": "Optional. Who can be a member, in the team's own words. Whoever joins signs the agreement that says it. Whether someone meets it is for the people who let them in or remove them, by the team's own counts: the history refuses nothing for these words. A later stage says it again or it no longer holds from that stage on.",
+          "type": "object",
+          "required": ["says"],
+          "additionalProperties": false,
+          "properties": {
+            "says": {
+              "description": "One line: \"People who work here\".",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "again_every_months": {
+              "description": "The team looks again at who meets it every so many months. Programs remind people of it; the history holds nobody to it.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60
+            }
+          }
         },
         "lengths": {
           "description": "Optional. How long things last in the team. The programs that make a link, renew an AI or remind someone follow these; the team's history refuses nothing for a longer one. Leave out what stays as it is where nothing is stated. A later stage states them again, or they go back to that.",

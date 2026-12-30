@@ -212,6 +212,20 @@
 //!   moment the agreement was complete, in a new version by the time
 //!   its proposer wrote on it. A later stage states the rule again or it no longer
 //!   holds from that stage on.
+//! - A new version can call a role by another name (`roles.custom.was`,
+//!   [`Rules::was`]): it says what the version before called it, and
+//!   whoever holds the role holds it still, for the time they had it.
+//!   It takes what any change of the agreement takes. The next version
+//!   does not say it again: write it from
+//!   [`Rules::for_the_next_version`]. [`Rules::rename_role`] renames a
+//!   role everywhere the rules name it; the parties block, which names the people who
+//!   started the team by their roles, is the writer's to change too.
+//! - An agreement can say who can be a member, in the team's own words
+//!   (`who_can_be`, [`WhoCanBe`]), and that the team looks at it again
+//!   every so many months. Whoever joins signs it. Whether someone meets
+//!   it is for the people who let them in or remove them, by the same
+//!   counts as ever: nothing in the history is refused for these words.
+//!   A later stage says it again or it no longer holds from that stage on.
 //! - An agreement can say how long things last (`lengths`,
 //!   [`Lengths`]): a link to join with, an ask to join, an AI before it
 //!   is renewed, how long before a day people are reminded of it, and a

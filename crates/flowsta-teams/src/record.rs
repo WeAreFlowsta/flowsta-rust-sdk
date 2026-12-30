@@ -908,6 +908,29 @@ impl State {
         self.objections = objections;
     }
 
+    /// The team with its roles called as this version of the agreement
+    /// calls them; `None` where it calls none of them otherwise.
+    fn called_as_in(&self, document: &Value) -> Result<Option<State>, String> {
+        // One that does not read is refused where it is applied, in its own words.
+        let Ok((new, _)) = crate::rules::rules(document) else { return Ok(None) };
+        if new.was.is_empty() {
+            return Ok(None);
+        }
+        let now = |role: &mut String| {
+            if let Some((to, _)) = new.was.iter().find(|(_, from)| from == role) {
+                *role = to.clone();
+            }
+        };
+        let mut state = State { rules: self.rules.called_as_in(&new)?, ..self.clone() };
+        for member in &mut state.members {
+            member.roles.iter_mut().for_each(now);
+            member.roles.sort();
+            member.answers_to_role.iter_mut().for_each(now);
+        }
+        state.held.iter_mut().for_each(|held| now(&mut held.role));
+        Ok(Some(state))
+    }
+
     /// Whether a new version of the agreement only takes powers away, as
     /// the count for it is chosen. Never with a later stage in force:
     /// the rules a new agreement starts from are then not the ones it
@@ -1481,7 +1504,10 @@ impl State {
     /// the notice before a removal, takes the signature of every person,
     /// whoever is away too: those are listed as well.
     fn everyone_for_a_new_agreement(&self, document: &Value, agreed: &[String]) -> Vec<String> {
-        let binds = crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.asks_more_notice_to_leave(&new) || self.rules.eases_removal_notice(&new));
+        // Asked of a team whose roles are called so already, as in
+        // [`apply`], the names do not match a second time and this says
+        // nothing of notice to leave: that is checked there by itself.
+        let binds = crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.called_as_in(&new).is_ok_and(|mine| mine.asks_more_notice_to_leave(&new)) || self.rules.eases_removal_notice(&new));
         if binds {
             return self.members.iter().filter(|member| member.kind == Kind::Person && !agreed.contains(&member.did)).map(|member| member.did.clone()).collect();
         }
@@ -1859,6 +1885,20 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
 /// anything.
 pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<State, String> {
     let proposal = &entry.proposal;
+    // A version that calls a role by another name is read against the
+    // team with the role called so already: whoever holds it holds it
+    // still, and what differs beside the name is what the version changes.
+    let called;
+    let state = match &proposal.act {
+        Act::ChangeAgreement { document } => match state.called_as_in(document)? {
+            Some(read) => {
+                called = read;
+                &called
+            }
+            None => state,
+        },
+        _ => state,
+    };
     let hash = proposal.hash();
     let rules = &state.rules;
     if state.ended {
