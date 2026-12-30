@@ -28,7 +28,8 @@
 //!   allows. A role is given beside the ones held ([`Act::GiveRole`]) and
 //!   taken away again ([`Act::TakeRole`]); anyone gives up a role of their
 //!   own.
-//! - **A team's agreement is never silent.** Nothing has a default: how
+//! - **A team's agreement is never silent.** Nothing that
+//!   decides who may do what has a default: how
 //!   many must sign each kind of change, what happens when someone who
 //!   may change the agreement cannot act, and what becomes of the team's material when someone leaves or
 //!   the team ends are all written in the agreement, and [`rules`] refuses
@@ -217,7 +218,10 @@
 //!   person's standing yes to a command that uses a secret. The programs
 //!   that make and show these follow it. Nothing in the history is
 //!   refused for a longer one: a link's own end, and an AI's own day,
-//!   are what the history holds, and the team placed those.
+//!   are what the history holds, and the team placed those. (A yes that
+//!   stands for an AI's asks is another thing, and is held to its own
+//!   limit.) Where an agreement states none, each is what [`LENGTHS`]
+//!   gives; a later stage states them again or goes back to that.
 //! - A rule can hold until a day ([`End`]): a count, or whether changes
 //!   are shown first. On that day any person in the team
 //!   says it has come ([`Act::Ended`]), read from the network's time, and

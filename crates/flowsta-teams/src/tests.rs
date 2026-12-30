@@ -1868,6 +1868,19 @@ fn the_schemas_name_what_the_checker_reads() {
     assert_eq!((read.keep_days, read.added, read.received, read.when_ended, read.open_to_ais.len()), (Some(2555), Added::GoesWithThem, Rights::NoRights, Rights::NoRights, 1));
     // The schema requires every answer the checker requires, and lists the same choices.
     assert_eq!(list(&defs["who_may"]["required"]), ["needed", "if_someone_cannot_act", "pause"]);
+    // Everything the checker reads in who_may is in the schema, and nothing else; the lengths with the same bounds.
+    let mut listed: Vec<&str> = defs["who_may"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+    let mut known = crate::rules::WHO_MAY_KEYS.to_vec();
+    listed.sort();
+    known.sort();
+    assert_eq!(listed, known);
+    let lengths = &defs["who_may"]["properties"]["lengths"];
+    assert_eq!(lengths["properties"].as_object().unwrap().len(), crate::rules::LENGTHS.len());
+    for length in crate::rules::LENGTHS {
+        let said = &lengths["properties"][length.name];
+        assert_eq!((said["minimum"].clone(), said["maximum"].clone()), (json!(length.least), json!(length.most)), "{}", length.name);
+        assert!(said["description"].as_str().unwrap().contains(&format!("{} where nothing is stated", length.unstated)), "{}", length.name);
+    }
     // The kinds the schema lets be counted by steps are the checker's, with its most steps.
     let counts = defs["who_may"]["properties"]["needed"]["properties"].as_object().expect("the counts are listed");
     let mut by_steps: Vec<&str> = counts.iter().filter(|(_, value)| value["$ref"] == "#/$defs/counted").map(|(kind, _)| kind.as_str()).collect();
@@ -5344,16 +5357,16 @@ fn an_agreement_says_how_long_links_asks_ais_reminders_and_a_yes_last() {
         other["blocks"][2]["custom"]["lengths"] = lengths;
         rules(&other)
     };
-    for (name, least, most, usual) in LENGTHS {
-        assert!((least..=most).contains(&u64::from(usual)), "{name}");
+    for crate::rules::Length { name, least, most, unstated } in LENGTHS {
+        assert!((least..=most).contains(&unstated), "{name}");
         for good in [least, most] {
-            assert_eq!(with(json!({ name: good })).unwrap().0.lengths.stated(name), Some(good as u32), "{name} {good}");
+            assert_eq!(with(json!({ name: good })).unwrap().0.lengths.stated(name), Some(good), "{name} {good}");
         }
-        for wrong in [json!(most + 1), json!(u64::from(u32::MAX) + 1 + least.max(1)), json!(-1), json!("7"), json!(1.5), json!(null)] {
+        for wrong in [json!(most + 1), json!(u64::from(u32::MAX) + 1 + u64::from(least.max(1))), json!(-1), json!("7"), json!(1.5), json!(null)] {
             assert!(with(json!({ name: wrong.clone() })).unwrap_err().iter().any(|problem| problem.to_string().contains("lengths")), "{name} {wrong}");
         }
         let mut set = Lengths::default();
-        assert!(set.set(name, Some(least as u32)) && !set.set(name, Some(most as u32 + 1)) && set.stated(name) == Some(least as u32));
+        assert!(set.set(name, Some(least)) && !set.set(name, Some(most + 1)) && set.stated(name) == Some(least));
         assert!(set.set(name, None) && set == Lengths::default());
     }
     for wrong in [json!({}), json!({ "join_link": 7 }), json!({ "join_link_days": 7, "other": 1 }), json!(7), json!({ "join_link_days": 0 })] {
@@ -5365,4 +5378,24 @@ fn an_agreement_says_how_long_links_asks_ais_reminders_and_a_yes_last() {
     let (longer, _) = with(json!({ "join_link_days": 8, "secret_yes_minutes": 0 })).unwrap();
     assert!(!start.rules.tightened_by(&longer) && start.rules.tightened_by(&start.rules.clone()));
     assert!(!unsaid.rules.tightened_by(&start.rules) && rules(&plain).is_ok());
+}
+
+#[test]
+fn a_later_stage_says_the_lengths_again_or_goes_back_to_what_they_are_unstated() {
+    let stage = |lengths: Option<Value>| {
+        let (mut document, ..) = team(&[&SAM, &DANA], &[&ERIN], json!({ "lengths": { "secret_yes_minutes": 0 } }));
+        let mut then: Vec<Value> = document["blocks"].as_array().unwrap()[1..4].to_vec();
+        let custom = then[1]["custom"].as_object_mut().unwrap();
+        custom.remove("lengths");
+        if let Some(lengths) = lengths {
+            custom.insert("lengths".into(), lengths);
+        }
+        document["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "says": "Once the team has ten people.", "when": { "people": 10 }, "blocks": then }]);
+        let (read, _) = rules(&document).unwrap_or_else(|problems| panic!("{problems:?}"));
+        assert_eq!(read.lengths.secret_yes_minutes(), 0);
+        assert_eq!(read.blocks(&|_, _| "As set out here.".into())[1]["custom"]["later"][0]["blocks"][1]["custom"].get("lengths"), document["blocks"][2]["custom"]["later"][0]["blocks"][1]["custom"].get("lengths"));
+        read.later[0].then.lengths
+    };
+    assert_eq!(stage(None).secret_yes_minutes(), 60);
+    assert_eq!(stage(Some(json!({ "ai_days": 7 }))).stated("ai_days"), Some(7));
 }
