@@ -167,6 +167,81 @@ pub struct LeaveNotice {
     pub roles: Vec<String>,
 }
 
+/// How long things take in a team, where its agreement says so
+/// (`who_may.custom.lengths`). They are signed with the agreement and
+/// followed by the programs that make a link, renew an AI or remind
+/// someone; the history of the team holds nobody to them. `None` where
+/// the agreement states nothing: the length is then the default each
+/// reader below gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lengths {
+    pub join_link_days: Option<u32>,
+    pub join_ask_days: Option<u32>,
+    pub ai_days: Option<u32>,
+    pub remind_days: Option<u32>,
+    pub secret_yes_minutes: Option<u32>,
+}
+
+/// A length an agreement can state: its name, the least and the most it can be, and what it is where the agreement states none.
+pub const LENGTHS: [(&str, u64, u64, u32); 5] = [("join_link_days", 1, 365, 90), ("join_ask_days", 1, 90, 30), ("ai_days", 1, 365, 90), ("remind_days", 1, 90, 14), ("secret_yes_minutes", 0, 1440, 60)];
+
+impl Lengths {
+    fn place(&mut self, name: &str) -> Option<&mut Option<u32>> {
+        match name {
+            "join_link_days" => Some(&mut self.join_link_days),
+            "join_ask_days" => Some(&mut self.join_ask_days),
+            "ai_days" => Some(&mut self.ai_days),
+            "remind_days" => Some(&mut self.remind_days),
+            "secret_yes_minutes" => Some(&mut self.secret_yes_minutes),
+            _ => None,
+        }
+    }
+
+    /// What the agreement states for a length, by its name in [`LENGTHS`].
+    pub fn stated(mut self, name: &str) -> Option<u32> {
+        self.place(name).and_then(|length| *length)
+    }
+
+    /// Sets a length, or with `None` states nothing for it. False, and
+    /// nothing is set, for a name not in [`LENGTHS`] or a length outside
+    /// what it can be.
+    pub fn set(&mut self, name: &str, length: Option<u32>) -> bool {
+        let within = LENGTHS.iter().find(|(have, ..)| *have == name).is_some_and(|(_, least, most, _)| length.is_none_or(|length| (*least..=*most).contains(&u64::from(length))));
+        match self.place(name).filter(|_| within) {
+            Some(place) => {
+                *place = length;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// How long a link to join with works.
+    pub fn join_link_days(self) -> u32 {
+        self.join_link_days.unwrap_or(LENGTHS[0].3)
+    }
+
+    /// How long someone's ask to join waits for an answer.
+    pub fn join_ask_days(self) -> u32 {
+        self.join_ask_days.unwrap_or(LENGTHS[1].3)
+    }
+
+    /// How long an AI is in the team before it is renewed.
+    pub fn ai_days(self) -> u32 {
+        self.ai_days.unwrap_or(LENGTHS[2].3)
+    }
+
+    /// How long before a day a role, a rule or the team ends people are told.
+    pub fn remind_days(self) -> u32 {
+        self.remind_days.unwrap_or(LENGTHS[3].3)
+    }
+
+    /// How long a person's yes to a command that uses a secret can stand. 0: each use is asked for.
+    pub fn secret_yes_minutes(self) -> u32 {
+        self.secret_yes_minutes.unwrap_or(LENGTHS[4].3)
+    }
+}
+
 /// The most days a team can have too few people before it ends.
 pub const MAX_BELOW_DAYS: u64 = 365;
 
@@ -664,6 +739,9 @@ pub struct Rules {
     pub tie_breaker: Option<TieBreaker>,
     /// The notice a person gives before leaving (`who_may.custom.leave_notice`).
     pub leave_notice: Option<LeaveNotice>,
+    /// How long links, asks, AIs, reminders and a standing yes last
+    /// (`who_may.custom.lengths`).
+    pub lengths: Lengths,
     /// When the team ends by itself (`who_may.custom.team_ends`).
     pub team_ends: TeamEnds,
     /// What becomes of what a person added, when they leave or are removed.
@@ -990,6 +1068,8 @@ impl Rules {
             // Nor is a change to when the team ends by itself.
             && self.team_ends == new.team_ends
             && self.leave_notice == new.leave_notice
+            // Nor is how long anything lasts.
+            && self.lengths == new.lengths
             && self.added == new.added
             && self.received == new.received
             && self.removed == new.removed
@@ -1293,6 +1373,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut tie_breaker: Option<TieBreaker> = None;
     let mut team_ends = TeamEnds::default();
     let mut leave_notice: Option<LeaveNotice> = None;
+    let mut lengths = Lengths::default();
     let mut added: Option<Added> = None;
     let mut received: Option<Rights> = None;
     let mut removed: Option<(Added, Rights)> = None;
@@ -1423,7 +1504,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         }
                     }
                     "who_may" => {
-                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "if_nobody_is_left", "objection", "removal_notice_days", "tie_breaker", "team_ends", "leave_notice", "pause", "how", "limits", "later", "join", "life"], &mut problems);
+                        only(custom, &at, &["needed", "a_new_agreement_needs", "if_someone_cannot_act", "if_nobody_is_left", "objection", "removal_notice_days", "tie_breaker", "team_ends", "leave_notice", "lengths", "pause", "how", "limits", "later", "join", "life"], &mut problems);
                         if let Some(stated) = custom.get("if_nobody_is_left") {
                             let read = stated.as_object().filter(|rest| rest.keys().all(|key| ["the_rest", "after_days"].contains(&key.as_str()))).and_then(|rest| {
                                 let needed = rest.get("the_rest").and_then(needed_of).filter(|needed| !matches!(needed, Needed::Count(_)))?;
@@ -1597,6 +1678,20 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                         unread.push("leave_notice".into());
                                         say(&mut problems, format!("{at}.leave_notice"), format!("must say how much notice a person gives before leaving: {{\"days\": 1 to {MAX_SHOWN_DAYS}}} for every person, or with \"roles\": [roles of this agreement] for the people who hold one of them."))
                                     }
+                                }
+                            }
+                        }
+                        match custom.get("lengths") {
+                            None => {}
+                            Some(stated) => {
+                                let mut read = Lengths::default();
+                                let whole = stated.as_object().filter(|stated| !stated.is_empty()).is_some_and(|stated| stated.iter().all(|(name, length)| length.as_u64().and_then(|length| u32::try_from(length).ok()).is_some_and(|length| read.set(name, Some(length)))));
+                                if whole {
+                                    lengths = read;
+                                } else {
+                                    unread.push("lengths".into());
+                                    let each = LENGTHS.map(|(name, least, most, _)| format!("\"{name}\": {least} to {most}")).join(", ");
+                                    say(&mut problems, format!("{at}.lengths"), format!("must say how long things last in the team, each a whole number and at least one of them: {{{each}}}. Leave out what stays as it is without a rule."))
                                 }
                             }
                         }
@@ -2114,7 +2209,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, removal_notice, tie_breaker, team_ends, leave_notice, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, removal_notice, tie_breaker, team_ends, leave_notice, lengths, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -2498,6 +2593,10 @@ impl Rules {
                 stated.insert("roles".into(), serde_json::json!(notice.roles));
             }
             who_may.insert("leave_notice".into(), Value::Object(stated));
+        }
+        if self.lengths != Lengths::default() {
+            let stated: serde_json::Map<String, Value> = LENGTHS.iter().filter_map(|(name, ..)| Some(((*name).to_string(), serde_json::json!(self.lengths.stated(name)?)))).collect();
+            who_may.insert("lengths".into(), Value::Object(stated));
         }
         if self.team_ends != TeamEnds::default() {
             let mut ends = serde_json::Map::new();
