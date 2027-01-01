@@ -5671,7 +5671,8 @@ fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
         assert!(other.tightened_by(&(*other).clone()));
     }
     // A role called by another name is called so in both.
-    let mut renamed = Rules { about: said.about.clone(), ..paged.clone() };
+    let mut renamed = paged.clone();
+    renamed.about = said.about.clone();
     assert!(renamed.rename_role("member", "watch"));
     assert_eq!(renamed.page[1], "role.watch");
     assert_eq!(renamed.about[1], ("watch".to_string(), "Takes part.".to_string()));
