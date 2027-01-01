@@ -152,9 +152,19 @@ fn sign(seed: u8, text: &str, at: u64) -> teams::Signature {
 /// A group of these people whose members may see and replace an app's keys.
 /// Two of them together remove a third.
 fn group(seeds: &[u8]) -> ShownTeam {
+    team_removing_with(seeds, 2)
+}
+
+/// The same, where this many together remove someone.
+fn team_removing_with(seeds: &[u8], count: u32) -> ShownTeam {
     let people: Vec<String> = seeds.iter().map(|seed| did(*seed)).collect();
     let powers = [(SEE.to_string(), "See the apps".to_string()), (KEYS.to_string(), "Replace the keys".to_string()), ("app:other:thing".to_string(), "Something else".to_string())];
-    let founding = teams::group_agreement("Tool Co", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &powers);
+    let mut founding = teams::group_agreement("Tool Co", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &powers);
+    for block in founding["blocks"].as_array_mut().unwrap() {
+        if block["block"] == "who_may" {
+            block["custom"]["needed"]["remove_member"] = count.into();
+        }
+    }
     let hash = flowsta_agreements::check(&founding).expect("the agreement reads").hash;
     let founding_signed = seeds[..1]
         .iter()
@@ -220,7 +230,7 @@ fn a_server_hears_what_a_person_may_do_in_its_app_and_of_nobody_else() {
     let shown = group(&[1, 2, 3]);
     let answer = ask(&shown, &[2, 9], None).unwrap();
     assert_eq!((answer.title.as_str(), answer.ended, answer.team == team_of(&shown)), ("Tool Co", false, true));
-    assert_eq!(answer.known, Known { number: 0, hash: team_of(&shown), behind: 0 });
+    assert_eq!(answer.known, Known::default());
     assert_eq!(answer.people.len(), 2, "only those asked about");
     let mut can = answer.people[0].can.clone();
     can.sort();
@@ -257,7 +267,13 @@ fn someone_removed_cannot_show_the_team_as_it_was() {
     // 1's Vault tells the server, which asks about whoever it holds an answer for.
     let told = ask(&after, &[1, 3], None).unwrap();
     assert_eq!((told.people[0].in_team, told.people[1].in_team), (true, false));
-    assert_eq!(told.known, Known { number: 1, hash: removal.hash(), behind: 2 }, "both who signed it stand behind it");
+    let id = team_of(&after);
+    let marks = |seeds: &[u8]| seeds.iter().map(|seed| (mark(&id, &did(*seed)), 1)).collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(told.known, Known { line: vec![removal.hash()[..32].to_string()], stood: marks(&[1, 2]), out: marks(&[3]), took: 1 }, "both who signed it stand behind it");
+    // It is kept as JSON and comes back the same, and names nobody.
+    let kept = told.known.to_value().to_string();
+    assert_eq!(Known::from_value(&serde_json::from_str(&kept).unwrap()), Some(told.known.clone()));
+    assert!(!kept.contains("did:flowsta"));
     // 3 shows the team from before: refused, and the team still reads for the others.
     assert_eq!(ask(&before, &[3], Some(&told.known)), Err(Refused::Older));
     assert!(ask(&after, &[2], Some(&told.known)).unwrap().people[0].in_team);
@@ -290,7 +306,7 @@ fn two_changes_at_one_moment_settle_once_people_have_moved_on() {
     let mut first = team.clone();
     first.entries = vec![lost.clone()];
     let told = ask(&first, &[1], None).unwrap().known;
-    assert_eq!((told.hash.as_str(), told.behind), (lost.hash().as_str(), 2));
+    assert_eq!((told.number(), told.stood.len()), (1, 2));
     // Shown both with nobody's note yet, the server keeps what it was told.
     assert_eq!(ask(&both, &[1], Some(&told)), Err(Refused::Disputed));
     // One who stood behind it has noted the other: one left each way.
@@ -299,7 +315,134 @@ fn two_changes_at_one_moment_settle_once_people_have_moved_on() {
     // The other has too.
     both.heads.push(note(&team, 2, &won.hash(), 1));
     let now = ask(&both, &[1], Some(&told)).unwrap();
-    assert_eq!((now.known.hash, now.known.behind), (won.hash(), 2));
+    assert_eq!((now.known.line, now.known.stood.len()), (vec![won.hash()[..32].to_string()], 2));
+}
+
+/// Takes back a proposal nobody made: a change any person may place alone,
+/// and that changes nothing.
+fn nothing(n: u8) -> teams::Act {
+    teams::Act::TakeBack { proposal: hex::encode([n; 32]) }
+}
+
+/// `shown` with this change in it too, and these people's notes on it.
+fn with(shown: &ShownTeam, entry: &teams::Entry, noted: &[u8]) -> ShownTeam {
+    let mut shown = shown.clone();
+    shown.entries.push(entry.clone());
+    shown.heads.extend(noted.iter().map(|seed| note(&shown, *seed, &entry.hash(), entry.number)).collect::<Vec<_>>());
+    shown
+}
+
+/// This change with one more person's own signature on it: its hash stays.
+fn also_signed(entry: &teams::Entry, by: u8) -> teams::Entry {
+    let mut entry = entry.clone();
+    let (team, hash, at) = (entry.proposal.team.clone(), entry.proposal.hash(), entry.proposal.at + 5);
+    entry.signatures.insert(0, sign(by, &teams::sign_text(&team, &hash, &did(by), at), at));
+    entry
+}
+
+#[test]
+fn nobody_undoes_their_own_removal() {
+    // 1 alone removes 3, and the server is told.
+    let team = team_removing_with(&[1, 2, 3, 4], 1);
+    let id = team_of(&team);
+    let removal = change_after(&team, (&id, 0), remove(3), &[1]);
+    let told = ask(&with(&team, &removal, &[]), &[3], None).unwrap();
+    assert!(!told.people[0].in_team);
+    // 3 places a change of their own at that point, notes it, signs the
+    // removal too, and leaves out whatever anyone else wrote.
+    let own = change_after(&team, (&id, 0), nothing(7), &[3]);
+    for removal in [removal.clone(), also_signed(&removal, 3)] {
+        for entries in [vec![removal.clone(), own.clone()], vec![own.clone(), removal.clone()]] {
+            let mut doctored = with(&team, &own, &[3]);
+            doctored.entries = entries;
+            assert_eq!(state_of(&doctored).head, own.hash(), "read by itself, it stands");
+            assert_eq!(ask(&doctored, &[3], Some(&told.known)), Err(Refused::Disputed));
+        }
+    }
+    // Without the removal in it, it is only older.
+    assert_eq!(ask(&with(&team, &own, &[3]), &[3], Some(&told.known)), Err(Refused::Older));
+    // Nor with one friend in the team. More people than stood behind the
+    // removal win, as they do in the team itself.
+    assert_eq!(ask(&with(&with(&team, &removal, &[]), &own, &[3, 4]), &[3], Some(&told.known)), Err(Refused::Disputed));
+    assert!(ask(&with(&with(&team, &removal, &[]), &own, &[3, 4, 2]), &[3], Some(&told.known)).is_ok());
+}
+
+#[test]
+fn who_stood_behind_a_change_is_not_forgotten() {
+    let team = team_removing_with(&[1, 2, 3, 4, 5], 1);
+    let id = team_of(&team);
+    let removal = change_after(&team, (&id, 0), remove(3), &[1]);
+    let told = ask(&with(&team, &removal, &[1, 2, 5]), &[3], None).unwrap().known;
+    // 4, a friend of 3, makes the next change alone, and the history is
+    // shown with everyone's notes left out.
+    let next = change_after(&team, (&removal.hash(), 1), nothing(8), &[4]);
+    let bare = with(&with(&team, &removal, &[]), &next, &[]);
+    let told = ask(&bare, &[4], Some(&told)).unwrap().known;
+    assert_eq!((told.number(), told.stood.len()), (2, 4));
+    let own = change_after(&team, (&id, 0), nothing(7), &[3]);
+    assert_eq!(ask(&with(&bare, &own, &[3, 4]), &[3], Some(&told)), Err(Refused::Disputed));
+    // Two of the three who stood behind the removal having noted the
+    // other, it is three against one.
+    assert!(ask(&with(&bare, &own, &[3, 4, 2, 5]), &[3], Some(&told)).is_ok());
+}
+
+#[test]
+fn a_change_shown_to_a_server_alone_holds_the_team_up_only_for_a_while() {
+    // 3 shows the server a change and never puts it in the team.
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let hidden = change_after(&team, (&id, 0), nothing(7), &[3]);
+    let told = ask(&with(&team, &hidden, &[3]), &[3], None).unwrap().known;
+    assert_eq!(ask(&team, &[1], Some(&told)), Err(Refused::Older));
+    // The team's next change, once two have noted it, goes on without it.
+    let real = change_after(&team, (&id, 0), nothing(9), &[1]);
+    assert_eq!(ask(&with(&team, &real, &[1]), &[1], Some(&told)), Err(Refused::Older));
+    assert_eq!(ask(&with(&team, &real, &[1, 2]), &[1], Some(&told)).unwrap().known.number(), 1);
+    // Removing them is not held up at all: they cannot keep their powers
+    // by having shown the server something first, in a team of two either.
+    for people in [&[1u8, 2, 3][..], &[1, 3]] {
+        let team = team_removing_with(people, 1);
+        let id = team_of(&team);
+        let hidden = change_after(&team, (&id, 0), nothing(7), &[3]);
+        let told = ask(&with(&team, &hidden, &[3]), &[3], None).unwrap().known;
+        let removal = change_after(&team, (&id, 0), remove(3), &[1]);
+        let now = ask(&with(&team, &removal, &[]), &[3], Some(&told)).unwrap();
+        assert!(!now.people[0].in_team);
+        // And it stays so when they show theirs again.
+        assert!(ask(&with(&with(&team, &removal, &[]), &hidden, &[3]), &[3], Some(&now.known)).is_err());
+    }
+}
+
+#[test]
+fn someone_leaving_holds_up_nobody_they_leave_behind() {
+    // 3 shows the server their leaving, and never puts it in the team.
+    let team = team_removing_with(&[1, 3], 1);
+    let id = team_of(&team);
+    let leaving = change_after(&team, (&id, 0), teams::Act::Leave, &[3]);
+    let told = ask(&with(&team, &leaving, &[3]), &[3], None).unwrap();
+    assert!(!told.people[0].in_team && told.known.stood.is_empty());
+    let real = change_after(&team, (&id, 0), nothing(9), &[1]);
+    assert!(ask(&with(&team, &real, &[1]), &[1], Some(&told.known)).unwrap().people[0].in_team);
+}
+
+#[test]
+fn people_added_after_two_lines_part_decide_nothing_between_them() {
+    // 3 adds 7 and 8, two of their own, in a line beside the team's.
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let (id, state) = (team_of(&team), state_of(&team));
+    let add = |who: u8| teams::Act::Add { member: did(who), kind: teams::Kind::Person, roles: state.members[0].roles.clone(), answers_to: None, answers_to_role: None, until: None, agreement: state.rules.hash.clone() };
+    let first = change_after(&team, (&id, 0), add(7), &[3, 7]);
+    let second = change_after(&team, (&first.hash(), 1), add(8), &[3, 8]);
+    let theirs = with(&with(&team, &first, &[]), &second, &[3, 7, 8]);
+    let told = ask(&theirs, &[7], None).unwrap();
+    assert!(told.people[0].in_team);
+    assert_eq!(told.known.stood.len(), 3);
+    // Two of the team's own against one of them.
+    let real = change_after(&team, (&id, 0), nothing(9), &[1]);
+    let settled = ask(&with(&team, &real, &[1, 2]), &[7], Some(&told.known)).unwrap();
+    assert!(!settled.people[0].in_team);
+    // Shown again with the three notes, theirs has one against two.
+    assert!(ask(&theirs, &[7], Some(&settled.known)).is_err());
 }
 
 #[test]
@@ -315,17 +458,17 @@ fn a_change_that_rests_on_a_time_counts_with_the_nodes_proof_and_not_without() {
     let team = team_of(&shown);
     let check = |shown: &ShownTeam, now: u64| shown.check(&Question { team: &team, who: &[did(4)], app: "flowsta-dev", known: None, holders: Some(&list), now }, &NoRecords).unwrap();
     // No proof of the time: the change waits. Their last day still counts.
-    assert_eq!(check(&shown, day - 1).known.number, 1);
+    assert_eq!(check(&shown, day - 1).known.number(), 1);
     assert!(check(&shown, day - 1).people[0].in_team && !check(&shown, day + 1).people[0].in_team);
     let about = proposal_about(&end.proposal.hash());
     let mut early = shown.clone();
     early.timed.push(timed(&about, &[(1, day as i64 - 5), (2, day as i64 - 5)]));
-    assert_eq!(check(&early, day - 1).known.number, 1, "held before the day");
+    assert_eq!(check(&early, day - 1).known.number(), 1, "held before the day");
     let mut alone = shown.clone();
     alone.timed.push(timed(&about, &[(1, day as i64 + 5)]));
-    assert_eq!(check(&alone, day - 1).known.number, 1, "one node's word");
+    assert_eq!(check(&alone, day - 1).known.number(), 1, "one node's word");
     shown.timed.push(timed(&about, &[(1, day as i64 + 5), (2, day as i64 + 9)]));
-    assert_eq!(check(&shown, day - 1).known.number, 2);
+    assert_eq!(check(&shown, day - 1).known.number(), 2);
 }
 
 #[test]
@@ -351,6 +494,20 @@ fn what_the_built_module_is_checked_with() {
     let mut after = before.clone();
     change(&mut after, remove(3), &[1, 2]);
     std::fs::create_dir_all(&folder).unwrap();
-    let out = json!({ "team": team_of(&before), "people": [did(1), did(3)], "now": T0 + DAY, "before": before.to_value().to_string(), "after": after.to_value().to_string() });
+    // A year of a team of five: a change every other day, and each
+    // person's note every day.
+    let mut year = group(&[1, 2, 3, 4, 5]);
+    let mut at = (team_of(&year), 0u64);
+    for day in 0..365u64 {
+        if day % 2 == 0 {
+            let entry = change_after(&year, (&at.0, at.1), nothing(day as u8), &[1 + (day % 5) as u8]);
+            at = (entry.hash(), entry.number);
+            year.entries.push(entry);
+        }
+        let notes: Vec<_> = (1..=5).map(|by| note(&year, by, &at.0, at.1)).collect();
+        year.heads.extend(notes);
+    }
+    let year = json!({ "team": team_of(&year), "people": [did(1)], "changes": at.1, "shown": year.to_value().to_string() });
+    let out = json!({ "year": year, "team": team_of(&before), "people": [did(1), did(3)], "now": T0 + DAY, "before": before.to_value().to_string(), "after": after.to_value().to_string() });
     std::fs::write(std::path::Path::new(&folder).join("team.json"), out.to_string()).unwrap();
 }

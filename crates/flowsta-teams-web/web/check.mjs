@@ -14,7 +14,7 @@ assert.deepEqual(
 const given = JSON.parse(readFileSync(process.argv[3], "utf8"));
 const [ada, kim] = given.people;
 const checker = await loadTeamChecker(bytes);
-const ask = (shown, who, known) =>
+const ask = (shown, who, known = null) =>
   checker.check(shown, {
     team: given.team,
     who,
@@ -39,10 +39,24 @@ assert.equal(ask(given.before, [kim], after.known).refused, "older");
 
 assert.equal(ask("not json", [ada]).refused, "not_a_team");
 assert.equal(
-  checker.check(given.after, { team: given.team }).refused,
+  checker.check(given.after, { team: given.team, known: null }).refused,
   "bad_question",
 );
+assert.throws(() => checker.check(given.after, { team: given.team }));
 const other = given.after.replace("Tool Co", "Tool Go");
 assert.notEqual(ask(other, [ada]).ok, true, "a changed agreement is no team");
 
-console.log(`ok: ${bytes.length} bytes`);
+// A year of a team, within what a server waits for.
+const { year } = given;
+const asked = { team: year.team, who: year.people, app: "flowsta-dev", now: given.now };
+const began = performance.now();
+const whole = checker.check(year.shown, { ...asked, known: null });
+const took = Math.round(performance.now() - began);
+assert.equal(whole.ok, true);
+assert.equal(whole.number, year.changes);
+assert.equal(checker.check(year.shown, { ...asked, known: whole.known }).ok, true);
+assert.ok(took < 5000, `a year of a team took ${took} ms`);
+
+console.log(
+  `ok: ${bytes.length} bytes; a year of a team, ${year.shown.length} bytes, in ${took} ms; known is ${JSON.stringify(whole.known).length} bytes`,
+);

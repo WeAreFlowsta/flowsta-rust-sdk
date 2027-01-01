@@ -14,21 +14,39 @@
 //!
 //! ```json
 //! { "team": "...", "who": ["did:flowsta:..."], "app": "my-app", "now": 1799226000000,
-//!   "known": { "number": 3, "hash": "...", "behind": 2 },
+//!   "known": null,
 //!   "holders": { "need": 2, "keys": ["uhCAk...", "uhCAk..."] } }
 //! ```
 //!
-//! `known` is the answer's own from the time before, left out the first
-//! time. `holders` is the list of nodes whose time counts, from a node
-//! manifest whose signature the caller has checked; without it a change
-//! that rests on a time waits.
+//! `known` is the answer's own from the time before, whole and unchanged,
+//! and `null` the first time. It is never left out: a store that was asked
+//! and did not answer is not a team that was never shown, and with `null`
+//! an old history is accepted. Store an answer's `known` only where the one
+//! the question was asked with is still what is stored, so that two
+//! questions side by side do not undo each other.
+//!
+//! `holders` is the list of nodes whose time counts, from a node manifest
+//! whose signature the caller has checked, with the nodes that were retired
+//! kept in it; without it a change that rests on a time waits.
+//!
+//! In the answer, `can` is what a person may do for as long as the team
+//! stays as it is, and `can_until` what they may do until a moment. A server
+//! that keeps an answer for a while stops at that moment, and at `until`.
+//!
+//! The module cannot ask which devices were removed from an identity: a
+//! removed device's signature still counts here.
 
 use flowsta_certificates::NoRecords;
 use flowsta_team_history::{Holders, Known, Question, Refused, ShownTeam};
 use serde_json::{json, Value};
 
+/// A moment as a number JavaScript holds exactly.
+fn exact(moment: u64) -> u64 {
+    moment.min((1 << 53) - 1)
+}
+
 /// Asks `shown` the `question`, both as JSON text. Answers
-/// `{ ok: true, team, title, ended, known, people }`, or
+/// `{ ok: true, team, title, ended, number, known, people }`, or
 /// `{ ok: false, refused, says }` with `refused` one of `bad_question`,
 /// `not_a_team`, `another_team`, `older` and `disputed`.
 pub fn check(shown: &str, question: &str) -> Value {
@@ -39,11 +57,12 @@ pub fn check(shown: &str, question: &str) -> Value {
     let Some(who) = asked.get("who").and_then(Value::as_array).and_then(|who| who.iter().map(|did| did.as_str().map(str::to_string)).collect::<Option<Vec<String>>>()) else { return bad("The question names who it is about.") };
     // What is given and does not read is an error, never taken as left
     // out: without `known`, an old history would be accepted.
-    let known = match asked.get("known").filter(|known| !known.is_null()) {
-        None => None,
-        Some(known) => match (known.get("number").and_then(Value::as_u64), known.get("hash").and_then(Value::as_str), known.get("behind").and_then(Value::as_u64)) {
-            (Some(number), Some(hash), Some(behind)) => Some(Known { number, hash: hash.to_string(), behind }),
-            _ => return bad("What was known before does not read."),
+    let known = match asked.get("known") {
+        None => return bad("The question says what was known before, or null the first time."),
+        Some(Value::Null) => None,
+        Some(known) => match Known::from_value(known) {
+            Some(known) => Some(known),
+            None => return bad("What was known before does not read."),
         },
     };
     let holders = match asked.get("holders").filter(|holders| !holders.is_null()).map(Holders::from_value) {
@@ -62,8 +81,9 @@ pub fn check(shown: &str, question: &str) -> Value {
             "team": answer.team,
             "title": answer.title,
             "ended": answer.ended,
-            "known": { "number": answer.known.number, "hash": answer.known.hash, "behind": answer.known.behind },
-            "people": answer.people.iter().map(|person| json!({ "did": person.did, "in_team": person.in_team, "by_link": person.by_link, "roles": person.roles, "can": person.can, "ask": person.ask, "until": person.until })).collect::<Vec<_>>(),
+            "number": answer.known.number(),
+            "known": answer.known.to_value(),
+            "people": answer.people.iter().map(|person| json!({ "did": person.did, "in_team": person.in_team, "away": person.away, "by_link": person.by_link, "roles": person.roles, "can": person.can, "can_until": person.can_until.iter().map(|(power, until)| json!({ "power": power, "until": exact(*until) })).collect::<Vec<_>>(), "ask": person.ask, "until": person.until.map(exact) })).collect::<Vec<_>>(),
         }),
         Err(why) => refused(why),
     }
@@ -108,16 +128,16 @@ mod tests {
 
     #[test]
     fn a_question_that_does_not_read_is_never_answered() {
-        let good = json!({ "team": "t", "app": "a", "now": 5, "who": [] });
+        let good = json!({ "team": "t", "app": "a", "now": 5, "who": [], "known": null });
         let with = |key: &str, value: Value| {
             let mut changed = good.clone();
             changed[key] = value;
             changed.to_string()
         };
-        for wrong in ["".to_string(), "{}".into(), with("team", json!("")), with("app", json!(1)), with("now", json!("5")), with("who", json!([1])), with("known", json!({})), with("known", json!("x")), with("known", json!({ "number": 1, "hash": "h" })), with("holders", json!({}))] {
+        for wrong in ["".to_string(), "{}".into(), with("team", json!("")), with("app", json!(1)), with("now", json!("5")), with("who", json!([1])), with("known", json!({})), with("known", json!("x")), with("known", json!({ "line": ["h"], "stood": {}, "out": {}, "took": 0 })), with("known", json!({ "line": [], "stood": {}, "out": {}, "took": 1 })), json!({ "team": "t", "app": "a", "now": 5, "who": [] }).to_string(), with("holders", json!({}))] {
             assert_eq!(check("{}", &wrong)["refused"], "bad_question", "{wrong}");
         }
-        for fine in [good.to_string(), with("known", Value::Null), with("holders", Value::Null)] {
+        for fine in [good.to_string(), with("known", json!({ "line": [], "stood": {}, "out": {}, "took": 0 })), with("holders", Value::Null)] {
             assert_eq!(check("{}", &fine)["refused"], "not_a_team");
         }
     }
