@@ -1262,6 +1262,28 @@ fn what_someone_places_themselves_goes_after_their_own_removal() {
         let more = [vouch(&go(&start, &left).unwrap(), &DANA)];
         assert_eq!(read_with(&[gone.clone(), left.clone()], &more).applied[0].hash, left.hash());
     }
+    // Nor at the point before it: the change their removal follows stands.
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let read_with = |entries: &[Entry], heads: &[Head]| read(&document, &records, entries, heads, &NoRecords, &|_| None).unwrap();
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    let one = go(&start, &invite).unwrap();
+    let gone = change(&one, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM);
+    let two = go(&one, &gone).unwrap();
+    let left = change(&start, Act::Leave, &ERIN, &[&ERIN], &ERIN);
+    let even = [vouch(&two, &SAM), vouch(&go(&start, &left).unwrap(), &ERIN)];
+    let record = read_with(&[left.clone(), gone.clone(), invite.clone()], &even);
+    assert_eq!(record.applied.iter().map(|a| a.hash.clone()).collect::<Vec<_>>(), [invite.hash(), gone.hash()]);
+    // Without the removal, the leaving goes first as it did; nor does one
+    // that does not hold there count.
+    assert_eq!(read_with(&[left.clone(), invite.clone()], &even[1..]).applied[0].hash, left.hash());
+    let mut forged = gone.clone();
+    forged.signatures[0].signature[0] ^= 1;
+    let both = [vouch(&one, &SAM), even[1].clone()];
+    assert_eq!(read_with(&[left.clone(), invite.clone(), forged], &both).applied[0].hash, left.hash());
+    // A removal nobody has vouched for yet does not put back a change somebody has.
+    let bare = change(&start, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM);
+    assert_eq!(read_with(&[left.clone(), bare], &even[1..]).applied[0].hash, left.hash());
+
     // Each removes the other: neither goes after the other by this, and the lower hash goes first.
     let (document, records, three) = team(&[&SAM, &DANA, &MIA], &[], json!({}));
     let one = change(&three, Act::Remove { member: did(&DANA) }, &SAM, &[&SAM, &MIA], &SAM);
