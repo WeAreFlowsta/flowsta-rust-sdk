@@ -786,7 +786,7 @@ pub struct Rules {
     pub a_new_agreement_needs_everyone: bool,
     pub if_someone_cannot_act: IfSomeoneCannotAct,
     /// What the rest of the team may do when nobody is left who could
-    /// replace the person who runs it
+    /// replace the person who runs it or change its agreement
     /// (`who_may.custom.if_nobody_is_left`): this share of the people
     /// who were in the team when the missing person last acted name
     /// someone to take over, after this many days. `None` unless the
@@ -1797,7 +1797,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 Some(read) => rest_takes_over = Some(read),
                                 None => {
                                     unread.push("if_nobody_is_left".into());
-                                    say(&mut problems, format!("{at}.if_nobody_is_left"), format!("must be {{\"the_rest\": a share (\"more_than_half\", \"two_thirds\", \"three_quarters\") or \"all\", \"after_days\": {MIN_REST_DAYS} to {MAX_WAIT_DAYS}}}: when nobody who runs the team is left, that share of the others name someone to take over after those days."));
+                                    say(&mut problems, format!("{at}.if_nobody_is_left"), format!("must be {{\"the_rest\": a share (\"more_than_half\", \"two_thirds\", \"three_quarters\") or \"all\", \"after_days\": {MIN_REST_DAYS} to {MAX_WAIT_DAYS}}}: when nobody is left who could replace the person who runs the team or change its agreement, that share of the others name someone to take over after those days."));
                                 }
                             }
                         }
@@ -2489,7 +2489,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
         say(&mut problems, "the parties block", format!("names more than {MAX_MEMBERS} people."));
     }
     if rest_takes_over.is_some() && !matches!(if_someone_cannot_act, Some(IfSomeoneCannotAct::TheOthers { .. }) | None) {
-        say(&mut problems, place("who_may", "if_nobody_is_left"), "is said beside a person named to take over, or beside \"nobody_yet\". The agreement names one way: say the others replace someone who cannot act, and that the rest of the team do when nobody who runs it is left.");
+        say(&mut problems, place("who_may", "if_nobody_is_left"), "is said beside a person named to take over, or beside \"nobody_yet\". The agreement names one way: say the others replace someone who cannot act, and that the rest of the team do when nobody is left who could.");
     }
     if let Some(IfSomeoneCannotAct::Named { who, .. }) = &if_someone_cannot_act {
         if founders.iter().any(|(did, held)| did == who && roles.iter().any(|(name, may)| held.contains(name) && may.contains(&May::ChangeAgreement))) {
