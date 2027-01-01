@@ -5587,7 +5587,7 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     // Twice in one version is once; back to what it was is nothing to say; and a name just given up is not taken by another role.
     assert!(merged.rename_role("member", "helper") && merged.rename_role("helper", "volunteer") && merged.was == [("volunteer".to_string(), "member".to_string())]);
     assert!(!merged.rename_role("editor", "member"));
-    assert!(merged.rename_role("volunteer", "member") && sorted(&merged) == sorted(&start.rules));
+    assert!(merged.rename_role("volunteer", "member") && merged.in_one_order() == start.rules.in_one_order());
     let mut taken_in = document.clone();
     taken_in["replaces"] = json!(start.rules.hash);
     taken_in["blocks"][0]["roles"] = json!({ "owner": [did(&SAM)], "editor": [did(&DANA)] });
@@ -5671,15 +5671,6 @@ fn a_role_and_its_time_can_change_in_one_version_with_its_name() {
     let since = |member: &[u8; 32], role: &str| after.held.iter().find(|held| held.member == did(member) && held.role == role).map(|held| held.entry.clone());
     assert_eq!(since(&DANA, "volunteer"), Some(entry.hash()), "another time is counted from this version on");
     assert_eq!(since(&SAM, "keeper"), Some(start.team.clone()), "the same time goes on");
-}
-
-/// The rules with their roles and counts sorted by name.
-fn sorted(rules: &Rules) -> Rules {
-    let mut rules = rules.clone();
-    rules.roles.sort_by(|a, b| a.0.cmp(&b.0));
-    rules.app_powers.sort_by(|a, b| a.0.cmp(&b.0));
-    rules.needed.sort_by(|a, b| a.0.cmp(&b.0));
-    rules
 }
 
 /// A build of serde_json keeps the order an object was written in or sorts
