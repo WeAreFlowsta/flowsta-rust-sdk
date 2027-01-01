@@ -3286,6 +3286,103 @@ fn a_stage_that_asks_is_due_and_changes_nothing_by_itself() {
 }
 
 #[test]
+fn what_an_app_lets_a_role_do_later_is_not_handed_out_by_those_who_cannot_do_it() {
+    const RUN: &str = "app:deploy:run";
+    // Editors add people, owners add them and give roles. Members may run an app's command from a stage on.
+    let with = |join: Value, edit: &dyn Fn(&mut Value, &mut Value)| {
+        let mut document = agreement(&[&SAM], &[&ERIN], join);
+        let mut later = stage("registered", by_an_owner(), json!(["read", "contribute", RUN]));
+        let owner = || OWNER.iter().map(|may| json!(may)).chain([json!(RUN)]).collect::<Vec<_>>();
+        document["blocks"][1]["custom"]["roles"]["owner"] = json!(owner());
+        later["blocks"][0]["custom"]["roles"]["owner"] = json!(owner());
+        document["blocks"][1]["custom"]["says"] = json!({ RUN: "Run a command" });
+        later["blocks"][0]["custom"]["says"] = json!({ RUN: "Run a command" });
+        later["blocks"][1]["custom"]["join"] = document["blocks"][2]["custom"]["join"].clone();
+        if later["blocks"][1]["custom"]["join"].is_null() {
+            later["blocks"][1]["custom"].as_object_mut().unwrap().remove("join");
+        }
+        edit(&mut document, &mut later);
+        document["blocks"][2]["custom"]["later"] = json!([later]);
+        document
+    };
+    let started = |document: &Value| {
+        let state = found(document, &signed(document, &[&SAM, &ERIN]), &NoRecords).expect("the team is founded");
+        go(&state, &change(&state, add(&DANA, "editor"), &SAM, &[&SAM, &DANA], &SAM)).unwrap()
+    };
+    let adds = |state: &State, who: &[u8; 32], role: &str| go(state, &change(state, add(&NED, role), who, &[who, &NED], who));
+    let state = started(&with(json!({}), &|_, _| {}));
+    assert!(adds(&state, &DANA, "member").is_err(), "an editor never can run it, so they bring nobody in who will");
+    assert!(adds(&state, &DANA, "editor").is_ok(), "someone who invites still brings in someone who invites");
+    assert!(adds(&state, &SAM, "member").is_ok());
+    // Keeping someone in the team longer is asked the same.
+    let for_a_time = Act::Add { member: did(&NED), kind: Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: Some(T0 + 30 * DAY_MS), agreement: String::new() };
+    let stays = go(&state, &change(&state, for_a_time, &SAM, &[&SAM, &NED], &SAM)).unwrap();
+    let longer = |who: &[u8; 32]| go(&stays, &change(&stays, Act::RenewMember { member: did(&NED), until: Some(T0 + 60 * DAY_MS), agreement: String::new() }, who, &[who], who));
+    assert!(longer(&DANA).is_err());
+    assert!(longer(&SAM).is_ok());
+
+    // A link anyone joins through is opened by those who can do all its role ever can.
+    let open = json!({ "join": { "by_link": true, "let_in": ["owner"], "anyone_as": "member" } });
+    let state = started(&with(open.clone(), &|_, _| {}));
+    let opens = |state: &State, who: &[u8; 32]| go(state, &change(state, Act::OpenLink { key: hex::encode(public_key(&LINK)), until: T0 + 90 * DAY_MS, agreement: state.rules.hash.clone() }, who, &[who], who));
+    assert!(opens(&state, &DANA).is_err());
+    assert!(opens(&state, &SAM).is_ok());
+    // Where only editors add people, and none of them ever can, nobody could open one: refused when it is written.
+    let apart = with(open, &|document, later| {
+        for roles in [&mut document["blocks"][1]["custom"]["roles"], &mut later["blocks"][0]["custom"]["roles"]] {
+            roles["owner"].as_array_mut().unwrap().retain(|may| may != "add_member");
+        }
+        for who_may in [&mut document["blocks"][2]["custom"], &mut later["blocks"][1]["custom"]] {
+            who_may["join"]["let_in"] = json!(["editor"]);
+        }
+    });
+    let why = rules(&apart).expect_err("refused").iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" ");
+    assert!(why.contains("nobody could open a link"), "{why}");
+}
+
+#[test]
+fn someone_a_stage_takes_giving_roles_from_gives_none_with_what_they_only_gain() {
+    // Leads give roles and never change the agreement today. From the stage on they do, as members do, and owners alone give roles.
+    let with = |still: bool| {
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+        document["blocks"][1]["custom"]["roles"]["lead"] = json!(["add_member", "give_role", "read", "contribute"]);
+        let mut later = stage("registered", by_an_owner(), with_a_say());
+        later["blocks"][0]["custom"]["roles"]["lead"] = if still { json!(["add_member", "give_role", "read", "contribute", "change_agreement"]) } else { json!(["add_member", "read", "contribute", "change_agreement"]) };
+        document["blocks"][2]["custom"]["later"] = json!([later]);
+        let state = found(&document, &signed(&document, &[&SAM, &ERIN]), &NoRecords).expect("the team is founded");
+        let state = go(&state, &change(&state, add(&DANA, "lead"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+        go(&state, &change(&state, add(&NED, "editor"), &SAM, &[&SAM, &NED], &SAM)).unwrap()
+    };
+    let gives = |state: &State, who: &[u8; 32]| go(state, &change(state, give(&NED, "member"), who, &[who], who));
+    assert!(gives(&with(true), &DANA).is_ok(), "a lead gains it with the members, and still gives roles");
+    assert!(gives(&with(false), &DANA).is_err(), "a lead does not fill the team for a day they no longer give roles");
+    assert!(gives(&with(false), &SAM).is_ok());
+}
+
+#[test]
+fn the_roles_of_someone_replaced_are_handed_on_by_those_who_could_give_them() {
+    // Editors remove people and give roles, and never change the agreement. Clerks will.
+    let with = |later: bool| {
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+        document["blocks"][1]["custom"]["roles"]["clerk"] = json!(["sign", "read", "contribute"]);
+        document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "remove_member", "give_role", "sign", "read", "contribute"]);
+        if later {
+            let mut stage = stage("registered", by_an_owner(), plain());
+            stage["blocks"][0]["custom"]["roles"]["editor"] = document["blocks"][1]["custom"]["roles"]["editor"].clone();
+            stage["blocks"][0]["custom"]["roles"]["clerk"] = json!(["sign", "read", "contribute", "change_agreement"]);
+            document["blocks"][2]["custom"]["later"] = json!([stage]);
+        }
+        let state = found(&document, &signed(&document, &[&SAM, &ERIN]), &NoRecords).expect("the team is founded");
+        let state = go(&state, &change(&state, add(&DANA, "editor"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+        go(&state, &change(&state, add(&NED, "clerk"), &SAM, &[&SAM, &NED], &SAM)).unwrap()
+    };
+    let starts = |state: &State, takes: Option<&[u8; 32]>, who: &[u8; 32]| go(state, &change(state, Act::ReplaceStart { who: did(&NED), takes: takes.map(did), agreement: String::new() }, who, &[who], who));
+    assert!(starts(&with(false), Some(&ERIN), &DANA).is_ok(), "{:?}", starts(&with(false), Some(&ERIN), &DANA).err());
+    assert!(starts(&with(true), Some(&ERIN), &DANA).unwrap_err().contains("Leave out who takes them"));
+    assert!(starts(&with(true), None, &DANA).is_ok());
+}
+
+#[test]
 fn a_version_written_before_a_stage_came_does_not_put_the_rules_before_it_back() {
     let mut document = agreement(&[&SAM], &[&DANA], json!({}));
     document["blocks"][2]["custom"]["later"] = json!([stage("grown", json!({ "people": 3 }), with_a_say())]);
@@ -5990,7 +6087,7 @@ fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
     assert_eq!(renamed.page[1], "role.watch");
     assert_eq!(renamed.about[1], ("watch".to_string(), "Takes part.".to_string()));
 
-    // A later stage states neither.
+    // A later stage states neither: it has those of the agreement.
     let stage = |custom: Value| {
         let mut document = plain.clone();
         let mut blocks = document["blocks"].as_array().unwrap()[1..4].to_vec();
@@ -6002,7 +6099,7 @@ fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
         rules(&document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
     };
     let staged = stage(json!({})).unwrap();
-    assert!(staged.later[0].then.page.is_empty() && !staged.page.is_empty());
+    assert!(!staged.page.is_empty() && staged.later[0].then.page == staged.page);
     for custom in [json!({ "page": page }), json!({ "about": about })] {
         assert!(stage(custom).unwrap_err().contains("said once, for the whole agreement"));
     }
