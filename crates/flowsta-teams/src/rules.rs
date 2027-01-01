@@ -194,12 +194,13 @@ pub struct Length {
 
 /// The lengths an agreement can state. What one is where nothing is
 /// stated never changes: agreements that say nothing rest on it.
-pub const LENGTHS: [Length; 5] = [
+pub const LENGTHS: [Length; 6] = [
     Length { name: "join_link_days", least: 1, most: 365, unstated: 90 },
     Length { name: "join_ask_days", least: 1, most: 90, unstated: 30 },
     Length { name: "ai_days", least: 1, most: 365, unstated: 90 },
     Length { name: "remind_days", least: 1, most: 90, unstated: 14 },
     Length { name: "secret_yes_minutes", least: 0, most: 1440, unstated: 60 },
+    Length { name: "secret_change_months", least: 0, most: 36, unstated: 12 },
 ];
 
 impl Lengths {
@@ -254,6 +255,12 @@ impl Lengths {
     /// AI's ask, which has its own limit ([`AskRule::standing_yes_hours`]).
     pub fn secret_yes_minutes(self) -> u32 {
         self.of("secret_yes_minutes")
+    }
+
+    /// How long a secret's value stands before those who can set it are
+    /// reminded to change it. 0: nobody is reminded. Nothing stops working.
+    pub fn secret_change_months(self) -> u32 {
+        self.of("secret_change_months")
     }
 }
 
