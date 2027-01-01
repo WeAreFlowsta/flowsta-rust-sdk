@@ -802,3 +802,176 @@ fn what_the_built_module_is_checked_with() {
     let out = json!({ "year": year, "team": team_of(&before), "people": [did(1), did(3)], "now": T0 + 366 * DAY, "before": before.to_value().to_string(), "after": after.to_value().to_string() });
     std::fs::write(std::path::Path::new(&folder).join("team.json"), out.to_string()).unwrap();
 }
+
+// ---- What somebody could do earlier ----
+
+/// What a question about `who` at the point `at` comes to, on a day long after.
+fn then(shown: &ShownTeam, did: Did) -> Could {
+    let history = History { founding: &shown.founding, founding_signed: &shown.founding_signed, entries: &shown.entries, heads: &shown.heads, proposals: &[], timed: &shown.timed, holders: None };
+    let (record, times) = history.read(&team_of(shown), &NoRecords).unwrap();
+    history.could(&record, &times, &[did], &NoRecords, T0 + 300 * DAY).unwrap()[0]
+}
+
+/// A question about the power to see, done on the day the team began.
+fn saw<'a>(who: &'a str, at: &'a str) -> Did<'a> {
+    Did { who, power: SEE, at, made: T0 + DAY / 2, not_before: None, person: true }
+}
+
+#[test]
+fn what_someone_could_do_when_they_did_it_stands_after_they_go() {
+    let mut shown = group(&[1, 2, 3]);
+    let id = team_of(&shown);
+    let before = change(&mut shown, nothing(7), &[1]).hash();
+    let removed = change(&mut shown, remove(3), &[1, 2]).hash();
+    let (three, nine) = (did(3), did(9));
+    // With no change yet the point is the team itself.
+    for at in [&id, &before] {
+        assert_eq!(then(&shown, saw(&three, at)), Could::Yes);
+        assert_eq!(then(&shown, saw(&nine, at)), Could::No, "never in the team");
+    }
+    assert_eq!(then(&shown, saw(&three, &removed)), Could::No);
+    assert_eq!(then(&shown, Did { power: "app:flowsta-dev:burn", ..saw(&three, &before) }), Could::No, "a power nobody has");
+    // Back in the team, they could before and after, and not between.
+    let act = add(&shown, 3);
+    let back = change(&mut shown, act, &[1, 3]).hash();
+    assert_eq!([&before, &removed, &back].map(|at| then(&shown, saw(&three, at))), [Could::Yes, Could::No, Could::Yes]);
+    // A point nobody here has heard of is not a no.
+    assert_eq!(then(&shown, saw(&three, &"ab".repeat(32))), Could::NotKnown);
+    assert_eq!(then(&shown, Did { not_before: Some("elsewhere"), ..saw(&three, &back) }), Could::NotKnown);
+}
+
+#[test]
+fn nobody_names_a_point_from_before_what_they_did_it_to() {
+    let mut shown = group(&[1, 2, 3]);
+    let before = change(&mut shown, nothing(7), &[1]).hash();
+    let removed = change(&mut shown, remove(3), &[1, 2]).hash();
+    let three = did(3);
+    assert_eq!(then(&shown, Did { not_before: Some(&before), ..saw(&three, &before) }), Could::Yes);
+    // The poll was made after they were removed: an older point is no help.
+    assert_eq!(then(&shown, Did { not_before: Some(&removed), ..saw(&three, &before) }), Could::No);
+}
+
+#[test]
+fn a_point_that_was_set_aside_is_read_where_it_left_the_history() {
+    let team = group(&[1, 2, 3]);
+    let id = team_of(&team);
+    let first = change_after(&team, (&id, 0), nothing(7), &[1]);
+    let base = with(&team, &first, &[1, 2, 3], 1);
+    // 3 stood on a change of their own, and on another after it. The team went on with the removal.
+    let own = change_after(&base, (&first.hash(), 1), nothing(8), &[3]);
+    let more = change_after(&base, (&own.hash(), 2), nothing(9), &[3]);
+    let gone = change_after(&base, (&first.hash(), 1), remove(3), &[1, 2]);
+    let mut shown = with(&with(&base, &own, &[], 1), &more, &[], 1);
+    shown = with(&shown, &gone, &[1, 2], 2);
+    assert_eq!(state_of(&shown).head, gone.hash(), "the removal went first");
+    let three = did(3);
+    for at in [&own, &more] {
+        assert_eq!(then(&shown, saw(&three, &at.hash())), Could::Yes);
+        assert_eq!(then(&shown, Did { not_before: Some(&gone.hash()), ..saw(&three, &at.hash()) }), Could::No, "before the removal all the same");
+    }
+    // What a change set aside would have given nobody has: 2 alone put this one there.
+    let given = change_after(&base, (&first.hash(), 1), add(&base, 8), &[2, 8]);
+    shown.entries.push(given.clone());
+    assert_eq!(state_of(&shown).head, gone.hash());
+    assert_eq!(then(&shown, saw(&did(8), &given.hash())), Could::No);
+}
+
+#[test]
+fn a_day_that_passed_since_takes_nothing_back() {
+    let mut shown = group(&[1, 2, 3]);
+    let state = state_of(&shown);
+    let last = T0 + 30 * DAY;
+    let act = teams::Act::Add { member: did(4), kind: teams::Kind::Person, roles: state.members[0].roles.clone(), answers_to: None, answers_to_role: None, until: Some(last), agreement: state.rules.hash.clone() };
+    let at = change(&mut shown, act, &[1, 4]).hash();
+    let four = did(4);
+    assert_eq!(then(&shown, Did { made: last - 1, ..saw(&four, &at) }), Could::Yes);
+    assert_eq!(then(&shown, Did { made: last + 1, ..saw(&four, &at) }), Could::No, "after their last day, the change that ends it not there yet");
+    // A time still to come is no later than now.
+    let history = History { founding: &shown.founding, founding_signed: &shown.founding_signed, entries: &shown.entries, heads: &shown.heads, proposals: &[], timed: &shown.timed, holders: None };
+    let (record, times) = history.read(&team_of(&shown), &NoRecords).unwrap();
+    assert_eq!(history.could(&record, &times, &[Did { made: last + DAY, ..saw(&four, &at) }], &NoRecords, last - DAY).unwrap(), [Could::Yes]);
+}
+
+#[test]
+fn nobody_could_while_a_tool_was_paused_or_they_were_suspended_or_once_the_team_ended() {
+    let mut shown = group(&[1, 2, 3]);
+    let (two, rules) = (did(2), state_of(&shown).rules.hash.clone());
+    let paused = change(&mut shown, teams::Act::PauseTool { tool: "app:flowsta-dev".into() }, &[1]).hash();
+    let since = state_of(&shown).head;
+    let on = change(&mut shown, teams::Act::ResumeTool { tool: "app:flowsta-dev".into(), since }, &[1]).hash();
+    let suspended = change(&mut shown, teams::Act::Suspend { member: did(2), agreement: rules.clone() }, &[1, 3]).hash();
+    let lifted = change(&mut shown, teams::Act::Unsuspend { member: did(2), agreement: rules }, &[1, 3]).hash();
+    let ended = change(&mut shown, teams::Act::EndTeam, &[1, 2, 3]).hash();
+    // The team has ended, and what was done before still counts.
+    assert_eq!([&paused, &on, &suspended, &lifted, &ended].map(|at| then(&shown, saw(&two, at))), [Could::No, Could::Yes, Could::No, Could::Yes, Could::No]);
+}
+
+#[test]
+fn a_new_agreement_takes_a_power_from_then_on() {
+    let mut shown = team_needing(&[1, 2, 3, 4], &[("change_agreement", 1), ("tighten", 1)]);
+    let id = team_of(&shown);
+    let mut document = shown.founding.clone();
+    document["replaces"] = id.clone().into();
+    document["made_at"] = "2027-01-06T09:00:00Z".into();
+    for block in document["blocks"].as_array_mut().unwrap() {
+        if block["block"] == "roles" {
+            block["custom"]["roles"]["member"].as_array_mut().unwrap().retain(|power| power != SEE);
+            block["custom"]["says"].as_object_mut().unwrap().remove(SEE);
+        }
+    }
+    let less = change(&mut shown, teams::Act::ChangeAgreement { document, stage: None }, &[1]).hash();
+    let four = did(4);
+    assert_eq!([&id, &less].map(|at| then(&shown, saw(&four, at))), [Could::Yes, Could::No]);
+    assert_eq!(then(&shown, Did { power: KEYS, ..saw(&four, &less) }), Could::Yes);
+}
+
+#[test]
+fn a_power_held_by_asking_counts_while_a_yes_stood_for_it() {
+    let mut shown = team_with(&[1, 2, 3, 4], &[], |name, block| {
+        if name == "who_may" {
+            block["custom"]["how"] = json!({ "member": { KEYS: { "ask": "everyone", "yes_from": ["member"], "needed": 1, "those_who_answer": "may", "waits_hours": 24, "standing_yes": { "up_to_hours": 720 }, "emergency": "no" }, SEE: "do", "app:other:thing": "do" } });
+        }
+    });
+    let (id, four) = (team_of(&shown), did(4));
+    let yes = change(&mut shown, teams::Act::StandingYes { member: did(4), power: KEYS.into(), until: T0 + 2 * DAY, since: id.clone() }, &[1]).hash();
+    let over = change(&mut shown, teams::Act::EndStandingYes { member: did(4), power: KEYS.into() }, &[1]).hash();
+    let keys = |at| Did { power: KEYS, made: T0 + DAY, ..saw(&four, at) };
+    assert_eq!([&id, &yes, &over].map(|at| then(&shown, keys(at))), [Could::No, Could::Yes, Could::No]);
+    assert_eq!(then(&shown, Did { made: T0 + 3 * DAY, ..keys(&yes) }), Could::No, "after its own end");
+}
+
+#[test]
+fn an_ai_counts_where_anyone_does_and_a_computer_that_keeps_copies_never() {
+    let mut shown = team_with(&[1, 2, 3], &[], |name, block| {
+        if name == "roles" {
+            block["custom"]["roles"]["helper"] = json!(["read", SEE]);
+            block["custom"]["open_to_ais"] = json!([SEE]);
+        }
+    });
+    let agreement = state_of(&shown).rules.hash.clone();
+    let ai = teams::Act::Add { member: did(8), kind: teams::Kind::Ai, roles: vec!["helper".into()], answers_to: Some(did(3)), answers_to_role: None, until: Some(T0 + 60 * DAY), agreement: agreement.clone() };
+    let at = change(&mut shown, ai, &[3]).hash();
+    let (eight, nine) = (did(8), did(9));
+    let anyone = |at| Did { person: false, ..saw(&eight, at) };
+    assert_eq!((then(&shown, anyone(&at)), then(&shown, saw(&eight, &at))), (Could::Yes, Could::No));
+    let paused = change(&mut shown, teams::Act::PauseAi { ai: did(8) }, &[1]).hash();
+    assert_eq!(then(&shown, anyone(&paused)), Could::No);
+    let keeps = change(&mut shown, teams::Act::Add { member: did(9), kind: teams::Kind::Keeper, roles: Vec::new(), answers_to: None, answers_to_role: None, until: None, agreement }, &[1]).hash();
+    assert_eq!(then(&shown, Did { person: false, ..saw(&nine, &keeps) }), Could::No);
+    // It went when whoever answers for it did, and what it did before stands.
+    let gone = change(&mut shown, remove(3), &[1, 2]).hash();
+    assert_eq!([&at, &gone].map(|at| then(&shown, anyone(at))), [Could::Yes, Could::No]);
+}
+
+#[test]
+fn many_questions_are_answered_in_their_order() {
+    let mut shown = group(&[1, 2, 3]);
+    let removed = change(&mut shown, remove(3), &[1, 2]).hash();
+    let id = team_of(&shown);
+    let (one, three) = (did(1), did(3));
+    let history = History { founding: &shown.founding, founding_signed: &shown.founding_signed, entries: &shown.entries, heads: &shown.heads, proposals: &[], timed: &shown.timed, holders: None };
+    let (record, times) = history.read(&id, &NoRecords).unwrap();
+    let asked = [saw(&three, &removed), saw(&three, &id), saw(&one, "nowhere"), saw(&one, &removed)];
+    assert_eq!(history.could(&record, &times, &asked, &NoRecords, T0 + DAY).unwrap(), [Could::No, Could::Yes, Could::NotKnown, Could::Yes]);
+    assert!(history.could(&record, &times, &[], &NoRecords, T0 + DAY).unwrap().is_empty());
+}

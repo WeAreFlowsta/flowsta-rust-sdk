@@ -16,6 +16,10 @@
 //! out is out: so someone who was removed cannot show the team as it was
 //! before.
 //!
+//! Someone who is in the team, and holds its history, asks what a person
+//! could do earlier ([`History::could`]): what somebody made in an app's
+//! space still counts after they leave, if they could make it when they did.
+//!
 //! A history names everyone in the team. A server that is shown one is
 //! asked to keep nothing of it but the answer.
 //!
@@ -38,6 +42,7 @@
 //! - **A removed device** still signs for its person unless the caller
 //!   says which were removed ([`flowsta_certificates::Records`]).
 
+mod could;
 mod history;
 mod known;
 mod shown;
@@ -45,6 +50,7 @@ mod shown;
 mod tests;
 pub mod times;
 
+pub use could::{Could, Did};
 pub use history::{head_about, proposal_about, Chain, History};
 pub use known::{mark, Kept, Known, May, Stands, CHOSEN, FREELY, KEPT_MAX, OUT, PUT_DOWN, PUT_OUT, ROLE, SOME_POWER, UNTIL, YES};
 pub use shown::{Answer, Person, Question, Refused, ShownTeam, ENTRIES_MAX, FILE, HEADS_MAX, KNOWN_MAX, TEXT_MAX, TIMED_MAX, WHO_MAX};
