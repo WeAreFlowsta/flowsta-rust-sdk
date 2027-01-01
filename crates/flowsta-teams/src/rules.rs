@@ -2639,6 +2639,9 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     }
     let (mut then, _) = rules(&then).map_err(|problems| format!("does not read as a team's rules: {}", problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")))?;
     then.hash = base.hash.clone();
+    // Said once, for the whole agreement, they hold under every stage of it.
+    then.page = base.page.clone();
+    then.about = base.about.clone();
     // Everyone keeps the roles they hold: a stage may add a role, never
     // drop one.
     if let Some((role, _)) = base.roles.iter().find(|(role, _)| !then.has_role(role)) {
@@ -2988,7 +2991,7 @@ impl Rules {
                         When::People(count) => serde_json::json!({ "people": count }),
                         When::Confirmed { by, needed } => serde_json::json!({ "confirmed_by": who_value(by), "needed": needed_value(*needed) }),
                     };
-                    serde_json::json!({ "id": stage.id, "when": when, "says": stage.says, "blocks": stage.then.blocks(text) })
+                    serde_json::json!({ "id": stage.id, "when": when, "says": stage.says, "blocks": Rules { page: Vec::new(), about: Vec::new(), ..stage.then.clone() }.blocks(text) })
                 })
                 .collect();
             who_may.insert("later".into(), Value::from(stages));

@@ -133,6 +133,45 @@ pub struct Acted {
     pub number: u64,
 }
 
+/// Why a later stage of the agreement does not come yet, whatever its
+/// event: the team as it stands could not go on under its rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// Nobody in the team could do this under it: change the agreement or
+    /// add a member, and remove someone or say who holds a role where
+    /// somebody can today.
+    Nobody(May),
+    /// Someone holds this role, and the stage does not have it.
+    RoleHeld(String),
+    /// The person it names to take over could change the agreement
+    /// themselves under it.
+    TakesOverFromThemselves(String),
+    /// It names nobody to take over, while more than one person could
+    /// change the agreement.
+    NobodyTakesOver,
+}
+
+impl std::fmt::Display for Wait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Wait::Nobody(may) => write!(
+                f,
+                "Nobody in the team could {} then.",
+                match may {
+                    May::ChangeAgreement => "change the agreement",
+                    May::AddMember => "add a member",
+                    May::RemoveMember => "remove anyone",
+                    May::GiveRole => "say who holds a role",
+                    other => other.as_str(),
+                }
+            ),
+            Wait::RoleHeld(role) => write!(f, "Someone holds the role {role}, which there is not then."),
+            Wait::TakesOverFromThemselves(_) => write!(f, "The person named to take over could change the agreement themselves then."),
+            Wait::NobodyTakesOver => write!(f, "Nobody is named to take over then, while more than one person could change the agreement."),
+        }
+    }
+}
+
 /// Where a team stands after some of its history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
@@ -733,16 +772,64 @@ impl State {
         }
     }
 
+    /// What this stage waits for beside its own event: why the team, as
+    /// it stands, could not go on under its rules. Empty for one that
+    /// comes as soon as its event does. A page shows it beside the stage,
+    /// and asks nobody to say that something happened while there is any.
+    pub fn waits_for(&self, stage: &Later) -> Vec<Wait> {
+        self.waits(&self.under(stage, &self.head), stage)
+    }
+
+    /// What keeps this stage from coming, `next` the team under it.
+    fn waits(&self, next: &State, stage: &Later) -> Vec<Wait> {
+        let new = &stage.then;
+        let mut waits = Vec::new();
+        // What a new agreement is held to, a stage is held to as well.
+        let mut gone: Vec<&String> = self.members.iter().filter(|member| member.kind == Kind::Person).flat_map(|member| &member.roles).filter(|role| !new.has_role(role)).collect();
+        gone.sort();
+        gone.dedup();
+        waits.extend(gone.into_iter().map(|role| Wait::RoleHeld(role.clone())));
+        if let IfSomeoneCannotAct::Named { who, .. } = &new.if_someone_cannot_act {
+            if self.members.iter().any(|member| member.did == *who && new.may_of(&member.roles).contains(&May::ChangeAgreement)) {
+                waits.push(Wait::TakesOverFromThemselves(who.clone()));
+            }
+        }
+        if !next.someone_may_change() {
+            waits.push(Wait::Nobody(May::ChangeAgreement));
+        }
+        if !next.can_go_on() {
+            waits.push(Wait::Nobody(May::AddMember));
+        }
+        // Nor does a stage take away what the team can do today: remove
+        // someone, or say who holds a role.
+        waits.extend([May::RemoveMember, May::GiveRole].into_iter().filter(|may| self.someone_makes(*may) && !next.someone_makes(*may)).map(Wait::Nobody));
+        if new.if_someone_cannot_act == IfSomeoneCannotAct::NobodyYet && next.members.iter().filter(|m| next.may_change(&m.did)).count() > 1 {
+            waits.push(Wait::NobodyTakesOver);
+        }
+        waits
+    }
+
+    /// Whether the people in the team could make a change of this kind:
+    /// every step of it, where it is counted by steps.
+    fn someone_makes(&self, may: May) -> bool {
+        match self.rules.path(may.as_str()) {
+            Some(path) => self.can_complete(path),
+            None => !self.holders(may).is_empty(),
+        }
+    }
+
     /// The team with this stage in force, `at` the change it came with.
-    /// `None` when the team could not go on under it: nobody left who
-    /// could change its agreement, or add a member; a person holding a
-    /// role it does not have; or the person it names to take over from
-    /// someone being able to change the agreement under it; or it
-    /// names nobody to take over while more than one person may. An AI the stage's
+    /// `None` while it waits for something ([`State::waits_for`]).
+    fn entered(&self, stage: &Later, at: &str) -> Option<State> {
+        let next = self.under(stage, at);
+        self.waits(&next, stage).is_empty().then_some(next)
+    }
+
+    /// The team as it would be with this stage in force. An AI the stage's
     /// rules do not allow in the roles it holds leaves the team with it:
     /// no stage gives an AI what no AI can hold, or more than whoever
     /// answers for it.
-    fn entered(&self, stage: &Later, at: &str) -> Option<State> {
+    fn under(&self, stage: &Later, at: &str) -> State {
         let mut next = self.clone();
         // What was shown under the rules before is shown again under these.
         next.show_again();
@@ -764,15 +851,6 @@ impl State {
                         },
                     ))
         };
-        // What a new agreement is held to, a stage is held to as well.
-        if self.members.iter().any(|member| member.kind == Kind::Person && !member.roles.iter().all(|role| new.has_role(role))) {
-            return None;
-        }
-        if let IfSomeoneCannotAct::Named { who, .. } = &new.if_someone_cannot_act {
-            if self.members.iter().any(|member| member.did == *who && new.may_of(&member.roles).contains(&May::ChangeAgreement)) {
-                return None;
-            }
-        }
         let stay: Vec<String> = self.members.iter().filter(|member| fits(member)).map(|member| member.did.clone()).collect();
         next.members.retain(|member| stay.contains(&member.did));
         if next.rules.if_someone_cannot_act != self.rules.if_someone_cannot_act {
@@ -785,8 +863,7 @@ impl State {
         next.standing.clear();
         next.asks_from = at.to_string();
         next.happened.push((stage.id.clone(), at.to_string()));
-        let more_than_one = next.members.iter().filter(|m| next.may_change(&m.did)).count() > 1;
-        (next.can_go_on() && next.someone_may_change() && !(next.rules.if_someone_cannot_act == IfSomeoneCannotAct::NobodyYet && more_than_one)).then_some(next)
+        next
     }
 
     /// How many hold a role now, for its most: people, AIs and those
@@ -1019,10 +1096,7 @@ impl State {
         if self.ended {
             return true;
         }
-        match self.rules.path(May::AddMember.as_str()) {
-            Some(path) => self.can_complete(path),
-            None => !self.holders(May::AddMember).is_empty(),
-        }
+        self.someone_makes(May::AddMember)
     }
 
     /// What to say when a step for adding a member, or for a new version
@@ -2527,7 +2601,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     }
                 }
             }
-            next = state.entered(stage, &entry.hash()).ok_or("The team could not go on under those rules as it stands: nobody could change its agreement or add a member, the person they name to take over could change the agreement themselves, or they name nobody to take over while more than one person may change it. Change who holds which role, then say it again.")?;
+            next = state.entered(stage, &entry.hash()).ok_or_else(|| {
+                let why: Vec<String> = state.waits_for(stage).iter().map(Wait::to_string).collect();
+                format!("The team could not go on under those rules as it stands. {} Change who holds which role, then say it again.", why.join(" "))
+            })?;
         }
         Act::EndTeam => {
             state.enough(&proposal.act, &agreed)?;

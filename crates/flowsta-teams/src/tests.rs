@@ -3104,6 +3104,62 @@ fn a_stage_the_team_could_not_go_on_under_waits_until_it_can() {
 }
 
 #[test]
+fn a_stage_says_what_it_waits_for_and_takes_no_power_out_of_the_teams_hands() {
+    let wait = |state: &State| state.waits_for(&state.rules.later[0]);
+    // Under it only editors remove people, and the team has none. Today an owner can.
+    let mut by_editors = stage("registered", by_an_owner(), plain());
+    by_editors["blocks"][0]["custom"]["roles"]["owner"] = json!(["add_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute", "pool"]);
+    by_editors["blocks"][0]["custom"]["roles"]["editor"] = json!(OWNER);
+    let state = team_with_later(&[&SAM], &[&DANA], json!([by_editors.clone()]));
+    assert_eq!(wait(&state), [Wait::Nobody(May::RemoveMember)]);
+    let says = change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM);
+    let why = go(&state, &says).unwrap_err();
+    assert!(why.contains("Nobody in the team could remove anyone then.") && why.contains("Change who holds which role"), "{why}");
+    // Someone is made an editor: it waits for nothing, and comes when it is said.
+    let ready = go(&state, &change(&state, give(&DANA, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(wait(&ready).is_empty());
+    assert!(go(&ready, &change(&ready, happened(&ready, "registered"), &SAM, &[&SAM], &SAM)).is_ok());
+
+    // By the team's size it waits the same way, and comes with the change that fills the role.
+    by_editors["when"] = json!({ "people": 3 });
+    let state = team_with_later(&[&SAM], &[&DANA], json!([by_editors]));
+    let three = go(&state, &change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    assert!(three.happened.is_empty() && wait(&three) == [Wait::Nobody(May::RemoveMember)]);
+    let given = change(&three, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM);
+    assert_eq!(go(&three, &given).unwrap().happened, vec![("registered".to_string(), given.hash())]);
+
+    // Every reason is said, each by itself.
+    let mut nobody = stage("registered", by_an_owner(), plain());
+    nobody["blocks"][0]["custom"]["roles"]["owner"] = json!(["change_agreement", "end_team", "sign", "read", "contribute", "pool"]);
+    nobody["blocks"][0]["custom"]["roles"]["editor"] = json!(OWNER);
+    let state = team_with_later(&[&SAM], &[&DANA], json!([nobody]));
+    assert_eq!(wait(&state), [Wait::Nobody(May::AddMember), Wait::Nobody(May::RemoveMember), Wait::Nobody(May::GiveRole)]);
+    // One that leaves everyone able to do what they could waits for nothing.
+    let free = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", by_an_owner(), with_a_say())]));
+    assert!(wait(&free).is_empty());
+}
+
+#[test]
+fn a_stage_keeps_the_order_of_the_page_and_what_each_role_is_there_for() {
+    let mut document = agreement(&[&SAM], &[&DANA], json!({}));
+    document["blocks"][1]["custom"]["page"] = json!(["role.owner", "add_member", "role.member"]);
+    document["blocks"][1]["custom"]["about"] = json!({ "owner": "Runs the team" });
+    document["blocks"][2]["custom"]["later"] = json!([stage("registered", by_an_owner(), with_a_say())]);
+    let state = found(&document, &signed(&document, &[&SAM, &DANA]), &NoRecords).expect("the team is founded");
+    let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!((&registered.rules.page, &registered.rules.about), (&state.rules.page, &state.rules.about));
+    assert_eq!((state.rules.page.len(), state.rules.about.len()), (3, 1));
+    // They are written once, for the whole agreement: what is written reads back the same.
+    let mut again = document.clone();
+    let mut blocks = vec![document["blocks"][0].clone()];
+    blocks.extend(state.rules.blocks(&|_, block| format!("The {block} block.")));
+    again["blocks"] = json!(blocks);
+    let read = rules(&again).expect("what is written reads").0;
+    assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"].get("page").is_none());
+    assert_eq!((&read.page, &read.about, &read.later[0].then.page, &read.later[0].then.about), (&state.rules.page, &state.rules.about, &state.rules.page, &state.rules.about));
+}
+
+#[test]
 fn what_is_said_to_have_happened_is_said_of_one_version_of_the_agreement() {
     let mut document = agreement(&[&SAM, &NED], &[&DANA], json!({ "needed": { "tighten": 1 } }));
     document["blocks"][2]["custom"]["later"] = json!([stage("registered", by_an_owner(), with_a_say())]);
