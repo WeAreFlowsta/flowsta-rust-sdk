@@ -479,10 +479,10 @@ fn two_programs_never_share_a_key_or_a_connection() {
 #[test]
 fn an_ai_goes_by_what_it_calls_itself() {
     let hello = |client: serde_json::Value| serde_json::json!({ "method": "initialize", "id": 1, "params": { "clientInfo": client } });
-    assert_eq!(mcp::client_name(&hello(serde_json::json!({ "name": "claude-code", "version": "2" }))).as_deref(), Some("claude-code"));
-    assert_eq!(mcp::client_name(&hello(serde_json::json!({ "name": "claude-code", "title": "Claude Code" }))).as_deref(), Some("Claude Code"));
-    assert_eq!(mcp::client_name(&hello(serde_json::json!({}))), None);
-    assert_eq!(mcp::client_name(&serde_json::json!({ "method": "ping", "params": { "clientInfo": { "name": "x" } } })), None);
+    assert_eq!(crate::mcp::client_name(&hello(serde_json::json!({ "name": "claude-code", "version": "2" }))).as_deref(), Some("claude-code"));
+    assert_eq!(crate::mcp::client_name(&hello(serde_json::json!({ "name": "claude-code", "title": "Claude Code" }))).as_deref(), Some("Claude Code"));
+    assert_eq!(crate::mcp::client_name(&hello(serde_json::json!({}))), None);
+    assert_eq!(crate::mcp::client_name(&serde_json::json!({ "method": "ping", "params": { "clientInfo": { "name": "x" } } })), None);
 }
 
 #[test]
