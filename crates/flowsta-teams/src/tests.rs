@@ -178,7 +178,9 @@ fn roles_of(state: &State) -> Vec<(String, String)> {
 #[test]
 fn a_teams_rules_are_read_from_its_agreement() {
     let document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": 2, "tighten": 1 }, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
-    let (rules, founders) = crate::rules(&document).unwrap();
+    let (rules, mut founders) = crate::rules(&document).unwrap();
+    // In the order the document has the roles, which a program may keep or sort.
+    founders.sort_by_key(|(who, _)| [did(&ERIN), did(&SAM), did(&DANA)].iter().position(|one| one == who));
     assert_eq!(rules.title, "Acme");
     assert_eq!(rules.hash, format::check(&document).unwrap().hash);
     assert!(rules.may("owner").contains(&May::ChangeAgreement) && !rules.may("member").contains(&May::AddMember));
@@ -5615,7 +5617,7 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     // Twice in one version is once; back to what it was is nothing to say; and a name just given up is not taken by another role.
     assert!(merged.rename_role("member", "helper") && merged.rename_role("helper", "volunteer") && merged.was == [("volunteer".to_string(), "member".to_string())]);
     assert!(!merged.rename_role("editor", "member"));
-    assert!(merged.rename_role("volunteer", "member") && merged == start.rules);
+    assert!(merged.rename_role("volunteer", "member") && merged.in_one_order() == start.rules.in_one_order());
     let mut taken_in = document.clone();
     taken_in["replaces"] = json!(start.rules.hash);
     taken_in["blocks"][0]["roles"] = json!({ "owner": [did(&SAM)], "editor": [did(&DANA)] });
@@ -5760,4 +5762,24 @@ fn a_role_and_its_time_can_change_in_one_version_with_its_name() {
     let since = |member: &[u8; 32], role: &str| after.held.iter().find(|held| held.member == did(member) && held.role == role).map(|held| held.entry.clone());
     assert_eq!(since(&DANA, "volunteer"), Some(entry.hash()), "another time is counted from this version on");
     assert_eq!(since(&SAM, "keeper"), Some(start.team.clone()), "the same time goes on");
+}
+
+/// A build of serde_json keeps the order an object was written in or sorts
+/// it, by a feature any crate beside this one can turn on. What a change
+/// of the agreement counts as is the same either way.
+#[test]
+fn the_order_an_agreement_is_written_in_changes_no_decision() {
+    let document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": 2, "change_agreement": 2, "name": 1 }, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    let turned = |value: &Value| -> Value { Value::Object(value.as_object().unwrap().iter().rev().map(|(key, value)| (key.clone(), value.clone())).collect()) };
+    let mut other = document.clone();
+    other["title"] = json!("Acme and friends");
+    other["blocks"][0]["roles"] = turned(&document["blocks"][0]["roles"]);
+    other["blocks"][1]["custom"]["roles"] = turned(&document["blocks"][1]["custom"]["roles"]);
+    other["blocks"][2]["custom"]["needed"] = turned(&document["blocks"][2]["custom"]["needed"]);
+    let (was, now) = (crate::rules(&document).unwrap().0, crate::rules(&other).unwrap().0);
+    assert!(was.renamed_by(&now) && now.renamed_by(&was));
+    assert_eq!(was.other, now.other);
+    // And where a rule changed with the name, it is not a change of name alone.
+    other["blocks"][2]["custom"]["needed"]["remove_member"] = json!(1);
+    assert!(!was.renamed_by(&crate::rules(&other).unwrap().0));
 }

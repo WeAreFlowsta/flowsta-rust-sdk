@@ -43,3 +43,29 @@ jobs:
           path: |
             target/wasm32-unknown-unknown/release/flowsta_agreements_web.wasm
             crates/flowsta-agreements-web/web/flowsta-agreements.mjs
+
+  # The team checker as a server loads it: built, and asked about a team
+  # written by the crate's own test.
+  teams-module:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build the module
+        run: cargo build -p flowsta-teams-web --target wasm32-unknown-unknown --release
+      - name: Write a team to ask about
+        run: cargo test -p flowsta-team-history what_the_built_module_is_checked_with
+        env:
+          FLOWSTA_TEAM_FIXTURES: ${{ github.workspace }}/target/team-fixtures
+      - name: Run it as a server does
+        run: node crates/flowsta-teams-web/web/check.mjs target/wasm32-unknown-unknown/release/flowsta_teams_web.wasm target/team-fixtures/team.json
+      - name: Its hash
+        run: sha256sum target/wasm32-unknown-unknown/release/flowsta_teams_web.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flowsta-teams-web
+          path: |
+            target/wasm32-unknown-unknown/release/flowsta_teams_web.wasm
+            crates/flowsta-teams-web/web/flowsta-teams.mjs
