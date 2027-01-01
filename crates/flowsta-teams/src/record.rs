@@ -1078,7 +1078,8 @@ impl State {
 
     /// Checks that `agreed` holds enough of the people who may give
     /// roles to hand on every role `who` holds: the count for giving a
-    /// role, for each, among people who hold all of it themselves.
+    /// role, for each, among people who hold all of it themselves, and
+    /// what a later stage gives it, as for a role given.
     ///
     /// Counted by steps, the person who takes the roles is counted in no
     /// step, as a person given a role is not: nobody fills a step for
@@ -1087,7 +1088,7 @@ impl State {
         for role in self.member(who).map(|m| m.roles.clone()).unwrap_or_default() {
             let act = Act::TakeRole { member: who.to_string(), role };
             let Some(ask) = self.ask(&act) else { continue };
-            self.enough_of(&Ask { about: takes, ..ask }, agreed).map_err(|why| format!("{why} Handing their roles to someone is counted as giving a role is. Leave out who takes them to replace the person and give the roles afterward."))?;
+            self.enough_of(&Ask { about: takes, later: true, ..ask }, agreed).map_err(|why| format!("{why} Handing their roles to someone is counted as giving a role is. Leave out who takes them to replace the person and give the roles afterward."))?;
         }
         Ok(())
     }
@@ -1362,7 +1363,7 @@ impl State {
         }
         let plain = |may: May| Ask { may, needed: how_many(may.as_str()), covers: Vec::new(), except: None, about: None, half_at_most: false, rest: None, later: false };
         // Where nobody gives roles, adding someone is what fills one.
-        let fills = rules.path(May::GiveRole.as_str()).is_none() && !rules.roles.iter().any(|(_, may)| may.contains(&May::GiveRole));
+        let fills = rules.fills_with() == May::AddMember;
         Some(match act {
             Act::Add { roles, .. } => Ask { covers: roles.iter().map(String::as_str).collect(), later: fills, ..plain(May::AddMember) },
             Act::Suspend { member, .. } | Act::Unsuspend { member, .. } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
@@ -1393,7 +1394,8 @@ impl State {
                 Ask { needed: how_many(kind), ..plain(May::ChangeAgreement) }
             }
             // Opening a link anyone joins through is counted as adding a member with its role is.
-            Act::OpenLink { .. } => Ask { covers: vec![rules.join_open.as_deref()?], later: fills, ..plain(May::AddMember) },
+            // Whoever gives roles signs no part of it, so those who open it can do all the role ever can.
+            Act::OpenLink { .. } => Ask { covers: vec![rules.join_open.as_deref()?], later: true, ..plain(May::AddMember) },
             Act::EndTeam => plain(May::EndTeam),
             // Saying the agreement was looked at again and stays is
             // counted as changing it is.
@@ -1453,7 +1455,12 @@ impl State {
     /// Whether these roles together can do all that the change covers, and
     /// for filling a role, all it can do once a later stage comes.
     fn covers(&self, ask: &Ask<'_>, held: &[String]) -> bool {
-        self.rules.covered(&ask.covers, held) && (!ask.later || self.to_come().iter().all(|stage| ask.covers.iter().all(|role| self.rules.covers_from(role, held, &stage.then))))
+        self.rules.covered(&ask.covers, held)
+            && (!ask.later
+                || self.to_come().iter().all(|stage| {
+                    let by = self.rules.filled_by(ask.may, &stage.then);
+                    ask.covers.iter().all(|role| self.rules.covers_from(role, held, &stage.then, by))
+                }))
     }
 
     fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
@@ -1560,7 +1567,10 @@ impl State {
     /// counted by steps or by one number. That is a role holding a counted power ([`COUNTED`]),
     /// or one whose holders a step counts, now or in a later stage: a
     /// role that only votes in a step is guarded as one that acts, or
-    /// those who add members could fill it and carry its step. Such an
+    /// those who add members could fill it and carry its step. So is a
+    /// role that a later stage gives anything it cannot do today: who may
+    /// fill that one is asked of those who give roles
+    /// ([`Rules::covers_from`]). Such an
     /// addition takes the steps for giving the role too. Empty for any
     /// other change, and for a role with no such say: joining as a
     /// plain member takes only what adding a member takes.
@@ -1582,7 +1592,10 @@ impl State {
         }
         let counts = |may: &May| COUNTED.contains(may) && (by_steps || *may != May::AddMember);
         let in_a_step = |rules: &Rules, role: &String| rules.all_paths().iter().any(|(_, path)| path.roles().contains(role));
-        let has_a_say = |role: &String| self.rules.may(role).iter().any(counts) || in_a_step(&self.rules, role) || self.rules.later.iter().any(|stage| stage.then.may(role).iter().any(counts) || in_a_step(&stage.then, role));
+        let to_come = self.to_come();
+        // Inviting is no more of a say later than it is today.
+        let gains = |role: &String| to_come.iter().any(|stage| stage.then.app_may(role).iter().any(|power| !self.rules.app_may(role).contains(power)) || stage.then.may(role).iter().any(|may| *may != May::AddMember && !self.rules.may(role).contains(may)));
+        let has_a_say = |role: &String| gains(role) || self.rules.may(role).iter().any(counts) || in_a_step(&self.rules, role) || self.rules.later.iter().any(|stage| stage.then.may(role).iter().any(counts) || in_a_step(&stage.then, role));
         // Someone kept longer is counted as a role kept longer is: their
         // own signature counts for nothing, in a number or in a step.
         let kept = matches!(act, Act::RenewMember { .. });
