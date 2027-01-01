@@ -68,6 +68,9 @@ const TOGETHER: &str = "together";
 ///   They can do it again for as long as they are in the team.
 /// - Someone removed and added again, or a tool paused and resumed, in a
 ///   line beside the first counts as taken until it is settled.
+/// - A removal that someone in the team signed and placed, and that lost to
+///   another change, counts again each time anyone shows that line, until
+///   people have noted the team's own line since.
 /// - A team of two does not settle which of two lines goes on while they
 ///   disagree.
 ///

@@ -305,12 +305,16 @@ fn a_teams_agreement_is_never_silent() {
 
     // What is stated reads back: each choice for what a leaver added, what
     // they had received, and what everyone holds when the team ends.
-    for (written, want) in [("team_keeps_and_copy", Added::TeamKeepsAndCopy), ("team_keeps", Added::TeamKeeps), ("goes_with_them", Added::GoesWithThem)] {
+    for (written, want) in [("team_keeps_and_copy", Added::TeamKeepsAndCopy), ("team_keeps", Added::TeamKeeps)] {
         let mut document = whole.clone();
         document["blocks"][3]["custom"]["added"] = json!(written);
         assert_eq!(crate::rules(&document).unwrap().0.added, want);
         assert_eq!(want.as_str(), written);
     }
+    // Nothing takes what someone added away from the team.
+    let mut taken = whole.clone();
+    taken["blocks"][3]["custom"]["added"] = json!("goes_with_them");
+    assert!(crate::rules(&taken).unwrap_err().iter().any(|problem| problem.at.ends_with("added")));
     for (written, want) in [("keep", Rights::Keep), ("no_rights", Rights::NoRights)] {
         let mut document = whole.clone();
         document["blocks"][3]["custom"]["received"] = json!(written);
@@ -1895,9 +1899,9 @@ fn the_schemas_name_what_the_checker_reads() {
     document["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "app:proofpoll:vote"]);
     document["blocks"][1]["custom"]["open_to_ais"] = json!(["app:proofpoll:vote"]);
     with_says(&mut document);
-    document["blocks"][3]["custom"] = json!({ "added": "goes_with_them", "received": "no_rights", "when_ended": "no_rights", "keep_days": 2555 });
+    document["blocks"][3]["custom"] = json!({ "added": "team_keeps", "received": "no_rights", "when_ended": "no_rights", "keep_days": 2555 });
     let (read, _) = rules(&document).expect("the agreement reads");
-    assert_eq!((read.keep_days, read.added, read.received, read.when_ended, read.open_to_ais.len()), (Some(2555), Added::GoesWithThem, Rights::NoRights, Rights::NoRights, 1));
+    assert_eq!((read.keep_days, read.added, read.received, read.when_ended, read.open_to_ais.len()), (Some(2555), Added::TeamKeeps, Rights::NoRights, Rights::NoRights, 1));
     // The schema requires every answer the checker requires, and lists the same choices.
     assert_eq!(list(&defs["who_may"]["required"]), ["needed", "if_someone_cannot_act", "pause"]);
     // Everything the checker reads in who_may is in the schema, and nothing else; the lengths with the same bounds.
@@ -3394,7 +3398,7 @@ fn rewritten(document: &Value) -> Value {
 #[test]
 fn rules_written_out_read_back_as_the_same_rules() {
     let mut removed = agreement(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": "nobody_yet", "a_new_agreement_needs": "every_person", "needed": { "remove_member": "two_thirds", "change_agreement": 2 } }));
-    removed["blocks"][3]["custom"]["removed"] = json!({ "added": "goes_with_them", "received": "no_rights" });
+    removed["blocks"][3]["custom"]["removed"] = json!({ "added": "team_keeps", "received": "no_rights" });
     removed["blocks"][3]["custom"]["keep_days"] = json!(400);
     removed["blocks"][1]["custom"]["is"] = json!("a cooperative");
     let mut limited = agreement_that_asks("at_most_one", &|_| {});

@@ -439,7 +439,8 @@ pub enum IfSomeoneCannotAct {
 }
 
 /// What becomes of what a person added to the team when they leave or are
-/// removed. The same however they go, unless the agreement gives its own
+/// removed. The team always keeps it; an agreement says whether they may
+/// keep a copy. The same however they go, unless the agreement gives its own
 /// answer for someone removed ([`Rules::removed`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Added {
@@ -447,18 +448,15 @@ pub enum Added {
     TeamKeepsAndCopy,
     /// It is the team's alone: they have no rights to it any more.
     TeamKeeps,
-    /// It leaves with them, and the team does not keep it.
-    GoesWithThem,
 }
 
 impl Added {
-    pub const ALL: [Added; 3] = [Added::TeamKeepsAndCopy, Added::TeamKeeps, Added::GoesWithThem];
+    pub const ALL: [Added; 2] = [Added::TeamKeepsAndCopy, Added::TeamKeeps];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Added::TeamKeepsAndCopy => "team_keeps_and_copy",
             Added::TeamKeeps => "team_keeps",
-            Added::GoesWithThem => "goes_with_them",
         }
     }
 
@@ -1371,7 +1369,7 @@ const TERM_SHAPE: &str = "{\"<a role>\": {\"days\": 1 to 3660} or {\"until\": a 
 const OBJECTION_CHOICES: &str = "{\"notice_days\": days, \"holds_days\": days} (a change is shown to the team for the first before it applies; with an objection standing it waits until it has been shown for the second, which is no shorter) or {\"notice_days\": days, \"stops\": true} (it does not apply while an objection stands), each a whole number of days from 1 to 90. Leave it out and a change applies as soon as enough have signed";
 const CANNOT_ACT_CHOICES: &str = "{\"the_others\": \"remove_count\", \"after_days\": days} (the others replace them after that wait, counted as removing someone is), {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it), or \"nobody_yet\" (only while one person may change the agreement)";
 const REMOVED_CHOICES: &str = "{\"added\": what becomes of what they added, \"received\": \"keep\" or \"no_rights\"}, both stated";
-const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy), \"team_keeps\" (it is the team's alone) or \"goes_with_them\" (it leaves with them and the team does not keep it)";
+const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy) or \"team_keeps\" (it is the team's alone)";
 const RIGHTS_CHOICES: &str = "\"keep\" or \"no_rights\"";
 const PAUSE_CHOICES: &str = "\"every_person\" (any person in the team), or {\"roles\": [roles of the team], \"people\": [\"did:flowsta:...\"]} with at least one role or person, each listed once";
 

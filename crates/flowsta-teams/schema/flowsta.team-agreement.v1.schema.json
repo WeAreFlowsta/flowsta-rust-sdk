@@ -860,10 +860,9 @@
         "added": {
           "enum": [
             "team_keeps_and_copy",
-            "team_keeps",
-            "goes_with_them"
+            "team_keeps"
           ],
-          "description": "What a person added to the team. team_keeps_and_copy: the team keeps it and they may keep and use a copy. team_keeps: it is the team's alone, and they have no rights to it any more. goes_with_them: it leaves with them and the team does not keep it."
+          "description": "What a person added to the team. team_keeps_and_copy: the team keeps it and they may keep and use a copy. team_keeps: it is the team's alone, and they have no rights to it any more."
         },
         "received": {
           "enum": [
@@ -884,10 +883,9 @@
             "added": {
               "enum": [
                 "team_keeps_and_copy",
-                "team_keeps",
-                "goes_with_them"
+                "team_keeps"
               ],
-              "description": "What a person added to the team. team_keeps_and_copy: the team keeps it and they may keep and use a copy. team_keeps: it is the team's alone, and they have no rights to it any more. goes_with_them: it leaves with them and the team does not keep it."
+              "description": "What a person added to the team. team_keeps_and_copy: the team keeps it and they may keep and use a copy. team_keeps: it is the team's alone, and they have no rights to it any more."
             },
             "received": {
               "enum": [
