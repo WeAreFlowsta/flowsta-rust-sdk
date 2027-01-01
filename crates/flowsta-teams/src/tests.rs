@@ -3192,6 +3192,112 @@ fn a_role_is_given_by_those_who_can_do_what_it_can_once_a_later_stage_comes() {
 }
 
 #[test]
+fn a_stage_waits_for_people_in_a_role_and_brings_its_words() {
+    let mut waits = stage("registered", by_an_owner(), with_a_say());
+    waits["first"] = json!({ "role": "editor", "at_least": 2 });
+    waits["blocks"].as_array_mut().unwrap().push(json!({ "block": "clause", "heading": "The office", "text": "The office is open on weekdays." }));
+    let state = team_with_later(&[&SAM], &[&DANA, &ERIN], json!([waits.clone()]));
+    let says = |state: &State| go(state, &change(state, happened(state, "registered"), &SAM, &[&SAM], &SAM));
+    let gives = |state: &State, who: &[u8; 32]| go(state, &change(state, give(who, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
+    let wait = |more: u32| vec![Wait::TooFewHold { role: "editor".into(), more }];
+    assert_eq!(state.waits_for(&state.rules.later[0]), wait(2));
+    assert!(says(&state).unwrap_err().contains("2 more people have to hold the role editor first."));
+    let one = gives(&state, &DANA);
+    assert!(says(&one).unwrap_err().contains("1 more person has to hold"));
+    let two = gives(&one, &ERIN);
+    assert!(two.words_that_came().is_empty());
+    let came = says(&two).unwrap();
+    assert!(came.may_change(&did(&DANA)) && came.words_that_came() == [&StageWords { heading: Some("The office".into()), text: "The office is open on weekdays.".into() }]);
+    // Someone suspended is not counted.
+    let suspends = Act::Suspend { member: did(&ERIN), agreement: two.rules.hash.clone() };
+    let out = go(&two, &change(&two, suspends, &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(out.waits_for(&out.rules.later[0]), wait(1));
+    // By the team's size, it comes with the change that gives the role.
+    let mut grown = waits.clone();
+    grown["when"] = json!({ "people": 3 });
+    let state = team_with_later(&[&SAM], &[&DANA, &ERIN], json!([grown]));
+    assert!(state.happened.is_empty());
+    assert_eq!(gives(&gives(&state, &DANA), &ERIN).happened.len(), 1);
+
+    // It is written and read back the same.
+    let written = state.rules.blocks(&|_, _| "As set out here.".into());
+    assert_eq!((&written[1]["custom"]["later"][0]["first"], &written[1]["custom"]["later"][0]["blocks"][3]), (&waits["first"], &waits["blocks"][3]));
+    // Its words are read beside the agreement's own, which stay as they are.
+    let mut document = agreement(&[&SAM], &[], json!({}));
+    document["if_words_and_rules_disagree"] = json!("rules");
+    let own = [json!({ "block": "clause", "name": "fee", "text": "Each person pays 10 a month." }), json!({ "block": "clause", "text": "Nobody is late with what [[fee]] says." })];
+    document["blocks"].as_array_mut().unwrap().extend(own);
+    let mut more = waits.clone();
+    more["blocks"][3]["text"] = json!("The office is paid from what [[fee]] says.");
+    document["blocks"][2]["custom"]["later"] = json!([more]);
+    assert!(rules(&document).is_ok(), "{:?}", rules(&document).err());
+    document["blocks"][2]["custom"]["later"][0]["blocks"][3]["text"] = json!("The office is paid from what [[dues]] says.");
+    assert!(rules(&document).unwrap_err().iter().any(|problem| problem.to_string().contains("dues")));
+
+    // What it can't say is refused when it is written.
+    let edited = |edit: &dyn Fn(&mut Value)| {
+        let mut stage = waits.clone();
+        edit(&mut stage);
+        later_problem(json!([stage]))
+    };
+    assert!(edited(&|stage| stage["first"]["role"] = json!("board")).contains("nobody could hold it before the stage comes"));
+    assert!(edited(&|stage| stage["first"]["at_least"] = json!(0)).contains("first must be"));
+    assert!(edited(&|stage| stage["first"]["extra"] = json!(1)).contains("first must be"));
+    assert!(edited(&|stage| stage["blocks"][0]["custom"]["holders"] = json!({ "editor": { "at_most": 1 } })).contains("has room for 1"));
+    assert!(edited(&|stage| stage["blocks"][3]["name"] = json!("office")).contains("more than a heading and its text"));
+    assert!(edited(&|stage| stage["blocks"][3]["text"] = json!("")).contains("does not read as a team's rules"));
+    assert!(edited(&|stage| stage["blocks"][3]["block"] = json!("promise")).contains("and no other block"));
+    assert!(edited(&|stage| stage["comes"] = json!("now")).contains("comes is"));
+}
+
+#[test]
+fn a_stage_that_asks_is_due_and_changes_nothing_by_itself() {
+    let mut asks = stage("grown", json!({ "people": 3 }), with_a_say());
+    asks["comes"] = json!("ask");
+    let mut document = agreement(&[&SAM, &NED], &[], json!({ "needed": { "name": 1, "tighten": 1 } }));
+    document["blocks"][2]["custom"]["later"] = json!([asks, stage("registered", by_an_owner(), plain())]);
+    let state = found(&document, &signed(&document, &[&SAM, &NED]), &NoRecords).unwrap();
+    assert!(state.due.is_none());
+    let joins = change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM);
+    let three = go(&state, &joins).unwrap();
+    assert_eq!((three.due.clone(), three.happened.len()), (Some(("grown".to_string(), joins.hash())), 0));
+    assert!(!three.may_change(&did(&ERIN)), "its rules are not in force");
+    // The one after it waits for the answer, and nobody says it a second time.
+    assert!(go(&three, &change(&three, happened(&three, "registered"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("has not come yet"));
+    assert!(go(&three, &change(&three, happened(&three, "grown"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("said already"));
+    // It stays due when someone leaves again, and another joining does not note it anew.
+    let fewer = go(&three, &change(&three, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap();
+    let again = go(&fewer, &change(&fewer, add(&DANA, "member"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+    assert_eq!((&fewer.due, &again.due), (&three.due, &three.due));
+    // One owner renames the team, and the question stands.
+    let version = |edit: &dyn Fn(&mut Value)| {
+        let mut next = document.clone();
+        next["replaces"] = json!(three.rules.hash);
+        edit(&mut next);
+        Act::ChangeAgreement { stage: None, document: next }
+    };
+    let renamed = go(&three, &change(&three, version(&|next| next["title"] = json!("Another name")), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!(renamed.due, three.due);
+    // A version both sign that leaves it out answers it.
+    let without = version(&|next| drop(next["blocks"][2]["custom"].as_object_mut().unwrap().remove("later")));
+    assert!(go(&three, &change(&three, without.clone(), &SAM, &[&SAM], &SAM)).is_err());
+    assert!(go(&three, &change(&three, without, &SAM, &[&SAM, &NED], &SAM)).unwrap().due.is_none());
+
+    // For one that is confirmed: said once, it is due.
+    let mut asks = stage("registered", by_an_owner(), with_a_say());
+    asks["comes"] = json!("ask");
+    let state = team_with_later(&[&SAM], &[&DANA], json!([asks]));
+    let said = change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM);
+    let due = go(&state, &said).unwrap();
+    assert_eq!((due.due.clone(), due.happened.len()), (Some(("registered".to_string(), said.hash())), 0));
+    assert!(!due.may_change(&did(&DANA)));
+    assert_eq!(due.rules.blocks(&|_, _| "As set out here.".into())[1]["custom"]["later"][0]["comes"], "ask");
+    // One that asks or not is no small difference between two versions.
+    let plainly = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", by_an_owner(), with_a_say())]));
+    assert!(!plainly.rules.tightened_by(&due.rules) && !due.rules.tightened_by(&plainly.rules));
+}
+
+#[test]
 fn what_an_app_lets_a_role_do_later_is_not_handed_out_by_those_who_cannot_do_it() {
     const RUN: &str = "app:deploy:run";
     // Editors add people, owners add them and give roles. Members may run an app's command from a stage on.
@@ -3322,11 +3428,13 @@ fn a_stage_keeps_the_order_of_the_page_and_what_each_role_is_there_for() {
     document["blocks"][1]["custom"]["about"] = json!({ "owner": "Runs the team" });
     document["blocks"][1]["custom"]["is"] = json!("club");
     document["blocks"][2]["custom"]["later"] = json!([stage("registered", by_an_owner(), with_a_say())]);
+    document["blocks"][2]["custom"]["life"] = json!({ "agreement": { "another_look": { "from": "every_person", "needed": 2 } } });
     let state = found(&document, &signed(&document, &[&SAM, &DANA]), &NoRecords).expect("the team is founded");
     let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
     assert_eq!((&registered.rules.page, &registered.rules.about), (&state.rules.page, &state.rules.about));
     assert_eq!((state.rules.page.len(), state.rules.about.len()), (3, 1));
     assert_eq!(registered.rules.is_a.as_deref(), Some("club"), "and what the team calls itself");
+    assert!(registered.rules.another_look().is_some() && registered.rules.another_look() == state.rules.another_look(), "people can still ask for another look");
     // They are written once, for the whole agreement: what is written reads back the same.
     let mut again = document.clone();
     let mut blocks = vec![document["blocks"][0].clone()];
@@ -3335,6 +3443,7 @@ fn a_stage_keeps_the_order_of_the_page_and_what_each_role_is_there_for() {
     let read = rules(&again).expect("what is written reads").0;
     assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"].get("page").is_none());
     assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"].get("is").is_none() && read.later[0].then.is_a.as_deref() == Some("club"));
+    assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][1]["custom"].get("life").is_none() && read.later[0].then.life == state.rules.later[0].then.life);
     assert_eq!((&read.page, &read.about, &read.later[0].then.page, &read.later[0].then.about), (&state.rules.page, &state.rules.about, &state.rules.page, &state.rules.about));
 }
 
@@ -6033,7 +6142,7 @@ fn a_rename_reaches_every_rule_every_stage_and_everyone_who_holds_the_role() {
     whole.how = vec![("editor".into(), "app:proofpoll:vote".into(), How::Ask(AskRule { everyone: true, yes_from: editors.clone(), needed: Needed::Count(1), those_who_answer: ThoseWhoAnswer::MayNot, waits_hours: 24, standing_yes_hours: None, emergency: false }))];
     whole.join = Some(vec!["editor".into(), "owner".into()]);
     whole.set_path("remove_member", Some(Path { steps: vec![Step { of: StepOf::Role("editor".into()), needed: Needed::All, says: None }, Step { of: StepOf::Confirmed(WhoMayPause::Named { roles: editors.clone(), people: Vec::new() }), needed: Needed::All, says: Some("It happened".into()) }] }));
-    let stage = Later { id: "grown".into(), when: When::Confirmed { by: WhoMayPause::Named { roles: editors, people: Vec::new() }, needed: Needed::All }, says: "Grown.".into(), then: whole.clone() };
+    let stage = Later { first: Some(("editor".into(), 2)), asks: false, words: Vec::new(), id: "grown".into(), when: When::Confirmed { by: WhoMayPause::Named { roles: editors, people: Vec::new() }, needed: Needed::All }, says: "Grown.".into(), then: whole.clone() };
     whole.later = vec![stage];
     let before = format!("{whole:?}").matches("\"editor\"").count();
     assert!(before > 20, "{before}");

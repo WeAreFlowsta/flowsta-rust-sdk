@@ -367,7 +367,7 @@
           ]
         },
         "life": {
-          "description": "Optional. The life rules have of their own, keyed by rule, eight at most, and not in an agreement that has later stages. A rule that holds until a day: {\"ends\": {\"at\": a moment in milliseconds since 1970, \"then\": what the rule is from then on}}, for \"needed.<a kind of change>\" (then: a count) and \"objection\" (then: what objection takes, or \"said\"). The rule changes when a person in the team places the change \"ended\" after that moment by the network's time; until then it holds, and a change shown to the team before the showing rule changed is shown again. How many people asking has the agreement looked at again: {\"agreement\": {\"another_look\": {\"from\": \"every_person\" or a role, \"needed\": a count}}}, or with \"one_in\": 10 in place of needed for one in ten of them, rounded up. Asking changes no rule: once enough ask, the agreement is marked, and those who may change it say they looked, counted as changing it is, or change it. Adding, moving or taking out any of these is never a change that only takes powers away.",
+          "description": "Optional. The life rules have of their own, keyed by rule, eight at most. A rule that holds until a day, in an agreement without later stages: {\"ends\": {\"at\": a moment in milliseconds since 1970, \"then\": what the rule is from then on}}, for \"needed.<a kind of change>\" (then: a count) and \"objection\" (then: what objection takes, or \"said\"). The rule changes when a person in the team places the change \"ended\" after that moment by the network's time; until then it holds, and a change shown to the team before the showing rule changed is shown again. How many people asking has the agreement looked at again: {\"agreement\": {\"another_look\": {\"from\": \"every_person\" or a role, \"needed\": a count}}}, or with \"one_in\": 10 in place of needed for one in ten of them, rounded up. Asking changes no rule: once enough ask, the agreement is marked, and those who may change it say they looked, counted as changing it is, or change it. Adding, moving or taking out any of these is never a change that only takes powers away.",
           "type": "object",
           "minProperties": 1,
           "maxProperties": 8,
@@ -833,8 +833,30 @@
               "blocks": {
                 "type": "array",
                 "minItems": 3,
-                "maxItems": 3,
-                "description": "The roles, who_may and keeping blocks that hold from then on, each once, written as the agreement's own are. They carry no later stages of their own."
+                "description": "The roles, who_may and keeping blocks that hold from then on, each once, written as the agreement's own are. They carry no later stages of their own. After them, any clauses that come with the stage, each with its text and a heading or none: they are added to the words the agreement has, and change or take out none."
+              },
+              "first": {
+                "type": "object",
+                "required": [
+                  "role",
+                  "at_least"
+                ],
+                "additionalProperties": false,
+                "description": "Optional. The stage waits until at least this many people hold this role, which is one the agreement starts with. People who are away or suspended are not counted.",
+                "properties": {
+                  "role": {
+                    "type": "string"
+                  },
+                  "at_least": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500
+                  }
+                }
+              },
+              "comes": {
+                "const": "ask",
+                "description": "Optional. The stage does not come by itself: once what it waits on is there, the team is asked. Its rules hold only if the team signs a new version that says so, and the stages after it wait for that."
               }
             }
           }
