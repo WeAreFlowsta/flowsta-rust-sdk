@@ -2747,7 +2747,8 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     }
     let mut then = document.clone();
     for block in then.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
-        if let Some(stated) = blocks.iter().find(|stated| kind(stated) == kind(block)) {
+        // Only its rule blocks stand in for the agreement's. Every signed clause stays as it is.
+        if let Some(stated) = blocks.iter().take(3).find(|stated| kind(stated) == kind(block)) {
             *block = stated.clone();
         }
     }

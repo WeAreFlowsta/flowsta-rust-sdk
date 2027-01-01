@@ -54,9 +54,12 @@
 //!   whoever may add a member decides when); or the people the agreement
 //!   names confirming something outside the team (people by name, or
 //!   roles that may change the agreement). Nobody signs again for
-//!   a stage. The stages run one way, in the order the agreement lists
-//!   them: once one is in force, one listed before it that never came no
-//!   longer comes ([`State::to_come`]). A stage is held to what a new
+//!   a stage. The stages come in the order the agreement lists them and
+//!   no other: one waits for the one before it, and one that never comes
+//!   holds back those after it until the team signs a new version
+//!   ([`State::to_come`]). A stage can also be one the team is asked
+//!   about ([`Later::asks`]): it is due then and changes nothing by
+//!   itself. A stage is held to what a new
 //!   agreement is held to, and a new version of the agreement starts its
 //!   own stages.
 //! - **What depends on the agreement's words names the version it was

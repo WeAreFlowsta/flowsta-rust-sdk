@@ -3222,6 +3222,18 @@ fn a_stage_waits_for_people_in_a_role_and_brings_its_words() {
     // It is written and read back the same.
     let written = state.rules.blocks(&|_, _| "As set out here.".into());
     assert_eq!((&written[1]["custom"]["later"][0]["first"], &written[1]["custom"]["later"][0]["blocks"][3]), (&waits["first"], &waits["blocks"][3]));
+    // Its words are read beside the agreement's own, which stay as they are.
+    let mut document = agreement(&[&SAM], &[], json!({}));
+    document["if_words_and_rules_disagree"] = json!("rules");
+    let own = [json!({ "block": "clause", "name": "fee", "text": "Each person pays 10 a month." }), json!({ "block": "clause", "text": "Nobody is late with what [[fee]] says." })];
+    document["blocks"].as_array_mut().unwrap().extend(own);
+    let mut more = waits.clone();
+    more["blocks"][3]["text"] = json!("The office is paid from what [[fee]] says.");
+    document["blocks"][2]["custom"]["later"] = json!([more]);
+    assert!(rules(&document).is_ok(), "{:?}", rules(&document).err());
+    document["blocks"][2]["custom"]["later"][0]["blocks"][3]["text"] = json!("The office is paid from what [[dues]] says.");
+    assert!(rules(&document).unwrap_err().iter().any(|problem| problem.to_string().contains("dues")));
+
     // What it can't say is refused when it is written.
     let edited = |edit: &dyn Fn(&mut Value)| {
         let mut stage = waits.clone();
