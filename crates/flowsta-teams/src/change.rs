@@ -109,8 +109,12 @@ pub enum Act {
     /// A role is taken away from a member who holds more than one. Anyone
     /// gives up a role of their own by proposing this about themselves.
     TakeRole { member: String, role: String },
-    /// A new version of the team's agreement, whole.
-    ChangeAgreement { document: Value },
+    /// A new version of the team's agreement, whole. `stage`: the later
+    /// stage of the one before that was in force when it was written,
+    /// none where none was. A stage can come between: then the version
+    /// is written again, as it would put the rules before it back with
+    /// nobody having said so.
+    ChangeAgreement { document: Value, stage: Option<String> },
     EndTeam,
     /// A person the team's agreement lets pause stops an AI acting in the
     /// team. Those who answer for the AI, and whoever may change the
@@ -430,8 +434,11 @@ impl Proposal {
                 act.insert("member".into(), json!(member));
                 act.insert("role".into(), json!(role));
             }
-            Act::ChangeAgreement { document } => {
+            Act::ChangeAgreement { document, stage } => {
                 act.insert("document".into(), document.clone());
+                if let Some(stage) = stage {
+                    act.insert("stage".into(), json!(stage));
+                }
             }
             Act::PauseAi { ai } => {
                 act.insert("ai".into(), json!(ai));
@@ -628,8 +635,8 @@ impl Proposal {
                 Act::TakeRole { member: did(c, "member", what)?, role: role(c, "role")? }
             }
             "change_agreement" => {
-                let c = fields(&["document"])?;
-                Act::ChangeAgreement { document: c.get("document").filter(|d| d.is_object()).cloned().ok_or(format!("{what} carries no agreement"))? }
+                let c = fields(&["document", "stage"])?;
+                Act::ChangeAgreement { document: c.get("document").filter(|d| d.is_object()).cloned().ok_or(format!("{what} carries no agreement"))?, stage: maybe(c, "stage", || text(c, "stage", what).map(str::to_string))? }
             }
             "end_team" => fields(&[]).map(|_| Act::EndTeam)?,
             "pause_ai" => Act::PauseAi { ai: did(fields(&["ai"])?, "ai", what)? },

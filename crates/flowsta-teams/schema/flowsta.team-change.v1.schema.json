@@ -251,6 +251,10 @@
             "document": {
               "type": "object",
               "description": "The new version of the team's agreement, whole. It says it replaces the current one."
+            },
+            "stage": {
+              "type": "string",
+              "description": "The id of the later stage of the current agreement that was in force when this was written. Left out where none was. Where another is in force by now, the change is refused: it would put back rules nobody meant to."
             }
           }
         },
@@ -523,7 +527,7 @@
         },
         {
           "type": "object",
-          "description": "Something the team's agreement says brings a later stage into force has happened. event is the stage's id in the agreement. For a date, one person in the team says it has come and the network's time for this change is the clock. For something outside the team, the people the agreement names confirm it by signing this, as many as it says. A stage that waits on the team's size comes into force by itself and is never said this way. agreement is the hash of the version of the agreement this is said under: said under another, it is refused. The stages run one way, in the order the agreement lists them: once one is in force, one listed before it no longer comes.",
+          "description": "Something the team's agreement says brings a later stage into force has happened. event is the stage's id in the agreement. For a date, one person in the team says it has come and the network's time for this change is the clock. For something outside the team, the people the agreement names confirm it by signing this, as many as it says. A stage that waits on the team's size comes into force by itself and is never said this way. agreement is the hash of the version of the agreement this is said under: said under another, it is refused. The stages run one way, in the order the agreement lists them: one comes only once every one listed before it has.",
           "required": [
             "act",
             "event",

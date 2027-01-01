@@ -139,7 +139,7 @@ pub struct Acted {
 pub enum Wait {
     /// Nobody in the team could do this under it: change the agreement or
     /// add a member, and remove someone or say who holds a role where
-    /// somebody can today.
+    /// the stage has a role for it.
     Nobody(May),
     /// Someone holds this role, and the stage does not have it.
     RoleHeld(String),
@@ -740,11 +740,13 @@ impl State {
         }
     }
 
-    /// The later stages that can still come into force: those the
-    /// agreement lists after the furthest one that has. The stages run
-    /// one way, in the agreement's order: once one is in force, any
-    /// listed before it that never came is passed over for good, so an
-    /// earlier stage's rules never take the place of a later one's.
+    /// The later stages that have not come, in the agreement's order. They
+    /// come in that order and no other: the first of these is the only
+    /// one that can, and the rest wait for it. Each states the team's
+    /// whole rules, written on those of the one before, so one that came
+    /// out of turn would bring in what the one before it changes too. A
+    /// stage that never comes holds back those after it until the team
+    /// signs a new version.
     pub fn to_come(&self) -> Vec<&Later> {
         let passed = self.rules.later.iter().rposition(|stage| self.happened.iter().any(|(id, _)| *id == stage.id)).map_or(0, |at| at + 1);
         self.rules.later.iter().skip(passed).collect()
@@ -800,9 +802,11 @@ impl State {
         if !next.can_go_on() {
             waits.push(Wait::Nobody(May::AddMember));
         }
-        // Nor does a stage take away what the team can do today: remove
-        // someone, or say who holds a role.
-        waits.extend([May::RemoveMember, May::GiveRole].into_iter().filter(|may| self.someone_makes(*may) && !next.someone_makes(*may)).map(Wait::Nobody));
+        // Nor does it come while nobody is there to remove someone, or say
+        // who holds a role, where it has a role for that. What the team
+        // can do today is not asked: one person leaving would answer it.
+        let has_a_role = |may: May| new.path(may.as_str()).is_some() || new.roles.iter().any(|(_, can)| can.contains(&may));
+        waits.extend([May::RemoveMember, May::GiveRole].into_iter().filter(|may| has_a_role(*may) && !next.someone_makes(*may)).map(Wait::Nobody));
         if new.if_someone_cannot_act == IfSomeoneCannotAct::NobodyYet && next.members.iter().filter(|m| next.may_change(&m.did)).count() > 1 {
             waits.push(Wait::NobodyTakesOver);
         }
@@ -891,10 +895,9 @@ impl State {
         })
     }
 
-    /// Brings into force the furthest stage still to come that waits on
-    /// the team's size and has it: a team that already has the people
-    /// for two stages goes straight to the later one. One the team could
-    /// not go on under stays waiting, unless a later one comes first.
+    /// Brings into force the next stage where it waits on the team's size
+    /// and the team has it, and the one after it the same way. One the
+    /// team could not go on under stays waiting, and so do those after it.
     fn settled(self, at: &str) -> State {
         let mut state = self;
         if state.ended {
@@ -902,7 +905,7 @@ impl State {
         }
         for _ in 0..MAX_LATER {
             let people = state.members.iter().filter(|member| member.kind == Kind::Person).count();
-            let Some(next) = state.to_come().into_iter().rev().filter(|stage| matches!(stage.when, When::People(count) if people >= count as usize)).find_map(|stage| state.entered(stage, at)) else { break };
+            let Some(next) = state.to_come().into_iter().next().filter(|stage| matches!(stage.when, When::People(count) if people >= count as usize)).and_then(|stage| state.entered(stage, at)) else { break };
             state = next;
         }
         state
@@ -1058,7 +1061,7 @@ impl State {
         // takes a counted power from a role: what is left of that power
         // may then rest with fewer people.
         let only_tightens = |document: &Value| self.tightens(document) && crate::rules::rules(document).is_ok_and(|(new, _)| self.rules.keeps_counted_powers(&new));
-        if !act.hands_out_trust() || matches!(act, Act::ChangeAgreement { document } if only_tightens(document)) {
+        if !act.hands_out_trust() || matches!(act, Act::ChangeAgreement { document, .. } if only_tightens(document)) {
             return Showing::Free;
         }
         if self.members.iter().filter(|member| member.kind == Kind::Person && member.away.is_none()).all(|person| agreed.contains(&person.did)) {
@@ -1329,6 +1332,9 @@ struct Ask<'a> {
     /// number of the last change the missing person took part in. Only
     /// people in the team by then are counted.
     rest: Option<(Needed, u64)>,
+    /// Filling a role: they hold every power it has under each stage
+    /// still to come as well ([`Rules::covers_from`]).
+    later: bool,
 }
 
 impl State {
@@ -1351,23 +1357,25 @@ impl State {
         };
         if let Some((who, takes)) = about_wait {
             if let Some((needed, last)) = self.rest_steps_in(who) {
-                return Some(Ask { may: May::RemoveMember, needed: HowMany::One(needed), covers: Vec::new(), except: Some(who), about: takes, half_at_most: false, rest: Some((needed, last)) });
+                return Some(Ask { may: May::RemoveMember, needed: HowMany::One(needed), covers: Vec::new(), except: Some(who), about: takes, half_at_most: false, rest: Some((needed, last)), later: false });
             }
         }
-        let plain = |may: May| Ask { may, needed: how_many(may.as_str()), covers: Vec::new(), except: None, about: None, half_at_most: false, rest: None };
+        let plain = |may: May| Ask { may, needed: how_many(may.as_str()), covers: Vec::new(), except: None, about: None, half_at_most: false, rest: None, later: false };
+        // Where nobody gives roles, adding someone is what fills one.
+        let fills = rules.path(May::GiveRole.as_str()).is_none() && !rules.roles.iter().any(|(_, may)| may.contains(&May::GiveRole));
         Some(match act {
-            Act::Add { roles, .. } => Ask { covers: roles.iter().map(String::as_str).collect(), ..plain(May::AddMember) },
+            Act::Add { roles, .. } => Ask { covers: roles.iter().map(String::as_str).collect(), later: fills, ..plain(May::AddMember) },
             Act::Suspend { member, .. } | Act::Unsuspend { member, .. } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
             Act::Remove { member } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::RemoveMember) },
-            Act::GiveRole { member, role, .. } => Ask { covers: vec![role.as_str()], about: Some(member.as_str()), ..plain(May::GiveRole) },
+            Act::GiveRole { member, role, .. } => Ask { covers: vec![role.as_str()], about: Some(member.as_str()), later: true, ..plain(May::GiveRole) },
             Act::TakeRole { member, role } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), ..plain(May::GiveRole) },
             // Holding a role for its time again is counted as giving it
             // is, and the person it is about has no say.
-            Act::RenewRole { member, role, .. } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), ..plain(May::GiveRole) },
+            Act::RenewRole { member, role, .. } => Ask { covers: vec![role.as_str()], except: Some(member.as_str()), later: true, ..plain(May::GiveRole) },
             // Being in the team until another day is counted as adding
             // them is, and the person it is about has no say.
-            Act::RenewMember { member, .. } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), ..plain(May::AddMember) },
-            Act::ChangeAgreement { document } => {
+            Act::RenewMember { member, .. } => Ask { covers: self.member(member).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default(), except: Some(member.as_str()), later: fills, ..plain(May::AddMember) },
+            Act::ChangeAgreement { document, .. } => {
                 // With a later stage in force, the rules a new agreement
                 // starts from are not the ones it would be compared with:
                 // it is counted as any other change to the agreement.
@@ -1385,7 +1393,7 @@ impl State {
                 Ask { needed: how_many(kind), ..plain(May::ChangeAgreement) }
             }
             // Opening a link anyone joins through is counted as adding a member with its role is.
-            Act::OpenLink { .. } => Ask { covers: vec![rules.join_open.as_deref()?], ..plain(May::AddMember) },
+            Act::OpenLink { .. } => Ask { covers: vec![rules.join_open.as_deref()?], later: fills, ..plain(May::AddMember) },
             Act::EndTeam => plain(May::EndTeam),
             // Saying the agreement was looked at again and stays is
             // counted as changing it is.
@@ -1437,9 +1445,15 @@ impl State {
             None => HowMany::One(self.rules.needed(may).unwrap_or(Needed::All)),
         };
         let covers = self.member(who).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default();
-        let replaces = Ask { may: May::RemoveMember, needed: needed(May::RemoveMember), covers, except: Some(who), about: None, half_at_most: true, rest: None };
-        let changes = Ask { may: May::ChangeAgreement, needed: needed(May::ChangeAgreement), covers: Vec::new(), except: None, about: None, half_at_most: false, rest: None };
+        let replaces = Ask { may: May::RemoveMember, needed: needed(May::RemoveMember), covers, except: Some(who), about: None, half_at_most: true, rest: None, later: false };
+        let changes = Ask { may: May::ChangeAgreement, needed: needed(May::ChangeAgreement), covers: Vec::new(), except: None, about: None, half_at_most: false, rest: None, later: false };
         self.enough_of(&replaces, &everyone).is_ok() || (!self.rules.a_new_agreement_needs_everyone && self.enough_of(&changes, &everyone).is_ok())
+    }
+
+    /// Whether these roles together can do all that the change covers, and
+    /// for filling a role, all it can do once a later stage comes.
+    fn covers(&self, ask: &Ask<'_>, held: &[String]) -> bool {
+        self.rules.covered(&ask.covers, held) && (!ask.later || self.to_come().iter().all(|stage| ask.covers.iter().all(|role| self.rules.covers_from(role, held, &stage.then))))
     }
 
     fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
@@ -1464,17 +1478,17 @@ impl State {
         };
         let everyone = self.holders(ask.may);
         let holders: Vec<&Member> = everyone.iter().copied().filter(|m| Some(m.did.as_str()) != ask.except).collect();
-        let counts: Vec<&&Member> = holders.iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).collect();
+        let counts: Vec<&&Member> = holders.iter().filter(|m| self.covers(ask, &m.roles)).collect();
         let needed = match needed {
             // A share is of the people whose signature counts for this
             // change, the one it is about included: leaving them out of
             // the number would let exactly half remove someone and so
             // become more than half. They cannot sign it, so it is never
             // more than the others.
-            Needed::Share(share) => share.of(everyone.iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).count()).min(counts.len()),
+            Needed::Share(share) => share.of(everyone.iter().filter(|m| self.covers(ask, &m.roles)).count()).min(counts.len()),
             needed => needed.of(holders.len()).min(holders.len()),
         };
-        let needed = if ask.half_at_most { needed.min(Share::MoreThanHalf.of(everyone.iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).count()).min(counts.len())) } else { needed };
+        let needed = if ask.half_at_most { needed.min(Share::MoreThanHalf.of(everyone.iter().filter(|m| self.covers(ask, &m.roles)).count()).min(counts.len())) } else { needed };
         let have = counts.iter().filter(|m| agreed.contains(&m.did)).count();
         (have, needed, counts.iter().filter(|m| !agreed.contains(&m.did)).map(|m| m.did.clone()).collect())
     }
@@ -1534,7 +1548,7 @@ impl State {
             return Vec::new();
         }
         let counted: Vec<String> = steps.iter().filter(|step| !step.passed_over).filter_map(|step| if let StepOf::Role(role) = &step.of { Some(role.clone()) } else { None }).collect();
-        if !self.rules.covered(&ask.covers, &counted) {
+        if !self.covers(ask, &counted) {
             return Vec::new();
         }
         steps
@@ -1633,7 +1647,7 @@ impl State {
         if ask.except == Some(tie.who.as_str()) || ask.about == Some(tie.who.as_str()) {
             return false;
         }
-        let counted: Vec<&Member> = self.holders(ask.may).into_iter().filter(|m| self.rules.covered(&ask.covers, &m.roles)).collect();
+        let counted: Vec<&Member> = self.holders(ask.may).into_iter().filter(|m| self.covers(ask, &m.roles)).collect();
         // The tie-breaker's own signature is never the whole of the half.
         if !counted.iter().any(|m| m.did != tie.who && Some(m.did.as_str()) != ask.except && agreed.contains(&m.did)) {
             return false;
@@ -1805,7 +1819,7 @@ impl State {
             Act::Add { kind: Kind::Ai, answers_to, .. } => answers_to.as_ref(),
             _ => None,
         };
-        if let Act::ChangeAgreement { document } = act {
+        if let Act::ChangeAgreement { document, .. } = act {
             let must_sign = self.everyone_for_a_new_agreement(document, agreed);
             return Progress { have, needed, could_sign: could_sign.into_iter().filter(|did| !must_sign.contains(did)).collect(), must_sign, one_must_sign: Vec::new(), steps: steps.clone() };
         }
@@ -1838,7 +1852,7 @@ impl State {
         match ask.needed {
             HowMany::One(_) => {
                 // Someone marked away is still one of a pair: whoever is left does not remove them alone.
-                let counted: Vec<&Member> = self.members.iter().filter(|m| m.kind == Kind::Person && (m.away.is_none() || m.did == member) && self.rules.may_of(&m.roles).contains(&ask.may) && self.rules.covered(&ask.covers, &m.roles)).collect();
+                let counted: Vec<&Member> = self.members.iter().filter(|m| m.kind == Kind::Person && (m.away.is_none() || m.did == member) && self.rules.may_of(&m.roles).contains(&ask.may) && self.covers(&ask, &m.roles)).collect();
                 counted.len() == 2 && counted.iter().any(|m| m.did == member) && counted.iter().all(|m| self.rules.covered(&m.roles, &target.roles))
             }
             HowMany::Steps(path) => {
@@ -1984,7 +1998,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // still, and what differs beside the name is what the version changes.
     let called;
     let state = match &proposal.act {
-        Act::ChangeAgreement { document } => match state.called_as_in(document)? {
+        Act::ChangeAgreement { document, .. } => match state.called_as_in(document)? {
             Some(read) => {
                 called = read;
                 &called
@@ -2462,7 +2476,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                 return Err("This would leave nobody able to add members.".into());
             }
         }
-        Act::ChangeAgreement { document } => {
+        Act::ChangeAgreement { document, stage } => {
+            if stage.as_ref() != state.happened.last().map(|(id, _)| id) {
+                return Err("This version was written before the team's later rules came into force, and would put back the ones before. Write it again from the rules there are now.".into());
+            }
             let (new, _) = crate::rules::rules(document).map_err(|problems| format!("The new agreement does not read: {}", problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")))?;
             let written = format::check(document).ok();
             if written.as_ref().and_then(|agreement| agreement.replaces.as_deref()) != Some(rules.hash.as_str()) {
@@ -2576,10 +2593,10 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if *agreement != rules.hash {
                 return Err("That was said under another version of the team's agreement. Say it again under this one.".into());
             }
-            let stage = state.to_come().into_iter().find(|stage| stage.id == *event).ok_or(if state.happened.iter().any(|(id, _)| id == event) {
+            let stage = state.to_come().into_iter().next().filter(|stage| stage.id == *event).ok_or(if state.happened.iter().any(|(id, _)| id == event) {
                 "That is already in force."
             } else if rules.later.iter().any(|stage| stage.id == *event) {
-                "A stage the agreement lists after that one is in force, so that one no longer comes."
+                "A stage the agreement lists before that one has not come yet. They come in the order it lists them."
             } else {
                 "The team's agreement names no such later stage."
             })?;
@@ -3232,7 +3249,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         Act::Remove { member } => state.member(member).is_some_and(|member| member.kind == Kind::ByLink),
         _ => false,
     };
-    if !through_a_link && matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::Suspend { .. } | Act::Unsuspend { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document } if state.renames(document)) {
+    if !through_a_link && matches!(proposal.act, Act::PauseAi { .. } | Act::ResumeAi { .. } | Act::PauseTool { .. } | Act::ResumeTool { .. } | Act::ChangeAgreement { .. } | Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::Suspend { .. } | Act::Unsuspend { .. } | Act::ReplaceFinish { .. } | Act::EndStandingYes { .. }) && !matches!(&proposal.act, Act::ChangeAgreement { document, .. } if state.renames(document)) {
         next.asks_from = entry.hash();
     }
     next.number = entry.number;
@@ -3240,7 +3257,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     next.done.push(hash);
     // A new agreement starts its own stages: none of the old one's count.
     // What was shown under the old one is shown again under the new.
-    if let Act::ChangeAgreement { document } = &proposal.act {
+    if let Act::ChangeAgreement { document, .. } = &proposal.act {
         next.happened.clear();
         next.show_again();
         // A new agreement has its own days.

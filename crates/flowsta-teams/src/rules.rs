@@ -1183,6 +1183,34 @@ impl Rules {
         roles.iter().all(|role| self.may(role.as_ref()).iter().all(|may| theirs.contains(may)) && self.app_may(role.as_ref()).iter().all(|may| their_apps.contains(may)))
     }
 
+    /// True when someone holding `held` under these rules can do all that
+    /// `role` can from this later stage on: each power it has then, they
+    /// have today or have then too. So whoever fills a role that a stage
+    /// gives a say is someone with that say, and whoever hands the team
+    /// over to a role can still give it.
+    pub(crate) fn covers_from(&self, role: &str, held: &[String], then: &Rules) -> bool {
+        let (now, later) = (self.may_of(held), then.may_of(held));
+        let (apps_now, apps_later) = (self.app_may_of(held), then.app_may_of(held));
+        then.may(role).iter().all(|may| now.contains(may) || later.contains(may)) && then.app_may(role).iter().all(|may| apps_now.contains(may) || apps_later.contains(may))
+    }
+
+    /// The first role somebody could give, or add someone into where
+    /// nobody gives roles, were it not for what one of the stages `later`
+    /// gives it: until that stage nobody could fill it.
+    fn kept_empty_by(&self, later: &[Later]) -> Option<&String> {
+        let may = |power: May| self.path(power.as_str()).is_some() || self.roles.iter().any(|(_, may)| may.contains(&power));
+        let power = if may(May::GiveRole) { May::GiveRole } else { May::AddMember };
+        // By steps, the roles of all of them together; by one number, each by itself.
+        let who: Vec<Vec<String>> = match self.path(power.as_str()) {
+            Some(path) => vec![path.counted_roles()],
+            None => self.roles.iter().filter(|(_, may)| may.contains(&power)).map(|(role, _)| vec![role.clone()]).collect(),
+        };
+        self.roles.iter().map(|(role, _)| role).find(|role| {
+            let mut could = who.iter().filter(|held| self.covered(&[role], held)).peekable();
+            could.peek().is_some() && !could.any(|held| later.iter().all(|stage| self.covers_from(role, held, &stage.then)))
+        })
+    }
+
     /// True when, for every role, some role that may remove a member
     /// holds every power of it: so nobody is in the team whom no one
     /// could remove. An agreement that asks every person to sign a new
@@ -2577,6 +2605,12 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 }
             }
         }
+        if problems.is_empty() {
+            let each = std::iter::once(&rules).chain(rules.later.iter().map(|stage| &stage.then));
+            if let Some(role) = each.enumerate().find_map(|(n, held)| held.kept_empty_by(&rules.later[n..])) {
+                say(&mut problems, &at, format!("gives the role {role} something nobody who could give that role may do, before or after: so nobody could be given it until then. Give a role that says who holds a role, or adds members where none does, everything {role} can do from then on."));
+            }
+        }
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -2642,6 +2676,8 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     // Said once, for the whole agreement, they hold under every stage of it.
     then.page = base.page.clone();
     then.about = base.about.clone();
+    // What the team calls itself holds on too, where the stage says no other word.
+    then.is_a = then.is_a.or_else(|| base.is_a.clone());
     // Everyone keeps the roles they hold: a stage may add a role, never
     // drop one.
     if let Some((role, _)) = base.roles.iter().find(|(role, _)| !then.has_role(role)) {
@@ -2991,7 +3027,7 @@ impl Rules {
                         When::People(count) => serde_json::json!({ "people": count }),
                         When::Confirmed { by, needed } => serde_json::json!({ "confirmed_by": who_value(by), "needed": needed_value(*needed) }),
                     };
-                    serde_json::json!({ "id": stage.id, "when": when, "says": stage.says, "blocks": Rules { page: Vec::new(), about: Vec::new(), ..stage.then.clone() }.blocks(text) })
+                    serde_json::json!({ "id": stage.id, "when": when, "says": stage.says, "blocks": Rules { page: Vec::new(), about: Vec::new(), is_a: stage.then.is_a.clone().filter(|is| Some(is) != self.is_a.as_ref()), ..stage.then.clone() }.blocks(text) })
                 })
                 .collect();
             who_may.insert("later".into(), Value::from(stages));
