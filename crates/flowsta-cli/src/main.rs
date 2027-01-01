@@ -154,6 +154,7 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
             let answer = s.ask("/team-secret/set", json!({ "team": team, "secret": secret, "from": from.unwrap_or_default() })).await?;
             Ok(Answer { ok: true, text: flowsta_cli::secret_set_text(&answer), json: answer })
         }
+        Command::SecretCheck { paths, if_open } => look_before_commit(options, &paths, if_open).await,
         Command::AgreementStatus { proposal } => {
             let s = ready(options).await?;
             let status = s.read(&format!("/agreements/status?proposal={proposal}")).await?;
@@ -488,6 +489,52 @@ async fn run_with_secret(options: &Options, team: &str, secret: &str, env_name: 
         "timeout" => "Nobody answered in Flowsta Vault in time. Nothing was run.".to_string(),
         _ => refusal(code.as_u16(), &answer),
     }))
+}
+
+/// Hands what is about to go out to the Vault, in batches, to look for the
+/// teams' secrets in.
+async fn look_before_commit(options: &Options, paths: &[std::path::PathBuf], if_open: bool) -> Result<Answer, Failed> {
+    use base64::Engine as _;
+    use flowsta_cli::check;
+    let (texts, inside) = if paths.is_empty() { check::staged(Path::new("."))? } else { (check::named(paths)?, 0) };
+    let mut checked = check::Checked { inside, ..Default::default() };
+    if texts.is_empty() {
+        return Ok(Answer { ok: true, text: checked.text(), json: checked.json() });
+    }
+    let s = match ready(options).await {
+        Ok(s) => s,
+        Err(Failed(why)) if if_open && (why == NO_VAULT || why == LOCKED) => {
+            return Ok(Answer { ok: true, text: format!("Not looked at. {why}"), json: json!({ "ok": true, "checked": false, "why": why }) });
+        }
+        Err(other) => return Err(other),
+    };
+    // The answer names a team, so its person lets this program see their teams first (one question, the first time).
+    let not_looked = |Failed(why): Failed| Failed(why.replace("Nothing was signed", "Nothing was looked at"));
+    s.ask_get("/team-list").await.map_err(not_looked)?;
+    let (mut pieces, mut sent, mut size): (Vec<String>, Vec<(String, usize)>, usize) = (Vec::new(), Vec::new(), 0);
+    for text in &texts {
+        let Some(bytes) = text.read() else {
+            checked.unread.push(text.name.clone());
+            continue;
+        };
+        checked.files += 1;
+        for (before, part) in check::parts(&bytes) {
+            if !pieces.is_empty() && (size + part.len() > check::BATCH || pieces.len() >= check::BATCH_PIECES) {
+                checked.take(&s.ask("/team-secret/check", json!({ "pieces": std::mem::take(&mut pieces) })).await?, &std::mem::take(&mut sent))?;
+                size = 0;
+            }
+            pieces.push(base64::engine::general_purpose::STANDARD.encode(part));
+            sent.push((text.name.clone(), before));
+            size += part.len();
+        }
+    }
+    if !pieces.is_empty() {
+        checked.take(&s.ask("/team-secret/check", json!({ "pieces": pieces })).await?, &sent)?;
+    }
+    let ok = if if_open { checked.ok_if_open() } else { checked.ok() };
+    let mut json = checked.json();
+    json["ok"] = json!(ok);
+    Ok(Answer { ok, text: checked.text(), json })
 }
 
 fn waiting(what: &str) {
