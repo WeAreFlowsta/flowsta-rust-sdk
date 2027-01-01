@@ -157,12 +157,19 @@ fn group(seeds: &[u8]) -> ShownTeam {
 
 /// The same, where this many together remove someone.
 fn team_removing_with(seeds: &[u8], count: u32) -> ShownTeam {
+    team_needing(seeds, &[("remove_member", count)])
+}
+
+/// The same, where each of these changes takes this many.
+fn team_needing(seeds: &[u8], counts: &[(&str, u32)]) -> ShownTeam {
     let people: Vec<String> = seeds.iter().map(|seed| did(*seed)).collect();
     let powers = [(SEE.to_string(), "See the apps".to_string()), (KEYS.to_string(), "Replace the keys".to_string()), ("app:other:thing".to_string(), "Something else".to_string())];
     let mut founding = teams::group_agreement("Tool Co", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &powers);
     for block in founding["blocks"].as_array_mut().unwrap() {
         if block["block"] == "who_may" {
-            block["custom"]["needed"]["remove_member"] = count.into();
+            for (change, count) in counts {
+                block["custom"]["needed"][*change] = (*count).into();
+            }
         }
     }
     let hash = flowsta_agreements::check(&founding).expect("the agreement reads").hash;
@@ -442,6 +449,154 @@ fn many_lines_are_kept_as_a_few_and_take_what_each_took() {
     // Someone who is in none of them adds nothing to what is kept.
     let removal = change_after(&team, (&id, 0), remove(8), &[1]);
     assert_eq!(ask(&with(&team, &removal, &[], 1), 9, &[], Some(&known), 3).known, known);
+}
+
+#[test]
+fn someone_removed_brings_nobody_in_by_going_on_with_a_line_of_their_own() {
+    // 3 shows a harmless change first, so that theirs is the first line.
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let hidden = with(&team, &change_after(&team, (&id, 0), nothing(7), &[3]), &[], 1);
+    let told = ask(&hidden, 3, &[], None, 1).known;
+    let brings = with(&hidden, &change_after(&hidden, (&state_of(&hidden).head, 1), add(&hidden, 8), &[3, 8]), &[], 2);
+    let removal = with(&team, &change_after(&team, (&id, 0), remove(3), &[1]), &[], 2);
+    // Before they were removed or after, whoever they add waits with them.
+    let known = ask(&removal, 1, &[], Some(&told), 2).known;
+    assert_eq!(in_team(&ask(&brings, 3, &[3, 8, 1], Some(&known), 3)), [false, false, true]);
+    let known = ask(&brings, 3, &[], Some(&told), 2).known;
+    assert_eq!(in_team(&ask(&removal, 1, &[3, 8, 1], Some(&known), 3)), [false, false, true]);
+}
+
+#[test]
+fn a_later_last_day_counts_only_in_the_line_answers_are_read_from() {
+    let mut team = team_removing_with(&[1, 2, 3], 1);
+    let state = state_of(&team);
+    let (day, agreement) = (T0 + 30 * DAY, state.rules.hash.clone());
+    change(&mut team, teams::Act::Add { member: did(4), kind: teams::Kind::Person, roles: state.members[0].roles.clone(), answers_to: None, answers_to_role: None, until: Some(day), agreement: agreement.clone() }, &[1, 4]);
+    let head = state_of(&team).head;
+    let real = with(&team, &change_after(&team, (&head, 1), remove(2), &[1]), &[], 1);
+    let told = ask(&real, 1, &[], None, 1).known;
+    // 2, whom the team removed, keeps 4 longer in a line of their own.
+    let longer = with(&team, &change_after(&team, (&head, 1), teams::Act::RenewMember { member: did(4), until: Some(day + 30 * DAY), agreement }, &[2]), &[], 1);
+    assert_eq!(in_team(&ask(&longer, 2, &[4, 1], None, 31)), [true, true], "read by itself, they are in");
+    assert_eq!(in_team(&ask(&longer, 2, &[4, 1], Some(&told), 31)), [false, true]);
+    assert_eq!(in_team(&ask(&real, 1, &[4], Some(&told), 29)), [true]);
+}
+
+#[test]
+fn people_someone_adds_to_a_line_of_their_own_do_not_hold_the_team_up() {
+    let team = team_removing_with(&[1, 2, 3, 4, 5], 1);
+    let id = team_of(&team);
+    let first = with(&team, &change_after(&team, (&id, 0), nothing(7), &[1]), &[], 1);
+    let told = ask(&first, 1, &[], None, 1).known;
+    let mut hidden = team.clone();
+    for who in 11..=14 {
+        let act = add(&hidden, who);
+        change(&mut hidden, act, &[2, who]);
+    }
+    change(&mut hidden, teams::Act::PauseTool { tool: "app:flowsta-dev".into() }, &[2]);
+    let paused = ask(&hidden, 2, &[1], Some(&told), 2);
+    assert!(paused.people[0].can.is_empty());
+    let entry = first.entries[0].clone();
+    let on = ask(&with(&first, &entry, &[1, 3], 3), 1, &[1, 11], Some(&paused.known), 3);
+    assert_eq!((in_team(&on), on.people[0].can.len(), on.stands), (vec![true, false], 2, Stands::Newest));
+}
+
+#[test]
+fn lines_put_together_take_nothing_that_was_settled_before_they_parted() {
+    // The team paused a tool and started it again, and went on.
+    let team = team_removing_with(&[1, 2, 3, 4, 5, 6, 7, 8], 1);
+    let id = team_of(&team);
+    let mut base = team.clone();
+    let pause = change(&mut base, teams::Act::PauseTool { tool: "app:flowsta-dev".into() }, &[1]);
+    change(&mut base, teams::Act::ResumeTool { tool: "app:flowsta-dev".into(), since: pause.hash() }, &[1]);
+    let head = state_of(&base).head;
+    let first = with(&base, &change_after(&base, (&head, 2), nothing(7), &[1]), &[], 1);
+    let mut known = ask(&first, 1, &[], None, 1).known;
+    // One line parts from it at the start, and the others after that.
+    known = ask(&with(&team, &change_after(&team, (&id, 0), remove(8), &[1]), &[], 1), 1, &[], Some(&known), 2).known;
+    for who in [5, 6, 7] {
+        known = ask(&with(&base, &change_after(&base, (&head, 2), remove(who), &[1]), &[], 1), 1, &[], Some(&known), 2).known;
+    }
+    assert!(known.kept.len() <= KEPT_MAX);
+    let answer = ask(&first, 1, &[1, 5, 6, 7, 8], Some(&known), 3);
+    assert_eq!((in_team(&answer), answer.people[0].can.len()), (vec![true, false, false, false, false], 2));
+}
+
+#[test]
+fn someone_put_out_has_no_say_in_it_and_adds_nothing_more() {
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let removal = change_after(&team, (&id, 0), remove(3), &[1]);
+    // 3's own harmless change was told first. One note settles it: the
+    // other person in the team says nothing, and 3 is not counted.
+    let hidden = with(&team, &change_after(&team, (&id, 0), nothing(7), &[3]), &[], 1);
+    let told = ask(&hidden, 3, &[], None, 1).known;
+    let settled = ask(&with(&team, &removal, &[1], 2), 1, &[1, 3], Some(&told), 2);
+    assert_eq!((in_team(&settled), settled.stands, settled.known.kept.len()), (vec![true, false], Stands::Newest, 1));
+    // Where it takes two, someone who brought in a second person first
+    // could not have removed them at that point: 3 is counted.
+    let two = group(&[1, 2, 3, 4]);
+    let hidden = with(&two, &change_after(&two, (&team_of(&two), 0), nothing(7), &[3]), &[], 1);
+    let told = ask(&hidden, 3, &[], None, 1).known;
+    let mut theirs = two.clone();
+    let act = add(&two, 11);
+    change(&mut theirs, act, &[1, 11]);
+    let removal = change(&mut theirs, remove(3), &[1, 11]);
+    theirs.heads.push(note(&two, 1, &removal.hash(), 2, 2));
+    let answer = ask(&theirs, 1, &[3], Some(&told), 2);
+    assert_eq!((answer.stands, answer.known.kept.len()), (Stands::Parted, 2));
+
+    // 3 showed a line that pauses a tool, and the team then removed them:
+    // what they add to it changes nothing that is kept.
+    let first = with(&team, &change_after(&team, (&id, 0), nothing(8), &[1]), &[], 1);
+    let told = ask(&first, 1, &[], None, 1).known;
+    let paused = with(&team, &change_after(&team, (&id, 0), teams::Act::PauseTool { tool: "app:flowsta-dev".into() }, &[3]), &[], 1);
+    let known = ask(&paused, 3, &[], Some(&told), 1).known;
+    let gone = with(&first, &change_after(&first, (&state_of(&first).head, 1), remove(3), &[1]), &[], 2);
+    let known = ask(&gone, 1, &[], Some(&known), 2).known;
+    let more = with(&paused, &change_after(&paused, (&state_of(&paused).head, 1), nothing(9), &[3]), &[], 3);
+    assert_eq!(ask(&more, 3, &[], Some(&known), 3).known, known);
+}
+
+#[test]
+fn a_line_that_keeps_growing_is_settled_by_notes_since_it_was_first_told_of() {
+    let team = team_removing_with(&[1, 2, 3, 4], 1);
+    let id = team_of(&team);
+    let first = change_after(&team, (&id, 0), nothing(7), &[1]);
+    let told = ask(&with(&team, &first, &[], 1), 1, &[], None, 1).known;
+    let mut theirs = with(&team, &change_after(&team, (&id, 0), teams::Act::PauseTool { tool: "app:flowsta-dev".into() }, &[2]), &[], 1);
+    let mut known = ask(&theirs, 2, &[], Some(&told), 2).known;
+    for n in 0..3 {
+        change(&mut theirs, nothing(20 + n), &[2]);
+        known = ask(&theirs, 2, &[], Some(&known), 4).known;
+    }
+    // Two noted the team's own on the day between.
+    let on = ask(&with(&team, &first, &[1, 3], 3), 1, &[1], Some(&known), 5);
+    assert_eq!((on.people[0].can.len(), on.stands), (2, Stands::Newest));
+}
+
+#[test]
+fn whoever_lost_a_power_by_a_new_agreement_does_not_settle_that_either() {
+    let team = team_needing(&[1, 2, 3, 4], &[("change_agreement", 1), ("tighten", 1)]);
+    let id = team_of(&team);
+    let mut document = team.founding.clone();
+    document["replaces"] = id.clone().into();
+    document["made_at"] = "2027-01-06T09:00:00Z".into();
+    for block in document["blocks"].as_array_mut().unwrap() {
+        if block["block"] == "roles" {
+            block["custom"]["roles"]["member"].as_array_mut().unwrap().retain(|power| power != SEE);
+            block["custom"]["says"].as_object_mut().unwrap().remove(SEE);
+        }
+    }
+    let less = with(&team, &change_after(&team, (&id, 0), teams::Act::ChangeAgreement { document }, &[1]), &[], 1);
+    assert_eq!(state_of(&less).number, 1, "the change holds");
+    let told = ask(&less, 1, &[4], None, 1);
+    assert_eq!(told.people[0].can, [KEYS]);
+    let own = with(&team, &change_after(&team, (&id, 0), nothing(7), &[4]), &[], 2);
+    let noted = with(&own, &own.entries[0].clone(), &[3, 4], 2);
+    let answer = ask(&noted, 4, &[4], Some(&told.known), 2);
+    assert_eq!((answer.people[0].can.clone(), answer.stands), (vec![KEYS.to_string()], Stands::Parted));
 }
 
 #[test]

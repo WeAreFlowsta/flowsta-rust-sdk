@@ -13,6 +13,8 @@ pub const TEXT_MAX: usize = 2 * 1024 * 1024;
 pub const ENTRIES_MAX: usize = 5000;
 pub const HEADS_MAX: usize = 5000;
 pub const TIMED_MAX: usize = 2000;
+/// The most a server keeps of one team ([`Known::to_value`] as text), in bytes.
+pub const KNOWN_MAX: usize = 4 * 1024 * 1024;
 /// The most people one question names.
 pub const WHO_MAX: usize = 200;
 
@@ -55,6 +57,9 @@ pub enum Refused {
     /// It does not read, or its founding agreement does not hold.
     NotATeam(String),
     AnotherTeam,
+    /// Keeping it would take more than [`KNOWN_MAX`]. What the server knew
+    /// stays as it was.
+    TooMuch,
 }
 
 impl Refused {
@@ -63,6 +68,7 @@ impl Refused {
         match self {
             Refused::NotATeam(_) => "not_a_team",
             Refused::AnotherTeam => "another_team",
+            Refused::TooMuch => "too_much",
         }
     }
 }
@@ -72,6 +78,7 @@ impl std::fmt::Display for Refused {
         match self {
             Refused::NotATeam(why) => write!(f, "{why}"),
             Refused::AnotherTeam => write!(f, "This is another team."),
+            Refused::TooMuch => write!(f, "This team has more in it than is kept of one."),
         }
     }
 }
@@ -195,15 +202,20 @@ impl ShownTeam {
             let ask = of_app(&is.app_ask).union(&by_yes).cloned().collect();
             may.insert(mark(&state.team, &member.did), May { can, ask, yes, until: is.until, away: is.away, by_link: is.by_link });
         }
-        let line = Line::of(&history, founded, &record, &sealed, records, &ours, may, question.now);
+        let line = Line::of(&history, founded, &record, &sealed, records, &ours, may, question.known, question.now);
         let (known, stands) = line.after(question.known, &mark(&state.team, question.by));
+        if known.to_value().to_string().len() > KNOWN_MAX {
+            return Err(Refused::TooMuch);
+        }
+        // Answers are read from what was shown itself: then a person the
+        // team cannot go on without is in it past their last day. What was
+        // known is from another day, and a last day that came since ends it.
+        let fresh = known.is_read_from(&record);
         let people = question
             .who
             .iter()
             .map(|did| {
-                // What was known is from another day: a last day that has
-                // come since ends it, unless what was shown says otherwise.
-                let in_their_day = |may: &May| may.until.is_none_or(|until| question.now <= until) || state.membership(did, question.now).is_some();
+                let in_their_day = |may: &May| may.until.is_none_or(|until| question.now <= until) || (fresh && state.membership(did, question.now).is_some_and(|is| is.until == may.until));
                 match known.gives(&mark(&state.team, did)).filter(in_their_day) {
                     Some(may) => {
                         let can_until: Vec<(String, u64)> = may.yes.into_iter().filter(|(_, until)| question.now <= *until).collect();

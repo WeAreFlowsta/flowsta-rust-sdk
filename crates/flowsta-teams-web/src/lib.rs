@@ -55,7 +55,7 @@ fn exact(moment: u64) -> u64 {
 /// Asks `shown` the `question`, both as JSON text. Answers
 /// `{ ok: true, team, title, ended, number, stands, known, people }`, or
 /// `{ ok: false, refused, says }` with `refused` one of `bad_question`,
-/// `not_a_team` and `another_team`.
+/// `not_a_team`, `another_team` and `too_much` (keep what was known before).
 pub fn check(shown: &str, question: &str) -> Value {
     let bad = |says: &str| json!({ "ok": false, "refused": "bad_question", "says": says });
     let Ok(asked) = serde_json::from_str::<Value>(question) else { return bad("The question is not JSON.") };
@@ -142,10 +142,10 @@ mod tests {
             changed[key] = value;
             changed.to_string()
         };
-        for wrong in ["".to_string(), "{}".into(), with("team", json!("")), with("app", json!(1)), with("now", json!("5")), with("who", json!([1])), with("known", json!({})), with("known", json!("x")), with("known", json!({ "kept": [] })), with("known", json!({ "kept": [{ "line": ["h"], "told": 1, "stood": {}, "took": {}, "may": {} }] })), json!({ "team": "t", "by": "b", "app": "a", "now": 5, "who": [] }).to_string(), json!({ "team": "t", "app": "a", "now": 5, "who": [], "known": null }).to_string(), with("holders", json!({}))] {
+        for wrong in ["".to_string(), "{}".into(), with("team", json!("")), with("app", json!(1)), with("now", json!("5")), with("who", json!([1])), with("known", json!({})), with("known", json!("x")), with("known", json!({ "kept": [] })), with("known", json!({ "kept": [{ "line": ["h"], "told": [], "stood": {}, "took": {}, "gave": {}, "may": {} }] })), json!({ "team": "t", "by": "b", "app": "a", "now": 5, "who": [] }).to_string(), json!({ "team": "t", "app": "a", "now": 5, "who": [], "known": null }).to_string(), with("holders", json!({}))] {
             assert_eq!(check("{}", &wrong)["refused"], "bad_question", "{wrong}");
         }
-        for fine in [good.to_string(), with("known", json!({ "kept": [{ "line": [], "told": 1, "stood": {}, "took": {}, "may": {} }] })), with("holders", Value::Null)] {
+        for fine in [good.to_string(), with("known", json!({ "kept": [{ "line": [], "told": [], "stood": {}, "took": {}, "gave": {}, "may": {} }] })), with("holders", Value::Null)] {
             assert_eq!(check("{}", &fine)["refused"], "not_a_team");
         }
     }
