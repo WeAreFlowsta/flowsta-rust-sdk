@@ -71,6 +71,12 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
                                       Ask the Vault to take the value of one of your team's secrets. You type
                                       it in the Vault's own field; this tool is told that it was set and never
                                       sees it. TEXT is one line shown beside the field: where the value is found
+  flowsta secret check [FILE or FOLDER]... [--if-open]
+                                      Is one of your teams' secrets in what is about to be committed (or in the
+                                      files named)? The Vault looks for the real values and says which secret
+                                      and which line, never the value. Exits 1 when one is there, so it can
+                                      stop a commit: put this line in .git/hooks/pre-commit. With --if-open a
+                                      Vault that is closed or locked lets the commit through, and says so
   flowsta mcp [--as NAME]             The agreement commands, and asking for a team secret, as tools an AI
                                       program can call (the Model Context Protocol, on standard input and
                                       output). No tool signs or sends, and none is given a secret's value
@@ -108,6 +114,9 @@ pub enum Command {
     TeamChange { team: String, what: String, who: String, role: String },
     /// Ask the person to supply a team secret's value in the Vault's own field.
     SecretSet { team: String, secret: String, from: Option<String> },
+    /// Look for the teams' secrets in these files, or in what is staged
+    /// when there are none. `if_open`: a Vault that is not open is no failure.
+    SecretCheck { paths: Vec<PathBuf>, if_open: bool },
 }
 
 /// The options every command takes.
@@ -145,7 +154,7 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         Some(at) => (&args[..at], Some(args[at + 1..].to_vec())),
         None => (args, None),
     };
-    const ALONE: [&str; 5] = ["--json", "--no-publish", "--later", "--help", "--version"];
+    const ALONE: [&str; 6] = ["--json", "--no-publish", "--later", "--if-open", "--help", "--version"];
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -243,7 +252,11 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
             let team = one(&named, "--team")?.ok_or("which team? (--team)")?;
             Command::SecretSet { team, secret: name.to_string(), from: one(&named, "--from")? }
         }
-        ["secret", ..] => return Err("flowsta secret set NAME --team TEAM [--from TEXT]".into()),
+        ["secret", "check", rest @ ..] => {
+            allow(&["--if-open"])?;
+            Command::SecretCheck { paths: rest.iter().map(PathBuf::from).collect(), if_open: flags.contains(&"--if-open") }
+        }
+        ["secret", ..] => return Err("flowsta secret set NAME --team TEAM [--from TEXT], or flowsta secret check [FILE or FOLDER]...".into()),
         ["run", rest @ ..] => {
             allow(&["--team", "--secret", "--into", "--env"])?;
             let env = named.get("--env").map(|all| all.iter().map(|one| one.split_once('=').filter(|(name, _)| !name.is_empty()).map(|(name, value)| (name.to_string(), value.to_string())).ok_or(format!("--env takes NAME=VALUE, not {one}"))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
@@ -633,6 +646,7 @@ fn proposal_of(rest: &[&str]) -> Result<String, String> {
 }
 
 pub mod agreement;
+pub mod check;
 pub mod mcp;
 #[cfg(test)]
 mod tests;
