@@ -611,7 +611,7 @@
           ]
         },
         "if_nobody_is_left": {
-          "description": "Optional. What the rest of the team may do when nobody who runs it is left: the one person taking part whose role holds a counted power can no longer take part, and no other does. This share of the people who were in the team when that person last proposed or signed a change name someone to take over, after the wait. The person cancels it by acting, and afterward stays in the team, marked away. Never beside a person named to take over in if_someone_cannot_act.",
+          "description": "Optional. What the rest of the team may do when someone who runs it can no longer take part and nobody is left who could mend that: the others who take part, all of them signing, could neither mark the person away as the agreement counts it nor pass a new agreement. This share of the people who were in the team when that person last proposed or signed a change name someone to take over, after the wait. The person cancels it by acting, and afterward stays in the team, marked away. Never beside a person named to take over in if_someone_cannot_act.",
           "type": "object",
           "additionalProperties": false,
           "required": [

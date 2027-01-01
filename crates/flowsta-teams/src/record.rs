@@ -1250,7 +1250,7 @@ struct Ask<'a> {
     /// Marking someone away: the number is never more than more than
     /// half of the people who count for it.
     half_at_most: bool,
-    /// Nobody who runs the team is left, and the agreement lets the
+    /// Nobody is left who could replace them or change the agreement, and it lets the
     /// rest name who takes over: the share of them it takes, and the
     /// number of the last change the missing person took part in. Only
     /// people in the team by then are counted.
@@ -1269,7 +1269,7 @@ impl State {
             Some(path) => HowMany::Steps(path),
             None => HowMany::One(rules.all_needed().iter().find(|(key, _)| key == kind).map(|(_, needed)| *needed).unwrap_or(Needed::All)),
         };
-        // Nobody who runs the team is left: the rest name who takes over, where the agreement says so.
+        // Nobody is left who could replace them: the rest name who takes over, where the agreement says so.
         let about_wait = match act {
             Act::ReplaceStart { who, takes, .. } => Some((who.as_str(), takes.as_deref())),
             Act::ReplaceFinish { start } => self.replacing.iter().find(|r| r.start == *start).map(|wait| (wait.who.as_str(), wait.takes.as_deref())),
@@ -1337,15 +1337,35 @@ impl State {
     }
 
     /// Where the agreement lets the rest of the team name who takes
-    /// over, and this person is the only one taking part who runs it:
-    /// the share it takes and the number of the last change the person
-    /// took part in.
+    /// over, and nobody is left who could replace this person: the share
+    /// it takes and the number of the last change the person took part
+    /// in.
+    ///
+    /// Nobody is left where no one else taking part runs the team, and
+    /// where those who do can neither reach the count that marks this
+    /// person away nor pass a new agreement: someone who only signs for
+    /// the team is no help to one whose last board member is gone.
     fn rest_steps_in(&self, who: &str) -> Option<(Needed, u64)> {
         let (needed, _) = self.rules.rest_takes_over?;
         let target = self.person(who).filter(|member| member.away.is_none() && self.runs(member))?;
-        let another = self.members.iter().any(|m| m.kind == Kind::Person && m.away.is_none() && m.did != who && self.runs(m));
+        let another = self.members.iter().any(|m| m.kind == Kind::Person && m.away.is_none() && m.did != who && self.runs(m)) && self.others_could_mend(who);
         // Someone who has placed nothing since they joined was last seen joining.
         (!another).then_some((needed, target.last.max(target.since)))
+    }
+
+    /// Whether the others could mark this person away, or pass a new
+    /// agreement, as the agreement counts each, had every one of them who
+    /// takes part signed.
+    fn others_could_mend(&self, who: &str) -> bool {
+        let everyone: Vec<String> = self.members.iter().filter(|m| m.kind == Kind::Person && m.away.is_none() && m.did != who).map(|m| m.did.clone()).collect();
+        let needed = |may: May| match self.rules.path(may.as_str()) {
+            Some(path) => HowMany::Steps(path),
+            None => HowMany::One(self.rules.needed(may).unwrap_or(Needed::All)),
+        };
+        let covers = self.member(who).map(|m| m.roles.iter().map(String::as_str).collect()).unwrap_or_default();
+        let replaces = Ask { may: May::RemoveMember, needed: needed(May::RemoveMember), covers, except: Some(who), about: None, half_at_most: true, rest: None };
+        let changes = Ask { may: May::ChangeAgreement, needed: needed(May::ChangeAgreement), covers: Vec::new(), except: None, about: None, half_at_most: false, rest: None };
+        self.enough_of(&replaces, &everyone).is_ok() || (!self.rules.a_new_agreement_needs_everyone && self.enough_of(&changes, &everyone).is_ok())
     }
 
     fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
@@ -2701,18 +2721,22 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             if matches!(rules.if_someone_cannot_act, IfSomeoneCannotAct::Named { .. }) && !state.may_change(who) {
                 return Err("They are not someone who may change the team's agreement.".into());
             }
-            if state.replacing.iter().any(|r| r.who == *who) {
+            // A wait begun by those who could replace them then does not
+            // stand in the way of the rest once nobody is left who could,
+            // nor the other way round: it could not be finished now.
+            let rest = state.rest_steps_in(who).is_some();
+            if state.replacing.iter().any(|r| r.who == *who && r.rest == rest) {
                 return Err("The wait to replace them has already begun.".into());
             }
+            next.replacing.retain(|r| r.who != *who);
             if takes.as_ref().is_some_and(|takes| state.person(takes).is_some_and(|taker| taker.until.is_some())) {
                 return Err("Whoever takes over is in the team until a day. Keep them with no end day first, or name someone else.".into());
             }
-            let rest = state.rest_steps_in(who).is_some();
             let (days, takes) = match &rules.if_someone_cannot_act {
                 // The rest of the team, where the agreement lets them:
                 // they say who takes over, a person taking part.
                 _ if rest => {
-                    state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody else who runs the team is left, so this is counted among the people who were in it when they last took part."))?;
+                    state.enough(&proposal.act, &agreed).map_err(|why| format!("{why} Nobody is left who could replace them, so this is counted among the people who were in it when they last took part."))?;
                     let cutoff = target.last.max(target.since);
                     if takes.as_ref().is_none_or(|takes| takes == who || state.person(takes).is_none_or(|taker| taker.away.is_some() || taker.since > cutoff)) {
                         return Err("Name the person who takes over: another person taking part, who was in the team when they last took part.".into());
