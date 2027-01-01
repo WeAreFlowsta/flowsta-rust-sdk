@@ -5739,6 +5739,9 @@ fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
     for wrong in [json!([]), json!("words"), json!([1]), json!(["join", "join"]), json!(["Join"]), json!(["a b"]), json!([""]), json!(vec!["words"; MAX_PAGE + 1])] {
         assert!(with("page", wrong.clone()).unwrap_err().contains("the order a page shows"), "{wrong}");
     }
+    // A part can be named after an app, whatever its id is.
+    let app = format!("app.{}", "flowsta-app.1_".repeat(5).chars().take(64).collect::<String>());
+    assert!(with("page", json!([app.clone()])).is_ok() && with("page", json!([format!("{app}xxx")])).is_err());
     for wrong in [json!({}), json!([]), json!({ "owner": "" }), json!({ "owner": "One.\nTwo." }), json!({ "owner": "x".repeat(MAX_ABOUT + 1) })] {
         assert!(with("about", wrong.clone()).unwrap_err().contains("what it is there for"), "{wrong}");
     }

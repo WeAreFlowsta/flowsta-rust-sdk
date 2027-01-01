@@ -1699,11 +1699,11 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                             },
                         }
                         if let Some(stated) = custom.get("page") {
-                            let named = |name: &str| plain(name, 60, b"._");
+                            let named = |name: &str| plain(name, 70, b"._-");
                             let list: Option<Vec<String>> = stated.as_array().filter(|list| (1..=MAX_PAGE).contains(&list.len())).and_then(|list| list.iter().map(|name| name.as_str().filter(|name| named(name)).map(str::to_string)).collect());
                             match list.filter(|list| list.iter().enumerate().all(|(n, name)| name == "words" || !list[..n].contains(name))) {
                                 Some(list) => page = list,
-                                None => say(&mut problems, format!("{at}.page"), format!("must be the order a page shows the agreement's parts in: 1 to {MAX_PAGE} names of a to z, 0 to 9, _ and a dot, each once (\"words\", the next written clause, as often as there are clauses). It changes no rule.")),
+                                None => say(&mut problems, format!("{at}.page"), format!("must be the order a page shows the agreement's parts in: 1 to {MAX_PAGE} names of a to z, 0 to 9, _, - and a dot, 70 characters at most, each once (\"words\", the next written clause, as often as there are clauses). It changes no rule.")),
                             }
                         }
                         if let Some(stated) = custom.get("about") {
