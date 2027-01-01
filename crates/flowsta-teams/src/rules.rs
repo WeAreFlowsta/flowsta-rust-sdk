@@ -709,6 +709,13 @@ pub struct Rules {
     /// when: the same in two versions exactly when every other part of
     /// the two documents is, the words of every block included.
     pub other: String,
+    /// What stands for everything in the agreement beside its name and its
+    /// rules: the people it names, every written clause, table and
+    /// promise, and which wins where words and rules disagree. Two
+    /// versions with the same say the same in all of that. A rule block's
+    /// own `text` is not in it: it is written from the rules, and changes
+    /// with them.
+    pub beside: String,
     /// What the team calls itself, in its own word: "a cooperative",
     /// "a company", "a collective". Shown beside its name. It changes no
     /// rule: what a team may do is in its roles and counts alone.
@@ -949,7 +956,7 @@ impl Rules {
             }
         }
         // Every part is named, so that a part added later is not forgotten here.
-        let Rules { hash: _, title: _, other: _, is_a: _, later, roles, was: _, terms, holders, join, join_open, life, app_powers, open_to_ais, needed: _, paths, a_new_agreement_needs_everyone: _, if_someone_cannot_act: _, rest_takes_over: _, objection: _, removal_notice: _, tie_breaker: _, leave_notice, who_can_be: _, lengths: _, team_ends: _, added: _, received: _, removed: _, when_ended: _, keep_days: _, pause, says: _, limits, how } = self;
+        let Rules { hash: _, title: _, other: _, beside: _, is_a: _, later, roles, was: _, terms, holders, join, join_open, life, app_powers, open_to_ais, needed: _, paths, a_new_agreement_needs_everyone: _, if_someone_cannot_act: _, rest_takes_over: _, objection: _, removal_notice: _, tie_breaker: _, leave_notice, who_can_be: _, lengths: _, team_ends: _, added: _, received: _, removed: _, when_ended: _, keep_days: _, pause, says: _, limits, how } = self;
         for stage in later {
             stage.then.call_role(from, to);
             if let When::Confirmed { by, .. } = &mut stage.when {
@@ -1174,7 +1181,9 @@ impl Rules {
     }
 
     /// True when `new` only takes away: the same roles each with no new
-    /// power, no count lowered, and nothing else about the rules changed.
+    /// power, no count lowered, and nothing else changed, in the rules or
+    /// beside them. A new clause or a
+    /// reworded one is not taking powers away, whatever the rules do.
     pub fn tightened_by(&self, new: &Rules) -> bool {
         // A count that only one of the two states is about a power no
         // role holds there: the roles themselves are compared below.
@@ -1189,6 +1198,7 @@ impl Rules {
         };
         self.title == new.title
             && self.is_a == new.is_a
+            && self.beside == new.beside
             // Nor is calling a role by another name.
             && new.was.is_empty()
             // A stage's rules carry the hash of the version they were
@@ -1276,6 +1286,24 @@ fn other_of(document: &Value) -> String {
                     // What a role was called is said once, of the version before.
                     custom.remove("was");
                 }
+            }
+        }
+    }
+    format::hash(&rest)
+}
+
+/// What stands for all of an agreement beside its name and its rules. See
+/// [`Rules::beside`].
+fn beside_of(document: &Value) -> String {
+    let mut rest = document.clone();
+    if let Some(map) = rest.as_object_mut() {
+        for key in ["title", "replaces", "made_by", "made_at", "open_until", "written_by"] {
+            map.remove(key);
+        }
+        for block in map.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            if block.get("block").and_then(Value::as_str).is_some_and(|kind| ["roles", "who_may", "keeping"].contains(&kind)) {
+                block.remove("text");
+                block.remove("custom");
             }
         }
     }
@@ -2432,7 +2460,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), is_a, was, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, removal_notice, tie_breaker, team_ends, leave_notice, who_can_be, lengths, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), beside: beside_of(document), is_a, was, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, removal_notice, tie_breaker, team_ends, leave_notice, who_can_be, lengths, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
