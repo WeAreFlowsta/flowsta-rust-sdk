@@ -3442,7 +3442,9 @@ pub struct Record {
 /// Each change names the one before it. **When two are placed after the
 /// same change, the one more people's devices have vouched for goes
 /// first; then the one that takes trust away (a removal, a leaving, a
-/// pause); then the one with the lower hash.** A record's own time is
+/// pause), and among those, what someone places themselves goes after a
+/// change that removes or suspends them; then the one with the lower
+/// hash.** A record's own time is
 /// chosen by its writer, so "first" is never asked of a clock. The other
 /// is set aside with who went first, and can be placed again.
 ///
@@ -3532,11 +3534,25 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // or their leaving, goes after anything the team's own people
         // placed at that point: a link sets nothing of theirs aside.
         let through_a_link = |entry: &Entry| matches!(entry.proposal.act, Act::Join { .. }) || state.member(&entry.proposal.by).is_some_and(|member| member.kind == Kind::ByLink);
+        // Of two changes that take trust away, what someone places
+        // themselves goes after one that takes them out of the team or
+        // suspends them. By the hash alone they could write their own
+        // notice or leaving over and over, long after, until one of them
+        // came first and undid it. Their word counts as it did: whoever may
+        // remove one person alone gets no part of the history back by it.
+        let out: Vec<(&str, &str)> = holds
+            .iter()
+            .filter_map(|(hash, entry, _)| match &entry.proposal.act {
+                Act::Remove { member } | Act::Suspend { member, .. } if *member != entry.proposal.by => Some((hash.as_str(), member.as_str())),
+                _ => None,
+            })
+            .collect();
+        let by_one_going: std::collections::BTreeSet<String> = holds.iter().filter(|(hash, entry, _)| out.iter().any(|(by, member)| *by != hash.as_str() && *member == entry.proposal.by)).map(|(hash, _, _)| hash.clone()).collect();
         // The team ending by itself goes last of all among changes as
         // well vouched for: it is final, and having too few people is
         // true only for a while, so the change that brought the team
         // back above its number wins the point. It can be said again.
-        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), through_a_link(entry), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. } | Act::Notice { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), through_a_link(entry), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. } | Act::Notice { .. }), by_one_going.contains(hash), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
         holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };

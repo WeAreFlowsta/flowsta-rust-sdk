@@ -1230,6 +1230,52 @@ fn a_group_needs_no_setup() {
     assert!(found(&alone, &signed(&alone, &[&SAM]), &NoRecords).is_ok());
 }
 
+#[test]
+fn what_someone_places_themselves_goes_after_their_own_removal() {
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let read_with = |entries: &[Entry], heads: &[Head]| read(&document, &records, entries, heads, &NoRecords, &|_| None).unwrap();
+    // The same change, written over and over until its hash is the lower one.
+    let lower_than = |other: &Entry, act: Act, by: &[u8; 32], signers: &[&[u8; 32]]| {
+        (0..)
+            .map(|n| {
+                let at = T0 + 20_000 + n;
+                let proposal = Proposal { team: start.team.clone(), act: named(&start, act.clone()), by: did(by), at, open_until: None, note: None, using: None, rests_on: None };
+                let hash = proposal.hash();
+                let signatures = signers.iter().map(|seed| sign(seed, &sign_text(&start.team, &hash, &did(seed), at + 1), at + 1)).collect();
+                Entry { proposal, signatures, previous: start.head.clone(), number: 1, placed: sign(by, &place_text(&start.team, &hash, &start.head, 1, &did(by), at + 2), at + 2) }
+            })
+            .find(|entry| entry.hash() < other.hash())
+            .unwrap()
+    };
+    for out in [Act::Remove { member: did(&ERIN) }, Act::Suspend { member: did(&ERIN), agreement: String::new() }] {
+        let gone = change(&start, out, &SAM, &[&SAM], &SAM);
+        let left = lower_than(&gone, Act::Leave, &ERIN, &[&ERIN]);
+        assert!(go(&start, &left).is_ok());
+        for entries in [[gone.clone(), left.clone()], [left.clone(), gone.clone()]] {
+            let record = read_with(&entries, &[]);
+            assert_eq!((record.applied.len(), record.applied[0].hash.clone()), (1, gone.hash()));
+            // One voice each: the same.
+            let even = [vouch(&go(&start, &gone).unwrap(), &SAM), vouch(&go(&start, &left).unwrap(), &ERIN)];
+            assert_eq!(read_with(&entries, &even).applied[0].hash, gone.hash());
+        }
+        // More people behind the leaving, and it stands.
+        let more = [vouch(&go(&start, &left).unwrap(), &DANA)];
+        assert_eq!(read_with(&[gone.clone(), left.clone()], &more).applied[0].hash, left.hash());
+    }
+    // Each removes the other: neither goes after the other by this, and the lower hash goes first.
+    let (document, records, three) = team(&[&SAM, &DANA, &MIA], &[], json!({}));
+    let one = change(&three, Act::Remove { member: did(&DANA) }, &SAM, &[&SAM, &MIA], &SAM);
+    let other = change(&three, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA, &MIA], &DANA);
+    let record = read(&document, &records, &[one.clone(), other.clone()], &[], &NoRecords, &|_| None).unwrap();
+    assert_eq!(record.applied[0].hash, one.hash().min(other.hash()));
+    // Someone else's removal is no reason to put a leaving after it.
+    let (document, records, four) = team(&[&SAM, &DANA], &[&ERIN, &NED], json!({}));
+    let ned = change(&four, Act::Remove { member: did(&NED) }, &SAM, &[&SAM], &SAM);
+    let erin = change(&four, Act::Leave, &ERIN, &[&ERIN], &ERIN);
+    let record = read(&document, &records, &[ned.clone(), erin.clone()], &[], &NoRecords, &|_| None).unwrap();
+    assert_eq!(record.applied[0].hash, ned.hash().min(erin.hash()));
+}
+
 fn vouch(state: &State, by: &[u8; 32]) -> Head {
     let at = T0 + DAY_MS + state.number;
     Head { team: state.team.clone(), number: state.number, head: state.head.clone(), signed: sign(by, &head_text(&state.team, state.number, &state.head, &did(by), at), at) }
