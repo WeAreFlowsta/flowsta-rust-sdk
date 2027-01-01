@@ -489,6 +489,12 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 1440
+            },
+            "secret_change_months": {
+              "description": "How many months a secret's value stands before those who can set it are reminded to change it: 12 where nothing is stated. 0 reminds nobody. Nothing stops working.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 36
             }
           }
         },
