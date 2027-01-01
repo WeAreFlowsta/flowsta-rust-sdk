@@ -440,6 +440,9 @@ fn secret_check_takes_files_or_what_is_staged() {
     let of = |words: &[&str]| parse(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()).map(|(command, _)| command);
     assert_eq!(of(&["secret", "check"]), Ok(Command::SecretCheck { paths: Vec::new(), if_open: false }));
     assert_eq!(of(&["secret", "check", "src", "a.js", "--if-open"]), Ok(Command::SecretCheck { paths: vec!["src".into(), "a.js".into()], if_open: true }));
+    // A file called like an option is a file, after the two dashes.
+    assert_eq!(of(&["secret", "check", "--", "--help", "--if-open"]), Ok(Command::SecretCheck { paths: vec!["--help".into(), "--if-open".into()], if_open: false }));
+    assert!(of(&["status", "--", "x"]).is_err());
     assert!(of(&["secret", "check", "--team", "Acme"]).is_err() && of(&["status", "--if-open"]).is_err());
 }
 

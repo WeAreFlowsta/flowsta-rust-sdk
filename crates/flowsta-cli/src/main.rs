@@ -496,8 +496,8 @@ async fn run_with_secret(options: &Options, team: &str, secret: &str, env_name: 
 async fn secret_check(options: &Options, paths: &[std::path::PathBuf], if_open: bool) -> Result<Answer, Failed> {
     use base64::Engine as _;
     use flowsta_cli::check;
-    let texts = if paths.is_empty() { check::staged(Path::new("."))? } else { check::named(paths)? };
-    let mut checked = check::Checked::default();
+    let (texts, inside) = if paths.is_empty() { check::staged(Path::new("."))? } else { (check::named(paths)?, 0) };
+    let mut checked = check::Checked { inside, ..Default::default() };
     if texts.is_empty() {
         return Ok(Answer { ok: true, text: checked.text(), json: checked.json() });
     }
@@ -508,6 +508,9 @@ async fn secret_check(options: &Options, paths: &[std::path::PathBuf], if_open: 
         }
         Err(other) => return Err(other),
     };
+    // The answer names a team, so its person lets this program see their teams first (one question, the first time).
+    let not_looked = |Failed(why): Failed| Failed(why.replace("Nothing was signed", "Nothing was looked at"));
+    s.ask_get("/team-list").await.map_err(not_looked)?;
     let (mut pieces, mut sent, mut size): (Vec<String>, Vec<(String, usize)>, usize) = (Vec::new(), Vec::new(), 0);
     for text in &texts {
         let Some(bytes) = text.read() else {
@@ -528,7 +531,10 @@ async fn secret_check(options: &Options, paths: &[std::path::PathBuf], if_open: 
     if !pieces.is_empty() {
         checked.take(&s.ask("/team-secret/check", json!({ "pieces": pieces })).await?, &sent)?;
     }
-    Ok(Answer { ok: checked.ok(), text: checked.text(), json: checked.json() })
+    let ok = if if_open { checked.ok_if_open() } else { checked.ok() };
+    let mut json = checked.json();
+    json["ok"] = json!(ok);
+    Ok(Answer { ok, text: checked.text(), json })
 }
 
 fn waiting(what: &str) {

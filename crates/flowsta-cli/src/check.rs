@@ -49,7 +49,11 @@ impl Text {
 
 /// What git prints for a command, in a folder.
 fn git(folder: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
-    let ran = Command::new("git").arg("-C").arg(folder).args(words).output().map_err(|e| format!("git could not be started: {e}"))?;
+    // In English, since what it says is read below. A repository can name a
+    // program for git to start when it looks at the files (fsmonitor), and
+    // can have git show one thing in place of another (replace): neither
+    // here, where a folder may be someone else's.
+    let ran = Command::new("git").args(["--no-replace-objects", "-c", "core.fsmonitor=false", "-C"]).arg(folder).args(words).env("LC_ALL", "C").output().map_err(|e| format!("git could not be started: {e}"))?;
     if ran.status.success() {
         return Ok(ran.stdout);
     }
@@ -73,11 +77,13 @@ fn shown(name: &str) -> String {
 }
 
 /// What is staged in the repository `folder` is in: each file that is new
-/// or changed, as it would be committed.
-pub fn staged(folder: &Path) -> Result<Vec<Text>, String> {
-    let raw = git(folder, &["diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--diff-filter=ACMT"])
-        .map_err(|why| if why.contains("not a git repository") { "This folder is in no git repository. Name the files or folders to look at.".to_string() } else { format!("git: {why}") })?;
-    let mut out = Vec::new();
+/// or changed, as it would be committed. And how many other repositories
+/// inside it are staged, which are not looked into.
+pub fn staged(folder: &Path) -> Result<(Vec<Text>, usize), String> {
+    // Asked by itself: outside a repository, diff is another command and says something else.
+    git(folder, &["rev-parse", "--git-dir"]).map_err(|why| if why.contains("not a git repository") { "This folder is in no git repository. Name the files or folders to look at.".to_string() } else { format!("git: {why}") })?;
+    let raw = git(folder, &["diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-relative", "--no-ext-diff", "--diff-filter=ACMT"]).map_err(|why| format!("git: {why}"))?;
+    let (mut out, mut inside) = (Vec::new(), 0);
     let mut parts = raw.split(|byte| *byte == 0);
     while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
         // ":<old mode> <new mode> <old blob> <new blob> <status>"
@@ -86,22 +92,28 @@ pub fn staged(folder: &Path) -> Result<Vec<Text>, String> {
         let (Some(mode), Some(blob)) = (words.get(1), words.get(3)) else { return Err("git answered with something this tool does not read.".into()) };
         // Another repository inside this one: its commit is named, and nothing of it is here.
         if *mode == "160000" {
+            inside += 1;
             continue;
         }
         out.push(Text { name: shown(&path_of(path).display().to_string()), from: Place::Staged { repository: folder.to_path_buf(), blob: blob.to_string() } });
     }
-    Ok(out)
+    Ok((out, inside))
 }
 
 /// The files named, and for a folder what git would let out of it: what it
 /// tracks and what is new, and not what is ignored. Every file of a folder
-/// that is in no repository.
+/// that is in no repository, or that git ignores itself: a folder that is
+/// built to be published is often one.
 pub fn named(paths: &[PathBuf]) -> Result<Vec<Text>, String> {
     let mut files: BTreeSet<PathBuf> = BTreeSet::new();
     for path in paths {
-        let about = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let about = std::fs::metadata(path).map_err(|e| format!("{}: {e}", shown(&path.display().to_string())))?;
         if !about.is_dir() {
             files.insert(path.clone());
+            continue;
+        }
+        if ignored(path) {
+            walk(path, &mut files)?;
             continue;
         }
         match git(path, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) {
@@ -113,11 +125,21 @@ pub fn named(paths: &[PathBuf]) -> Result<Vec<Text>, String> {
     Ok(files.into_iter().map(|path| Text { name: shown(&path.display().to_string()), from: Place::File(path) }).collect())
 }
 
+/// Whether the repository a folder is in leaves that folder out.
+fn ignored(folder: &Path) -> bool {
+    // The top folder of a repository is never left out, even where it
+    // ignores everything in it that is not added by hand.
+    let top = git(folder, &["rev-parse", "--show-prefix"]).map_or(true, |prefix| prefix.trim_ascii().is_empty());
+    // Asked from inside it, so nothing in its name is read as a pattern.
+    !top && git(folder, &["check-ignore", "-q", "--", "."]).is_ok()
+}
+
 fn walk(folder: &Path, into: &mut BTreeSet<PathBuf>) -> Result<(), String> {
-    for entry in std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))? {
-        let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
+    let why = |path: &Path, e: std::io::Error| format!("{}: {e}", shown(&path.display().to_string()));
+    for entry in std::fs::read_dir(folder).map_err(|e| why(folder, e))? {
+        let entry = entry.map_err(|e| why(folder, e))?;
         // Not through a link: it can lead out of the folder, or back into it.
-        let kind = entry.file_type().map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        let kind = entry.file_type().map_err(|e| why(&entry.path(), e))?;
         if kind.is_dir() && !LEFT_OUT.iter().any(|name| entry.file_name() == *name) {
             walk(&entry.path(), into)?;
         } else if kind.is_file() {
@@ -162,6 +184,10 @@ pub struct Checked {
     pub looked: bool,
     /// The Vault has secrets it could not look for.
     pub not_all: bool,
+    /// Teams the Vault could not read just now: their secrets were not looked for.
+    pub unread_teams: usize,
+    /// Other repositories inside this one that are staged.
+    pub inside: usize,
 }
 
 impl Checked {
@@ -170,8 +196,10 @@ impl Checked {
     pub fn take(&mut self, answer: &serde_json::Value, sent: &[(String, usize)]) -> Result<(), String> {
         let wrong = || "Flowsta Vault answered with something this tool does not read.".to_string();
         let (looked, found) = (answer["looked"].as_bool().ok_or_else(wrong)?, answer["found"].as_array().ok_or_else(wrong)?);
+        let (not_all, unread_teams) = (answer["not_all"].as_bool().ok_or_else(wrong)?, answer["unread_teams"].as_u64().ok_or_else(wrong)?);
         self.looked |= looked;
-        self.not_all |= answer["not_all"].as_bool().unwrap_or(false);
+        self.not_all |= not_all;
+        self.unread_teams = self.unread_teams.max(unread_teams as usize);
         for one in found {
             let (file, before) = one["piece"].as_u64().and_then(|piece| sent.get(piece as usize)).ok_or_else(wrong)?;
             let (Some(line), Some(team), Some(secret)) = (one["line"].as_u64(), one["team"].as_str(), one["secret"].as_str()) else { return Err(wrong()) };
@@ -186,6 +214,11 @@ impl Checked {
 
     /// Nothing was found, and everything there was to read was read.
     pub fn ok(&self) -> bool {
+        self.found.is_empty() && self.unread.is_empty() && self.unread_teams == 0
+    }
+
+    /// With `--if-open`, teams the Vault could not read just now stop nothing.
+    pub fn ok_if_open(&self) -> bool {
         self.found.is_empty() && self.unread.is_empty()
     }
 
@@ -195,11 +228,19 @@ impl Checked {
         if !self.found.is_empty() {
             lines.push("Take it out before this goes anywhere. Where it has been out already, change the value where it comes from.".into());
         } else if self.files == 0 && self.unread.is_empty() {
-            return "There is nothing to look at: no file is staged, or the folder is empty.".into();
-        } else if !self.looked && !self.not_all {
+            lines.push("There is nothing to look at: no file is staged, or the folder is empty.".into());
+        } else if self.files > 0 && !self.looked && !self.not_all && self.unread_teams == 0 {
             lines.push("Your Vault holds no team secret to look for.".into());
-        } else if self.files > 0 {
-            lines.push(format!("None of your teams' secrets that could be looked for is in {}.", count(self.files)));
+        } else if self.files > 0 && self.looked {
+            lines.push(format!("None of your teams' secrets that could be looked for is in {}, as it is written or in base64.", count(self.files)));
+        }
+        match self.unread_teams {
+            0 => {}
+            1 => lines.push("One of your teams could not be read just now, so its secrets were not looked for. Try again in a moment.".into()),
+            n => lines.push(format!("{n} of your teams could not be read just now, so their secrets were not looked for. Try again in a moment.")),
+        }
+        if self.inside > 0 {
+            lines.push("Another repository inside this one is staged. Nothing in it was looked at: check it in its own folder.".into());
         }
         if self.not_all {
             lines.push("Not every secret could be looked for: a value under 12 characters is not, nor is one that has not reached your Vault.".into());
@@ -216,6 +257,8 @@ impl Checked {
             "unread": self.unread,
             "looked": self.looked,
             "not_all": self.not_all,
+            "unread_teams": self.unread_teams,
+            "repositories_inside": self.inside,
         })
     }
 }
@@ -239,20 +282,27 @@ mod tests {
         std::fs::create_dir(at.join("src")).unwrap();
         std::fs::write(at.join("src/a b.txt"), "staged\n").unwrap();
         std::fs::write(at.join("other.txt"), "not staged\n").unwrap();
-        assert!(staged(at).unwrap().is_empty());
+        assert!(staged(at).unwrap().0.is_empty());
         // Before the first commit, and from a folder inside.
         run(at, &["add", "src/a b.txt"]);
         std::fs::write(at.join("src/a b.txt"), "changed since\n").unwrap();
-        for from in [at.to_path_buf(), at.join("src")] {
-            let found = staged(&from).unwrap();
+        std::fs::create_dir(at.join("empty")).unwrap();
+        run(at, &["config", "diff.relative", "true"]);
+        for from in [at.to_path_buf(), at.join("src"), at.join("empty")] {
+            let (found, _) = staged(&from).unwrap();
             assert_eq!(found.iter().map(|text| text.name.replace('\\', "/")).collect::<Vec<_>>(), ["src/a b.txt"]);
             assert_eq!(found[0].read().unwrap(), b"staged\n");
         }
         run(at, &["commit", "-q", "-m", "one"]);
-        assert!(staged(at).unwrap().is_empty());
+        assert!(staged(at).unwrap().0.is_empty());
         // One that is taken out has nothing to read.
         run(at, &["rm", "-q", "-f", "src/a b.txt"]);
-        assert!(staged(at).unwrap().is_empty());
+        assert!(staged(at).unwrap().0.is_empty());
+        // Another repository inside is counted, and said.
+        run(at, &["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,other"]);
+        let (found, inside) = staged(at).unwrap();
+        assert!(found.is_empty() && inside == 1);
+        assert!(Checked { inside, ..Default::default() }.text().contains("Another repository inside"));
         let none = tempfile::tempdir().unwrap();
         assert!(staged(none.path()).unwrap_err().contains("Name the files"));
     }
@@ -271,6 +321,17 @@ mod tests {
         run(at, &["init", "-q"]);
         assert_eq!(names(&[at.to_path_buf()]), [".gitignore", "a.txt", "deep/er/b.txt"]);
         assert_eq!(names(&[at.join("ignored.env"), at.join("deep"), at.join("deep")]), ["deep/er/b.txt", "ignored.env"], "one named by itself is looked at");
+        // So is a folder git leaves out, as one that is built to be published.
+        std::fs::create_dir_all(at.join("dist/js")).unwrap();
+        std::fs::write(at.join("dist/js/app.js"), "e").unwrap();
+        std::fs::write(at.join(".gitignore"), "*.env\nnode_modules\ndist/\n").unwrap();
+        assert_eq!(names(&[at.join("dist")]), ["dist/js/app.js"]);
+        assert_eq!(names(&[at.join("dist/js")]), ["dist/js/app.js"]);
+        assert_eq!(names(&[at.to_path_buf()]), [".gitignore", "a.txt", "deep/er/b.txt"]);
+        // A repository that leaves everything out still says itself what goes.
+        std::fs::write(at.join(".gitignore"), "*\n").unwrap();
+        run(at, &["add", "-f", "a.txt"]);
+        assert_eq!(names(&[at.to_path_buf()]), ["a.txt"]);
         assert!(named(&[at.join("not there")]).is_err());
     }
 
@@ -295,20 +356,25 @@ mod tests {
         let sent = [("a.js".to_string(), 0), ("b.js".to_string(), 0), ("b.js".to_string(), 100)];
         let mut checked = Checked { files: 2, ..Default::default() };
         let hit = |piece: u64, line: u64| json!({ "piece": piece, "line": line, "team": "Tool\u{1b}[2J Co", "secret": "deploy_key" });
-        checked.take(&json!({ "found": [hit(1, 105), hit(2, 5)], "looked": true, "not_all": false }), &sent).unwrap();
+        checked.take(&json!({ "found": [hit(1, 105), hit(2, 5)], "looked": true, "not_all": false, "unread_teams": 0 }), &sent).unwrap();
         assert_eq!(checked.found, [Found { file: "b.js".into(), line: 105, team: "Tool\u{FFFD}[2J Co".into(), secret: "deploy_key".into() }]);
         assert!(!checked.ok() && checked.text().starts_with("b.js:105  holds deploy_key, a secret of Tool") && !checked.text().contains('\u{1b}'));
         assert_eq!(checked.json()["found"][0]["line"], 105);
-        for wrong in [json!({}), json!({ "looked": true }), json!({ "found": [hit(9, 1)], "looked": true }), json!({ "found": [{ "piece": 0 }], "looked": true })] {
+        let whole = |found: serde_json::Value| json!({ "found": found, "looked": true, "not_all": false, "unread_teams": 0 });
+        assert!(Checked::default().take(&whole(json!([])), &sent).is_ok());
+        for wrong in [json!({}), json!({ "looked": true }), json!({ "found": [], "looked": true, "unread_teams": 0 }), json!({ "found": [], "looked": true, "not_all": false }), whole(json!([hit(9, 1)])), whole(json!([{ "piece": 0 }]))] {
             assert!(Checked::default().take(&wrong, &sent).is_err(), "an answer that does not read is never a clean one");
         }
 
         let clean = |files: usize, looked: bool, not_all: bool| Checked { files, looked, not_all, ..Default::default() };
         assert!(clean(3, true, false).ok() && clean(3, true, false).text().contains("is in 3 files"));
-        assert!(clean(1, true, true).text().contains("1 file.\nNot every secret"));
+        assert!(clean(1, true, true).text().contains("1 file, as it is written or in base64.\nNot every secret"));
         assert!(clean(1, false, false).text().contains("holds no team secret"));
         assert!(clean(0, false, false).text().starts_with("There is nothing to look at"));
+        let away = Checked { unread_teams: 1, ..clean(1, false, false) };
+        assert!(!away.ok() && away.ok_if_open() && away.text().starts_with("One of your teams could not be read"));
         let unread = Checked { unread: vec!["big".into()], ..clean(1, true, false) };
         assert!(!unread.ok() && unread.text().contains("big: could not be read"));
+        assert!(!Checked { files: 0, looked: false, ..unread }.text().contains("holds no team secret"), "the Vault was not asked");
     }
 }
