@@ -57,8 +57,8 @@ pub enum Refused {
     /// It does not read, or its founding agreement does not hold.
     NotATeam(String),
     AnotherTeam,
-    /// Keeping it would take more than [`KNOWN_MAX`]. What the server knew
-    /// stays as it was.
+    /// The team has more people and powers of the app in it than fit in
+    /// [`KNOWN_MAX`]. What the server knew stays as it was.
     TooMuch,
 }
 
@@ -204,9 +204,7 @@ impl ShownTeam {
         }
         let line = Line::of(&history, founded, &record, &sealed, records, &ours, may, question.known, question.now);
         let (known, stands) = line.after(question.known, &mark(&state.team, question.by));
-        if known.to_value().to_string().len() > KNOWN_MAX {
-            return Err(Refused::TooMuch);
-        }
+        let known = known.within(KNOWN_MAX).ok_or(Refused::TooMuch)?;
         // Answers are read from what was shown itself: then a person the
         // team cannot go on without is in it past their last day. What was
         // known is from another day, and a last day that came since ends it.

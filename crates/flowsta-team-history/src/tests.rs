@@ -162,6 +162,11 @@ fn team_removing_with(seeds: &[u8], count: u32) -> ShownTeam {
 
 /// The same, where each of these changes takes this many.
 fn team_needing(seeds: &[u8], counts: &[(&str, u32)]) -> ShownTeam {
+    team_with(seeds, counts, |_, _| {})
+}
+
+/// The same, with each block of its agreement changed like this, by name.
+fn team_with(seeds: &[u8], counts: &[(&str, u32)], edit: impl Fn(&str, &mut Value)) -> ShownTeam {
     let people: Vec<String> = seeds.iter().map(|seed| did(*seed)).collect();
     let powers = [(SEE.to_string(), "See the apps".to_string()), (KEYS.to_string(), "Replace the keys".to_string()), ("app:other:thing".to_string(), "Something else".to_string())];
     let mut founding = teams::group_agreement("Tool Co", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &powers);
@@ -171,6 +176,8 @@ fn team_needing(seeds: &[u8], counts: &[(&str, u32)]) -> ShownTeam {
                 block["custom"]["needed"][*change] = (*count).into();
             }
         }
+        let name = block["block"].as_str().unwrap().to_string();
+        edit(&name, block);
     }
     let hash = flowsta_agreements::check(&founding).expect("the agreement reads").hash;
     let founding_signed = seeds[..1]
@@ -447,8 +454,8 @@ fn many_lines_are_kept_as_a_few_and_take_what_each_took() {
     }
     assert_eq!(in_team(&ask(&team, 8, &[3, 4, 5, 6, 7, 8, 1], Some(&known), 3)), [false, false, false, false, false, true, true]);
     // Someone who is in none of them adds nothing to what is kept.
-    let removal = change_after(&team, (&id, 0), remove(8), &[1]);
-    assert_eq!(ask(&with(&team, &removal, &[], 1), 9, &[], Some(&known), 3).known, known);
+    let pause = change_after(&team, (&id, 0), teams::Act::PauseTool { tool: "app:flowsta-dev".into() }, &[2]);
+    assert_eq!(ask(&with(&team, &pause, &[], 1), 9, &[], Some(&known), 3).known, known);
 }
 
 #[test]
@@ -597,6 +604,115 @@ fn whoever_lost_a_power_by_a_new_agreement_does_not_settle_that_either() {
     let noted = with(&own, &own.entries[0].clone(), &[3, 4], 2);
     let answer = ask(&noted, 4, &[4], Some(&told.known), 2);
     assert_eq!((answer.people[0].can.clone(), answer.stands), (vec![KEYS.to_string()], Stands::Parted));
+}
+
+#[test]
+fn someone_whose_role_was_taken_gives_nobody_anything_by_going_on_with_their_own() {
+    // 1 and 3 lead; whoever leads holds both powers, and others one.
+    let team = team_with(&[1, 2, 3, 4], &[("remove_member", 1), ("give_role", 1)], |name, block| match name {
+        "parties" => block["roles"]["lead"] = json!([did(1), did(3)]),
+        "roles" => {
+            let mut may = block["custom"]["roles"]["member"].as_array().unwrap().clone();
+            may.push("give_role".into());
+            block["custom"]["roles"] = json!({ "lead": may, "member": ["read", "contribute", SEE] });
+        }
+        _ => {}
+    });
+    let (id, state) = (team_of(&team), state_of(&team));
+    let hidden = with(&team, &change_after(&team, (&id, 0), nothing(7), &[3]), &[], 1);
+    let told = ask(&hidden, 3, &[], None, 1).known;
+    let taken = with(&team, &change_after(&team, (&id, 0), teams::Act::TakeRole { member: did(3), role: "lead".into() }, &[1]), &[], 2);
+    assert_eq!(state_of(&taken).number, 1, "the change holds");
+    let known = ask(&taken, 1, &[], Some(&told), 2).known;
+    let mut theirs = hidden.clone();
+    change(&mut theirs, teams::Act::GiveRole { member: did(4), role: "lead".into(), agreement: state.rules.hash.clone() }, &[3, 4]);
+    let act = add(&theirs, 8);
+    change(&mut theirs, act, &[3, 8]);
+    let can = |answer: &Answer| answer.people.iter().map(|person| person.can.len()).collect::<Vec<_>>();
+    let alone = ask(&theirs, 3, &[3, 4, 8, 1], None, 3);
+    assert_eq!((in_team(&alone)[2], can(&alone)[1]), (true, 2), "read by itself, they have it");
+    let answer = ask(&theirs, 3, &[3, 4, 8, 1], Some(&known), 3);
+    assert_eq!((in_team(&answer), can(&answer), answer.stands), (vec![true, true, false, true], vec![1, 1, 0, 2], Stands::Parted));
+}
+
+#[test]
+fn a_yes_someone_removed_puts_again_until_later_does_not_count() {
+    let team = team_with(&[1, 2, 3, 4], &[("remove_member", 1)], |name, block| {
+        if name == "who_may" {
+            block["custom"]["how"] = json!({ "member": { KEYS: { "ask": "everyone", "yes_from": ["member"], "needed": 1, "those_who_answer": "may", "waits_hours": 24, "standing_yes": { "up_to_hours": 720 }, "emergency": "no" }, SEE: "do", "app:other:thing": "do" } });
+        }
+    });
+    let id = team_of(&team);
+    let yes = |days: u64| teams::Act::StandingYes { member: did(4), power: KEYS.into(), until: T0 + days * DAY, since: id.clone() };
+    let mut base = team.clone();
+    change(&mut base, yes(2), &[1]);
+    let head = state_of(&base).head;
+    let longer = with(&base, &change_after(&base, (&head, 1), yes(20), &[3]), &[], 1);
+    let told = ask(&longer, 3, &[4], None, 3);
+    assert_eq!(told.people[0].can_until.len(), 1);
+    let removal = with(&base, &change_after(&base, (&head, 1), remove(3), &[1]), &[], 1);
+    let answer = ask(&removal, 1, &[4, 3], Some(&told.known), 3);
+    assert_eq!((in_team(&answer), answer.people[0].can_until.len(), answer.people[0].ask.clone()), (vec![true, false], 0, vec![KEYS.to_string()]));
+}
+
+#[test]
+fn a_removal_is_heard_from_whoever_shows_it() {
+    // The server has never seen the team. 3, removed long ago, is the first
+    // to show it, and then 5, who joined since.
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let told = ask(&with(&team, &change_after(&team, (&id, 0), nothing(7), &[3]), &[], 1), 3, &[], None, 1).known;
+    let mut real = team.clone();
+    change(&mut real, remove(3), &[1]);
+    let act = add(&real, 5);
+    change(&mut real, act, &[1, 5]);
+    change(&mut real, teams::Act::PauseTool { tool: "app:flowsta-dev".into() }, &[5]);
+    let heard = ask(&real, 5, &[3, 5, 1], Some(&told), 2);
+    assert_eq!((in_team(&heard), heard.stands, heard.known.kept.len()), (vec![false, false, true], Stands::Parted, 2));
+    assert_eq!(heard.people[2].can.len(), 2, "what else it took is not");
+    assert_eq!(ask(&real, 5, &[], Some(&heard.known), 3).known, heard.known);
+    // One that needed someone who came later is not.
+    let two = group(&[1, 2, 3]);
+    let told = ask(&with(&two, &change_after(&two, (&team_of(&two), 0), nothing(7), &[3]), &[], 1), 3, &[], None, 1).known;
+    let mut real = two.clone();
+    let act = add(&two, 5);
+    change(&mut real, act, &[1, 5]);
+    change(&mut real, remove(3), &[1, 5]);
+    assert_eq!(ask(&real, 5, &[], Some(&told), 2).known, told);
+}
+
+#[test]
+fn someone_put_out_puts_nobody_out_by_going_on_with_the_first_line() {
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let hidden = with(&team, &change_after(&team, (&id, 0), nothing(7), &[3]), &[], 1);
+    let told = ask(&hidden, 3, &[], None, 1).known;
+    let removal = change_after(&team, (&id, 0), remove(3), &[1]);
+    let real = with(&team, &removal, &[], 2);
+    let known = ask(&real, 1, &[], Some(&told), 2).known;
+    let mut theirs = hidden.clone();
+    change(&mut theirs, remove(1), &[3]);
+    change(&mut theirs, remove(2), &[3]);
+    let answer = ask(&theirs, 3, &[1, 2, 3], Some(&known), 3);
+    assert_eq!((in_team(&answer), answer.stands), (vec![true, true, false], Stands::Parted));
+    let settled = ask(&with(&team, &removal, &[1, 2], 4), 1, &[1, 2, 3], Some(&answer.known), 4);
+    assert_eq!((in_team(&settled), settled.stands, settled.known.kept.len()), (vec![true, true, false], Stands::Newest, 1));
+}
+
+#[test]
+fn a_team_too_large_to_keep_all_of_still_has_people_put_out_of_it() {
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let told = ask(&with(&team, &change_after(&team, (&id, 0), nothing(7), &[1]), &[], 1), 1, &[], None, 1).known;
+    let mut beside = team.clone();
+    change(&mut beside, remove(3), &[1]);
+    change(&mut beside, teams::Act::PauseTool { tool: "app:flowsta-dev".into() }, &[1]);
+    let known = ask(&beside, 1, &[], Some(&told), 2).known;
+    let (size, who) = (known.to_value().to_string().len(), |seed: u8| mark(&id, &did(seed)));
+    assert_eq!(known.clone().within(size), Some(known.clone()));
+    let less = known.clone().within(size - 1).unwrap();
+    assert_eq!((less.gives(&who(3)), less.gives(&who(1)).unwrap().can.len()), (None, 2));
+    assert_eq!(known.within(100), None);
 }
 
 #[test]
