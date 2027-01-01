@@ -178,7 +178,9 @@ fn roles_of(state: &State) -> Vec<(String, String)> {
 #[test]
 fn a_teams_rules_are_read_from_its_agreement() {
     let document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": 2, "tighten": 1 }, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
-    let (rules, founders) = crate::rules(&document).unwrap();
+    let (rules, mut founders) = crate::rules(&document).unwrap();
+    // In the order the document has the roles, which a program may keep or sort.
+    founders.sort_by_key(|(who, _)| [did(&ERIN), did(&SAM), did(&DANA)].iter().position(|one| one == who));
     assert_eq!(rules.title, "Acme");
     assert_eq!(rules.hash, format::check(&document).unwrap().hash);
     assert!(rules.may("owner").contains(&May::ChangeAgreement) && !rules.may("member").contains(&May::AddMember));
@@ -1052,6 +1054,36 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
     assert!(go(&start, &change(&start, renamed, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
     let fewer = version(&|d| d["blocks"][2]["custom"]["needed"]["change_agreement"] = json!(1));
     assert!(go(&start, &change(&start, fewer, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+
+    // Words beside the rules are no tightening, alone or with one.
+    let owes = |d: &mut Value, text: &str| {
+        d["if_words_and_rules_disagree"] = json!("rules");
+        d["blocks"].as_array_mut().unwrap().push(json!({ "block": "clause", "heading": "Dues", "text": text }));
+    };
+    let alone = version(&|d| owes(d, "Each member owes Dana 1,000 dollars a month."));
+    let beside_one = version(&|d| {
+        owes(d, "Each member owes Dana 1,000 dollars a month.");
+        d["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]);
+    });
+    for worded in [alone.clone(), beside_one] {
+        assert!(go(&start, &change(&start, worded, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    }
+    // With the clause agreed, rewording it is none either, and taking a power away still is.
+    let worded = go(&start, &change(&start, alone.clone(), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+    let Act::ChangeAgreement { document: with_words } = alone else { unreachable!() };
+    let next = |edit: &dyn Fn(&mut Value)| {
+        let mut next = with_words.clone();
+        next["replaces"] = json!(worded.rules.hash);
+        edit(&mut next);
+        Act::ChangeAgreement { document: next }
+    };
+    let last = with_words["blocks"].as_array().unwrap().len() - 1;
+    let reworded = next(&|d| d["blocks"][last]["text"] = json!("Each member owes Dana 2,000 dollars a month."));
+    assert!(go(&worded, &change(&worded, reworded, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    let words_win = next(&|d| d["if_words_and_rules_disagree"] = json!("words"));
+    assert!(go(&worded, &change(&worded, words_win, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    let tighter = next(&|d| d["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]));
+    assert!(go(&worded, &change(&worded, tighter, &SAM, &[&SAM], &SAM)).is_ok());
 
     // It must replace the current one, read as a team's agreement, and keep every role in use.
     let unlinked = Act::ChangeAgreement { document: document.clone() };
@@ -5589,7 +5621,7 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     // Twice in one version is once; back to what it was is nothing to say; and a name just given up is not taken by another role.
     assert!(merged.rename_role("member", "helper") && merged.rename_role("helper", "volunteer") && merged.was == [("volunteer".to_string(), "member".to_string())]);
     assert!(!merged.rename_role("editor", "member"));
-    assert!(merged.rename_role("volunteer", "member") && merged == start.rules);
+    assert!(merged.rename_role("volunteer", "member") && merged.in_one_order() == start.rules.in_one_order());
     let mut taken_in = document.clone();
     taken_in["replaces"] = json!(start.rules.hash);
     taken_in["blocks"][0]["roles"] = json!({ "owner": [did(&SAM)], "editor": [did(&DANA)] });
@@ -5610,6 +5642,67 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     let then: Vec<Value> = staged["blocks"].as_array().unwrap()[1..4].to_vec();
     staged["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "says": "Once the team has ten people.", "when": { "people": 10 }, "blocks": then }]);
     assert!(rules(&staged).unwrap_err().iter().any(|problem| problem.to_string().contains("A stage keeps the names")));
+}
+
+#[test]
+fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
+    let plain = agreement(&[&SAM], &[&ERIN], json!({ "needed": { "tighten": 1 } }));
+    let with = |key: &str, value: Value| {
+        let mut document = plain.clone();
+        document["blocks"][1]["custom"][key] = value;
+        rules(&document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
+    };
+    // A name no reader knows yet is kept: a kind of part added later breaks nobody.
+    let page = json!(["words", "role.member", "role.owner", "add_member", "something_new", "words"]);
+    let about = json!({ "owner": "Runs the team.", "member": "Takes part." });
+    let paged = with("page", page.clone()).unwrap();
+    assert_eq!(json!(paged.page), page);
+    let said = with("about", about.clone()).unwrap();
+    assert_eq!(said.about, [("member".to_string(), "Takes part.".to_string()), ("owner".to_string(), "Runs the team.".to_string())]);
+    // Written back as read.
+    assert_eq!(paged.blocks(&|_, _| String::new())[0]["custom"]["page"], page);
+    assert_eq!(said.blocks(&|_, _| String::new())[0]["custom"]["about"], about);
+    for wrong in [json!([]), json!("words"), json!([1]), json!(["join", "join"]), json!(["Join"]), json!(["a b"]), json!([""]), json!(vec!["words"; MAX_PAGE + 1])] {
+        assert!(with("page", wrong.clone()).unwrap_err().contains("the order a page shows"), "{wrong}");
+    }
+    for wrong in [json!({}), json!([]), json!({ "owner": "" }), json!({ "owner": "One.\nTwo." }), json!({ "owner": "x".repeat(MAX_ABOUT + 1) })] {
+        assert!(with("about", wrong.clone()).unwrap_err().contains("what it is there for"), "{wrong}");
+    }
+    assert!(with("about", json!({ "treasurer": "Keeps the money." })).unwrap_err().contains("a role this agreement does not have"));
+
+    // Neither changes a rule, and neither is only taking powers away or only a name.
+    let (before, _) = rules(&plain).unwrap();
+    for other in [&paged, &said] {
+        assert!(!before.tightened_by(other) && !other.tightened_by(&before) && !before.renamed_by(other));
+        assert!(other.tightened_by(&(*other).clone()));
+    }
+    // A role called by another name is called so in both.
+    let mut renamed = paged.clone();
+    renamed.about = said.about.clone();
+    assert!(renamed.rename_role("member", "watch"));
+    assert_eq!(renamed.page[1], "role.watch");
+    assert_eq!(renamed.about[1], ("watch".to_string(), "Takes part.".to_string()));
+
+    // A later stage states neither.
+    let stage = |custom: Value| {
+        let mut document = plain.clone();
+        let mut blocks = document["blocks"].as_array().unwrap()[1..4].to_vec();
+        for (key, value) in custom.as_object().unwrap() {
+            blocks[0]["custom"][key] = value.clone();
+        }
+        document["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "when": { "people": 5 }, "says": "Once there are five of us.", "blocks": blocks }]);
+        document["blocks"][1]["custom"]["page"] = page.clone();
+        rules(&document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
+    };
+    let staged = stage(json!({})).unwrap();
+    assert!(staged.later[0].then.page.is_empty() && !staged.page.is_empty());
+    for custom in [json!({ "page": page }), json!({ "about": about })] {
+        assert!(stage(custom).unwrap_err().contains("said once, for the whole agreement"));
+    }
+    // The schema lists both, with the same bounds.
+    let schema: Value = serde_json::from_str(crate::AGREEMENT_SCHEMA).unwrap();
+    let listed = &schema["$defs"]["roles"]["properties"];
+    assert_eq!((&listed["page"]["maxItems"], &listed["about"]["maxProperties"], &listed["about"]["additionalProperties"]["maxLength"]), (&json!(MAX_PAGE), &json!(MAX_ROLES), &json!(MAX_ABOUT)));
 }
 
 #[test]
@@ -5673,4 +5766,24 @@ fn a_role_and_its_time_can_change_in_one_version_with_its_name() {
     let since = |member: &[u8; 32], role: &str| after.held.iter().find(|held| held.member == did(member) && held.role == role).map(|held| held.entry.clone());
     assert_eq!(since(&DANA, "volunteer"), Some(entry.hash()), "another time is counted from this version on");
     assert_eq!(since(&SAM, "keeper"), Some(start.team.clone()), "the same time goes on");
+}
+
+/// A build of serde_json keeps the order an object was written in or sorts
+/// it, by a feature any crate beside this one can turn on. What a change
+/// of the agreement counts as is the same either way.
+#[test]
+fn the_order_an_agreement_is_written_in_changes_no_decision() {
+    let document = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "needed": { "remove_member": 2, "change_agreement": 2, "name": 1 }, "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 } }));
+    let turned = |value: &Value| -> Value { Value::Object(value.as_object().unwrap().iter().rev().map(|(key, value)| (key.clone(), value.clone())).collect()) };
+    let mut other = document.clone();
+    other["title"] = json!("Acme and friends");
+    other["blocks"][0]["roles"] = turned(&document["blocks"][0]["roles"]);
+    other["blocks"][1]["custom"]["roles"] = turned(&document["blocks"][1]["custom"]["roles"]);
+    other["blocks"][2]["custom"]["needed"] = turned(&document["blocks"][2]["custom"]["needed"]);
+    let (was, now) = (crate::rules(&document).unwrap().0, crate::rules(&other).unwrap().0);
+    assert!(was.renamed_by(&now) && now.renamed_by(&was));
+    assert_eq!(was.other, now.other);
+    // And where a rule changed with the name, it is not a change of name alone.
+    other["blocks"][2]["custom"]["needed"]["remove_member"] = json!(1);
+    assert!(!was.renamed_by(&crate::rules(&other).unwrap().0));
 }

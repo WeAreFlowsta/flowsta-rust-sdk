@@ -851,7 +851,7 @@ fn summary_before_references(agreement: &Agreement, show: &dyn Show) -> (Summary
             Block::Table { heading, rows, .. } => s.written.push(Written { heading: heading.clone(), text: table_words(rows) }),
             Block::Reserved { kind, text } => {
                 s.written.push(Written { heading: None, text: text.clone() });
-                s.notes.push(format!("The section about {} is written only: nothing in it is enforced.", kind.replace('_', " ")));
+                s.notes.push(format!("The section about {} is shown in its own words here. An agreement by itself holds nobody to it; a team keeps to the rules behind it, which the team's page says.", kind.replace('_', " ")));
             }
         }
         let number = s.in_order.len() as u32 + 1;

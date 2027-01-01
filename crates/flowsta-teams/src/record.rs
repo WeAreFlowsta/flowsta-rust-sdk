@@ -3309,13 +3309,13 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
                 Some((_, people)) => people.push(voucher.clone()),
                 None => vouchers.push((hash.clone(), vec![voucher.clone()])),
             }
-            at = numbers.iter().find(|(have, _, n)| *have == hash && *n == number).and_then(|(_, previous, n)| numbers.iter().find(|(have, _, m)| have == previous && *m + 1 == *n).map(|(have, _, m)| (have.clone(), *m)));
+            at = numbers.iter().find(|(have, _, n)| *have == hash && *n == number).and_then(|(_, previous, n)| numbers.iter().find(|(have, _, m)| have == previous && m.checked_add(1) == Some(*n)).map(|(have, _, m)| (have.clone(), *m)));
         }
     }
     let mut applied = Vec::new();
     let mut set_aside = Vec::new();
     loop {
-        let (here, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(_, entry)| entry.previous == state.head && entry.number == state.number + 1);
+        let (here, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(_, entry)| entry.previous == state.head && Some(entry.number) == state.number.checked_add(1));
         left = rest;
         let mut holds: Vec<(String, &Entry, State)> = Vec::new();
         let mut fails: Vec<SetAside> = Vec::new();

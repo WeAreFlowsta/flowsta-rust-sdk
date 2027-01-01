@@ -217,6 +217,27 @@
             "maxLength": 200
           }
         },
+        "page": {
+          "type": "array",
+          "description": "The order a page shows the agreement's parts in: each part's name once, and \"words\" for the next written clause, as often as there are clauses. It is a hint and changes no rule: a reader skips a name it does not know, and shows a rule the list leaves out all the same. Not in a later stage.",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9._]{1,60}$"
+          }
+        },
+        "about": {
+          "type": "object",
+          "description": "What each role is there for, in the team's own words, by role name: one line. They are words and no rule, and are shown as the team's words. Not in a later stage.",
+          "minProperties": 1,
+          "maxProperties": 20,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
         "holders": {
           "type": "object",
           "description": "How many hold a role, by role name: at least so many, at most so many, or both (the least no more than the most). A change that would put more in the role than its most is refused. The least refuses nothing: a role below it is short until it is given again, and someone marked away does not fill a place. Taking over from someone who cannot act, and that person coming back, are never refused for the most: the role can then be one over until the team takes it from one of the two.",

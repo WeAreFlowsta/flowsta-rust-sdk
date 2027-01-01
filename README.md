@@ -404,6 +404,48 @@ record.set_aside;                    // changes that did not apply, each with wh
 flowsta-teams = { git = "https://github.com/WeAreFlowsta/flowsta-rust-sdk", rev = "<commit>" }
 ```
 
+### `flowsta-team-history`
+
+Reads a team's history together with the times the network's nodes gave it,
+and answers a server's question about it. Some changes rest on a time nobody
+in the team sets (a date that has come, the end of a wait); the proofs of
+those times travel with the history and are checked here, with no network.
+
+A server that does not hold a team's history is shown it as a
+`flowsta.team-shown.v1` file by a member's Vault, and names who it asks
+about:
+
+```rust
+use flowsta_team_history::{Question, ShownTeam};
+
+let shown = ShownTeam::from_text(&text)?;
+let answer = shown.check(&Question { team, by: signed_in, who: &[signed_in], app: "my-app", known, holders, now }, &records)?;
+answer.people[0].can;   // the app's powers they may use now
+answer.known;           // keep this, and give it with the next question
+```
+
+- `known` is what the server was told of the team in this app. Someone who was
+  removed cannot show the team as it was before: where what is shown parts from
+  what was known, nobody has more for it, and whoever either put out is out,
+  until more people have moved on to one of the two.
+- Store an answer's `known` only where the one you asked with is still what is
+  stored, and ask again otherwise. Keep nodes that were retired in `holders`.
+- A history names everyone in the team. Keep the answer, and nothing of the
+  file.
+- Ask only about the person who is signed in, and about people you already
+  hold an answer for. A file is no proof of who sent it.
+
+### `flowsta-teams-web`
+
+The same check as a WebAssembly module with no imports, for a server or a page
+in JavaScript. [`web/flowsta-teams.mjs`](crates/flowsta-teams-web/web/flowsta-teams.mjs)
+loads it; each question runs in a fresh copy of the module, so nothing of one
+team is left for the next.
+
+```sh
+cargo build -p flowsta-teams-web --target wasm32-unknown-unknown --release
+```
+
 ### `flowsta-agreements-web`
 
 The same checker built for a web page: a WebAssembly module with three
