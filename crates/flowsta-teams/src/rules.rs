@@ -1181,8 +1181,8 @@ impl Rules {
     }
 
     /// True when `new` only takes away: the same roles each with no new
-    /// power, no count lowered, something taken from someone, and nothing
-    /// else changed, in the rules or beside them. A new clause or a
+    /// power, no count lowered, and nothing else changed, in the rules or
+    /// beside them. A new clause or a
     /// reworded one is not taking powers away, whatever the rules do.
     pub fn tightened_by(&self, new: &Rules) -> bool {
         // A count that only one of the two states is about a power no
@@ -1199,8 +1199,6 @@ impl Rules {
         self.title == new.title
             && self.is_a == new.is_a
             && self.beside == new.beside
-            // The same rules over again take nothing away.
-            && Rules { hash: self.hash.clone(), other: self.other.clone(), later: self.later.clone(), ..new.clone() } != *self
             // Nor is calling a role by another name.
             && new.was.is_empty()
             // A stage's rules carry the hash of the version they were
