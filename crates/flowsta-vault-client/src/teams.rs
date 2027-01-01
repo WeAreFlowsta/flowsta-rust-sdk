@@ -179,8 +179,12 @@ pub struct Space {
     pub team: String,
     /// The id this app goes by in teams.
     pub app: String,
-    /// Which of the team's homes the space comes from.
+    /// Which of the team's homes the space comes from. Everything first made
+    /// in this space is signed with this number: [`could`] asks for it.
     pub generation: u32,
+    /// The point in the team's history this home began at. Nothing in the
+    /// space was made before it. Empty from a Vault that does not say.
+    pub started: String,
     /// The space's own name. Keep one network for each, and keep the name
     /// with it: [`crate::leaving`] says by this name what is to be removed
     /// once the person is no longer in the team. Empty from a Vault that
@@ -215,6 +219,7 @@ async fn ask_space(vault: &VaultClient, team: &str) -> Result<Space, TeamsError>
             team: body["team"].as_str().unwrap_or(team).to_string(),
             app: body["app"].as_str().unwrap_or("").to_string(),
             generation: body["generation"].as_u64().unwrap_or(0) as u32,
+            started: body["started"].as_str().unwrap_or("").to_string(),
             space: body["space"].as_str().unwrap_or("").to_string(),
             network_seed: seed.to_string(),
             key,
@@ -268,6 +273,10 @@ pub struct Checked {
     pub team: String,
     /// Which of the team's homes this was read from.
     pub generation: u32,
+    /// The newest point in the team's history the Vault holds. Sign it into
+    /// what the person makes now, so that [`could`] can say later whether
+    /// they could. Empty from a Vault that does not say.
+    pub point: String,
     /// The team has ended: nothing new is done in it.
     pub ended: bool,
     /// This app's tools that are paused in the team now.
@@ -307,7 +316,11 @@ impl Checked {
 /// checks it. Every member's Vault reads the same history, so every
 /// member's copy of your app reaches the same answer.
 ///
-/// `team` is the id [`teams`] gives; `who` is 200 identities at most. The
+/// This says what they may do **now**. What someone made earlier counts when
+/// they could make it then: ask [`could`].
+///
+/// `team` is the id [`teams`] gives; `who` is 200 identities at most, or
+/// none when you only want [`Checked::point`]. The
 /// Vault answers only about the identities named: it gives no app the
 /// team's list of members.
 pub async fn check(vault: &VaultClient, team: &str, who: &[String]) -> Result<Checked, TeamsError> {
@@ -334,7 +347,101 @@ pub async fn check(vault: &VaultClient, team: &str, who: &[String]) -> Result<Ch
             can: texts(&one["can"]),
         })
         .collect();
-    Ok(Checked { team: body["team"].as_str().unwrap_or(team).to_string(), generation: body["generation"].as_u64().unwrap_or(0) as u32, ended: body["ended"].as_bool().unwrap_or(false), paused: texts(&body["paused"]), members })
+    Ok(Checked { team: body["team"].as_str().unwrap_or(team).to_string(), generation: body["generation"].as_u64().unwrap_or(0) as u32, point: body["point"].as_str().unwrap_or("").to_string(), ended: body["ended"].as_bool().unwrap_or(false), paused: texts(&body["paused"]), members })
+}
+
+/// Something your app holds of a team, and what you want to know of it:
+/// could its author make it when they made it?
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Made {
+    /// The identity that made it, as its `did:flowsta:` id. Check their
+    /// signature first: the Vault does not see the record.
+    pub who: String,
+    /// One of your app's own powers. `None` asks only whether they were
+    /// taking part in the team.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power: Option<String>,
+    /// The [`Checked::point`] the record was signed with.
+    pub at: String,
+    /// The record's own time, in Unix milliseconds.
+    pub made: u64,
+    /// The [`Space::generation`] of the space it was first made in, as the
+    /// record was signed with it.
+    pub generation: u32,
+    /// Other points it can't be older than, four at most: for a vote, the
+    /// point of its poll.
+    pub not_before: Vec<String>,
+    /// Only a person counts, no AI.
+    pub person: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Could {
+    Yes,
+    /// They were not in the team then, or could not do that in it: one
+    /// answer for both.
+    No,
+    /// The Vault has not read that point of the team's history yet. Hide
+    /// nothing without a word, and ask again once [`Answers::point`] is
+    /// another one.
+    NotKnown,
+}
+
+/// What the Vault answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answers {
+    /// The newest point in the history they were read from.
+    pub point: String,
+    /// One for each record, in the order asked.
+    pub could: Vec<Could>,
+}
+
+/// Ask the person's Vault whether the authors of what your app holds of a
+/// team could make it when they made it. So a poll and its votes stay when
+/// someone leaves the team, or may make none any more.
+///
+/// "When" is a point in the team's history, and not a clock: a time can be
+/// written by anyone. So your app signs two things into everything a person
+/// makes in a team: [`Checked::point`], asked for just before, and
+/// [`Space::generation`]. Ask about a record before you write it, too: an
+/// answer of [`Could::No`] then is one the others would get.
+///
+/// What is left to your app:
+///
+/// - Give every limit there is in [`Made::not_before`]. Without its poll's
+///   point, someone who lost the right to vote can name an older one.
+/// - Refuse a record dated before the one it is about.
+/// - An answer can change while two changes made to a team at one moment
+///   are not settled. Ask again once [`Answers::point`] is another.
+///
+/// Answered for a team your app holds a space of on this device, also once
+/// the team has ended or the person is no longer in it, until your app
+/// removed it ([`crate::leaving`]). 500 records at most in one call, with
+/// 1000 points between them. [`TeamsError::NotAvailable`]: this Vault is too
+/// old for the question; say so, and hide nothing without a word.
+pub async fn could(vault: &VaultClient, team: &str, records: &[Made]) -> Result<Answers, TeamsError> {
+    let url = format!("{}/team-could", vault.base_url().await);
+    let resp = vault.post(&url, serde_json::json!({ "team": team, "records": records })).timeout(Duration::from_secs(60)).send().await.map_err(|_| TeamsError::VaultNotFound)?;
+    let status = resp.status();
+    let body = resp.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+    if !status.is_success() {
+        return Err(refusal(status, &body));
+    }
+    let could: Vec<Could> = body["answers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|one| match one.as_str() {
+            Some("yes") => Could::Yes,
+            Some("no") => Could::No,
+            _ => Could::NotKnown,
+        })
+        .collect();
+    // One for each, or none can be told from another.
+    if could.len() != records.len() {
+        return Err(TeamsError::Other("the Vault's answer is not about these records".into()));
+    }
+    Ok(Answers { point: body["point"].as_str().unwrap_or("").to_string(), could })
 }
 
 #[cfg(test)]
@@ -411,6 +518,27 @@ mod tests {
         // A POST says which app it is from in its body.
         let seen = &vault.seen_on("/team-space")[0];
         assert_eq!((seen.method.as_str(), &seen.body["team"], &seen.body["client_id"], &seen.body["link_token"]), ("POST", &json!("uhCkkTeam"), &json!("flowsta_app_1"), &json!("tok-1")));
+    }
+
+    #[tokio::test]
+    async fn the_vault_says_whether_someone_could_make_it_then() {
+        let made = |who: &str, power: Option<&str>| Made { who: who.into(), power: power.map(Into::into), at: "p1".into(), made: 5, generation: 1, not_before: vec!["p0".into()], person: true };
+        let records = [made("a", Some("app:polls:vote")), made("b", None), made("c", None), made("d", None)];
+        let vault = vault_with(|seen| {
+            if seen.body["team"] == "old" {
+                return (404, json!({}));
+            }
+            (200, json!({ "team": "uhCkkTeam", "point": "p2", "answers": ["yes", "no", "not_known", "a word of a later Vault"] }))
+        });
+        let client = client_for(&vault);
+        client.set_link_token(Some("tok-1".into()));
+        assert_eq!(could(&client, "uhCkkTeam", &records).await.unwrap(), Answers { point: "p2".into(), could: vec![Could::Yes, Could::No, Could::NotKnown, Could::NotKnown] });
+        let sent = &vault.seen_on("/team-could")[0].body;
+        assert_eq!(sent["records"][0], json!({ "who": "a", "power": "app:polls:vote", "at": "p1", "made": 5, "generation": 1, "not_before": ["p0"], "person": true }));
+        assert_eq!((sent["records"][1].get("power"), &sent["link_token"]), (None, &json!("tok-1")));
+        // Fewer answers than records: none of them is taken.
+        assert!(matches!(could(&client, "uhCkkTeam", &records[..3]).await, Err(TeamsError::Other(_))));
+        assert_eq!(could(&client, "old", &records).await, Err(TeamsError::NotAvailable));
     }
 
     #[tokio::test]
