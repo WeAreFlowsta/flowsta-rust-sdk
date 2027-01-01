@@ -96,6 +96,10 @@ impl Pause {
 
 /// The longest the words for a power of an app's own.
 pub const MAX_SAYS: usize = 200;
+/// The longest what a role is there for may be ([`Rules::about`]).
+pub const MAX_ABOUT: usize = 200;
+/// The most names in the order of an agreement's page ([`Rules::page`]).
+pub const MAX_PAGE: usize = 200;
 /// The longest the one sentence of a later stage may be: it can name
 /// several things that change at once.
 pub const MAX_STAGE_SAYS: usize = 500;
@@ -720,6 +724,18 @@ pub struct Rules {
     /// "a company", "a collective". Shown beside its name. It changes no
     /// rule: what a team may do is in its roles and counts alone.
     pub is_a: Option<String>,
+    /// The order a page shows the agreement's parts in, as the people who
+    /// signed it saw it (`roles.custom.page`): names of parts, each once,
+    /// and `words` for the next written clause. It is a hint and changes
+    /// no rule. This crate knows none of the names; a reader skips one it
+    /// does not know, and shows a rule the list leaves out all the same.
+    /// Empty when the agreement states no order, and in a later stage.
+    pub page: Vec<String>,
+    /// What each role is there for, in the team's own words
+    /// (`roles.custom.about`): the role and one line, sorted. They are
+    /// words and no rule: show them as the team's words. Empty in a later
+    /// stage.
+    pub about: Vec<(String, String)>,
     /// The stages the agreement says come later, each with what brings it
     /// into force ([`Later`]). They stay listed once in force:
     /// `State::happened` says which have come.
@@ -956,13 +972,17 @@ impl Rules {
             }
         }
         // Every part is named, so that a part added later is not forgotten here.
-        let Rules { hash: _, title: _, other: _, beside: _, is_a: _, later, roles, was: _, terms, holders, join, join_open, life, app_powers, open_to_ais, needed: _, paths, a_new_agreement_needs_everyone: _, if_someone_cannot_act: _, rest_takes_over: _, objection: _, removal_notice: _, tie_breaker: _, leave_notice, who_can_be: _, lengths: _, team_ends: _, added: _, received: _, removed: _, when_ended: _, keep_days: _, pause, says: _, limits, how } = self;
+        let Rules { hash: _, title: _, other: _, beside: _, is_a: _, page, about, later, roles, was: _, terms, holders, join, join_open, life, app_powers, open_to_ais, needed: _, paths, a_new_agreement_needs_everyone: _, if_someone_cannot_act: _, rest_takes_over: _, objection: _, removal_notice: _, tie_breaker: _, leave_notice, who_can_be: _, lengths: _, team_ends: _, added: _, received: _, removed: _, when_ended: _, keep_days: _, pause, says: _, limits, how } = self;
         for stage in later {
             stage.then.call_role(from, to);
             if let When::Confirmed { by, .. } = &mut stage.when {
                 who(by, from, to);
             }
         }
+        let (part, now) = (format!("role.{from}"), format!("role.{to}"));
+        page.iter_mut().filter(|name| **name == part).for_each(|name| *name = now.clone());
+        about.iter_mut().for_each(|(role, _)| one(role, from, to));
+        about.sort_by(|a, b| a.0.cmp(&b.0));
         roles.iter_mut().for_each(|(role, _)| one(role, from, to));
         roles.sort_by(|a, b| a.0.cmp(&b.0));
         terms.iter_mut().for_each(|(role, _)| one(role, from, to));
@@ -1220,6 +1240,9 @@ impl Rules {
         self.title == new.title
             && self.is_a == new.is_a
             && self.beside == new.beside
+            // Nor is another order of the page, or other words for what a role is there for.
+            && self.page == new.page
+            && self.about == new.about
             // Nor is calling a role by another name.
             && new.was.is_empty()
             // A stage's rules carry the hash of the version they were
@@ -1610,6 +1633,8 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     let mut pause_tools: Option<WhoMayPause> = None;
     let mut pause_for: Vec<(String, WhoMayPause)> = Vec::new();
     let mut is_a: Option<String> = None;
+    let mut page: Vec<String> = Vec::new();
+    let mut about: Vec<(String, String)> = Vec::new();
     let mut terms_written: Option<(Value, String)> = None;
     let mut join_written: Option<(Value, String)> = None;
     let mut life_written: Option<(Value, String)> = None;
@@ -1650,7 +1675,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 let at = format!("{at}.custom");
                 match kind {
                     "roles" => {
-                        only(custom, &at, &["roles", "was", "open_to_ais", "says", "is", "terms", "holders"], &mut problems);
+                        only(custom, &at, &["roles", "was", "open_to_ais", "says", "is", "terms", "holders", "page", "about"], &mut problems);
                         match custom.get("was") {
                             None => {}
                             Some(stated) => {
@@ -1673,6 +1698,28 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 Some(text) => is_a = Some(text.to_string()),
                                 None => say(&mut problems, format!("{at}.is"), format!("must be what the team calls itself, in its own word (\"a cooperative\"): one line, at most {MAX_IS} characters. It changes no rule.")),
                             },
+                        }
+                        if let Some(stated) = custom.get("page") {
+                            let named = |name: &str| plain(name, 60, b"._");
+                            let list: Option<Vec<String>> = stated.as_array().filter(|list| (1..=MAX_PAGE).contains(&list.len())).and_then(|list| list.iter().map(|name| name.as_str().filter(|name| named(name)).map(str::to_string)).collect());
+                            match list.filter(|list| list.iter().enumerate().all(|(n, name)| name == "words" || !list[..n].contains(name))) {
+                                Some(list) => page = list,
+                                None => say(&mut problems, format!("{at}.page"), format!("must be the order a page shows the agreement's parts in: 1 to {MAX_PAGE} names of a to z, 0 to 9, _ and a dot, each once (\"words\", the next written clause, as often as there are clauses). It changes no rule.")),
+                            }
+                        }
+                        if let Some(stated) = custom.get("about") {
+                            let list: Option<Vec<(String, String)>> = stated.as_object().filter(|list| (1..=MAX_ROLES).contains(&list.len())).and_then(|list| list.iter().map(|(role, text)| text.as_str().filter(|text| format::text_problem(text, MAX_ABOUT, false).is_none()).map(|text| (role.clone(), text.to_string()))).collect());
+                            match list {
+                                Some(list) => {
+                                    about = list;
+                                    about.sort();
+                                    let roles = custom.get("roles").and_then(Value::as_object);
+                                    for (role, _) in about.iter().filter(|(role, _)| roles.is_none_or(|roles| !roles.contains_key(role))) {
+                                        say(&mut problems, format!("{at}.about.{role}"), "is about a role this agreement does not have.");
+                                    }
+                                }
+                                None => say(&mut problems, format!("{at}.about"), format!("must be an object: a role, and what it is there for in the team's own words, one line of at most {MAX_ABOUT} characters. It changes no rule.")),
+                            }
                         }
                         match custom.get("says") {
                             None => {}
@@ -2481,7 +2528,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     hows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     says.sort();
     limits.sort();
-    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), beside: beside_of(document), is_a, was, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, removal_notice, tie_breaker, team_ends, leave_notice, who_can_be, lengths, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
+    let rules = Rules { hash: agreement.hash.clone(), title: agreement.title.clone(), other: other_of(document), beside: beside_of(document), is_a, page, about, was, terms, holders, join, join_open, life, later: Vec::new(), roles, app_powers, open_to_ais, needed, paths, a_new_agreement_needs_everyone, if_someone_cannot_act, rest_takes_over, objection, removal_notice, tie_breaker, team_ends, leave_notice, who_can_be, lengths, added, received, removed, when_ended, keep_days, pause: Pause { ais: pause_ais, tools: pause_tools, for_tools: pause_for }, says, limits, how: hows };
     let mut rules = rules;
     if rules.a_new_agreement_needs_everyone && !rules.everyone_can_be_removed() {
         return Err(vec![Problem { at: "who_may.a_new_agreement_needs".into(), says: NOT_REMOVABLE.into() }]);
@@ -2581,6 +2628,9 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     }
     if blocks.iter().any(|block| block.get("custom").and_then(|custom| custom.get("later")).is_some()) {
         return Err("has later stages of its own. The agreement's stages are all listed in one place.".into());
+    }
+    if blocks.iter().any(|block| block.get("custom").is_some_and(|custom| ["page", "about"].iter().any(|key| custom.get(key).is_some()))) {
+        return Err("states the order of the page, or what a role is there for. Those are said once, for the whole agreement.".into());
     }
     let mut then = document.clone();
     for block in then.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -2776,6 +2826,12 @@ impl Rules {
         }
         if !self.was.is_empty() {
             roles_custom.insert("was".into(), Value::Object(self.was.iter().map(|(now, before)| (now.clone(), Value::from(before.as_str()))).collect()));
+        }
+        if !self.page.is_empty() {
+            roles_custom.insert("page".into(), Value::from(self.page.clone()));
+        }
+        if !self.about.is_empty() {
+            roles_custom.insert("about".into(), Value::Object(self.about.iter().map(|(role, text)| (role.clone(), Value::from(text.as_str()))).collect()));
         }
         if !self.open_to_ais.is_empty() {
             roles_custom.insert("open_to_ais".into(), Value::from(self.open_to_ais.clone()));
