@@ -436,10 +436,10 @@ cargo install --git https://github.com/WeAreFlowsta/flowsta-rust-sdk flowsta-cli
 | Command | What it does |
 |---|---|
 | `flowsta status` | Is the Vault running and unlocked, and is this tool connected. |
-| `flowsta connect` | Connects the tool to the Vault, once. The person allows it in the Vault. |
+| `flowsta connect` | Connects the tool to the Vault, once. The person allows it in the Vault. With `--as NAME` it connects the program of that name (see below). |
 | `flowsta sign <file>` | Signs a file as the person. Only the file's SHA-256 leaves the tool. `--note` adds a note, `--no-publish` returns the signature without publishing it. |
 | `flowsta sign <file> --later` | Leaves the request in the Vault's "Waiting for you" and returns at once with a request id: for a program working while nobody is at the computer. Flowsta Vault 2.0 keeps it for a day, through a lock. |
-| `flowsta run --team T --secret NAME -- <program> [arguments...]` | Runs a program with one of the team's secrets. The person approves the exact command in the Vault, the Vault finds and starts the program in a plain environment with the secret under `NAME` in capitals (`--as` names it otherwise), and the tool prints what the program printed, the secret blanked out, and exits with its code. The tool never holds the secret. `--env NAME=VALUE` passes a variable the program needs; the Vault shows it with the command. `--team` takes the team's name when only one of the person's teams has it, or its id. In the Vault's window the person can choose "Don't ask for an hour": the same command, from the same folder, with the program and every file it names unchanged, then runs without the window until the hour is over or the Vault is locked. Flowsta Vault 2.0 and later. |
+| `flowsta run --team T --secret NAME -- <program> [arguments...]` | Runs a program with one of the team's secrets. The person approves the exact command in the Vault, the Vault finds and starts the program in a plain environment with the secret under `NAME` in capitals (`--into` names it otherwise), and the tool prints what the program printed, the secret blanked out, and exits with its code. The tool never holds the secret. `--env NAME=VALUE` passes a variable the program needs; the Vault shows it with the command. `--team` takes the team's name when only one of the person's teams has it, or its id. In the Vault's window the person can choose "Don't ask for an hour": the same command, from the same folder, with the program and every file it names unchanged, then runs without the window until the hour is over or the Vault is locked. Flowsta Vault 2.0 and later. |
 | `flowsta team list` | The teams the person is in: each team's name and id, the roles they hold, and the roles they can invite to or give. Never who else is in a team. The first time, the Vault asks the person whether this program may see their teams. Flowsta Vault 2.0 and later. |
 | `flowsta secret set NAME --team T [--from TEXT]` | Asks the Vault to take the value of one of the team's secrets. The person types it in the Vault's own field (the Vault shows TEXT beside it: one line about where the value is found); the value goes into the team's home, and the tool is told only that it was set. Someone the team's agreement does not let set the secret is asked nothing. |
 | `flowsta team invite <who> --team T --role ROLE` | Invites someone, named by username, identity (`did:...`) or email address. The Vault shows the person one sentence ("Invite @kim to Acme as member.") and makes the invite on their yes; the person invited answers in their own Vault. Refused without a question when the team's agreement does not let the person invite to that role. A program is not told who is in a team: a change that does not fit the person it is about gets one answer, whatever the reason. The first time, the Vault asks whether this program may see the person's teams, as for `flowsta team list`. |
@@ -452,8 +452,22 @@ cargo install --git https://github.com/WeAreFlowsta/flowsta-rust-sdk flowsta-cli
 | `flowsta agreement propose <file>` | Hands an agreement to your Vault as a draft, marked as written by a program. Nothing is signed or sent: you read it in the Vault and send it from there. Prints a proposal id. Needs Flowsta Vault 2.0. |
 | `flowsta agreement status <id>` | Where the agreement behind a proposal id stands: still a draft, or sent, and who has signed. The tool is told only about agreements it proposed. |
 | `flowsta agreement export <id>` | Writes that agreement as an agreement file, with the signatures on it (`--out <file>`). |
-| `flowsta mcp` | Tools an AI program can call (the Model Context Protocol, over standard input and output): the agreement format, check, propose, status and export, and `flowsta_team_secret_ask`, which asks the person to supply a team secret in the Vault's own field. No tool signs or sends, and none is given a secret's value. |
+| `flowsta mcp --as NAME` | Tools an AI program can call (the Model Context Protocol, over standard input and output): the agreement format, check, propose, status and export, and `flowsta_team_secret_ask`, which asks the person to supply a team secret in the Vault's own field. No tool signs or sends, and none is given a secret's value. |
 | `flowsta manifest statement <file>` | Prints the statement a manifest's signatures cover. |
+
+**A program of its own.** An AI program, a script or an editor says who it
+is with `--as`, on any command: `flowsta mcp --as "Claude Code"`. (Setting
+`FLOWSTA_AS` does the same for every command a script runs.) The first time
+it needs the Vault, the Vault asks the person whether that program may
+connect, and shows where it runs from. From then on it has a connection of
+its own: what the person allows it is allowed to no other program, and they
+can pause or remove it in the Vault, under Connections. It asks to connect
+again when it runs from another place, and its connection ends after 90 days
+without use. `flowsta mcp` without `--as` goes by the name the AI program
+gives itself, and by "An AI program" when it gives none. A person with several
+identities connects it under each. The name is the program's own claim: a hostile program on the
+same account can give another's name, so what protects the person is that the
+Vault shows them each thing it asks for. Flowsta Vault 2.0 and later.
 
 Every command takes `--json`, and exits 0 only when the answer is the good
 one (signed, verified, connected), so a script can stand on it.
@@ -462,7 +476,8 @@ The tool keeps three things in its own folder (`~/.config/flowsta/cli`, or
 `FLOWSTA_CLI_HOME`), readable by this account only: a key of its own, which
 is how the Vault tells this program from another and which signs nothing a
 person relies on; the client id it connects as; and the link token the
-Vault gave it. Removing the tool under Connections in the Vault ends what
+Vault gave it. A named program has a folder of its own in there, with its
+own key and token. Removing the tool under Connections in the Vault ends what
 it can ask for.
 
 ### Not here yet

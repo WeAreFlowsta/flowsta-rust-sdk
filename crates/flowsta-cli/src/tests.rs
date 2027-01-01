@@ -42,9 +42,9 @@ fn the_commands_read_as_written() {
 #[test]
 fn the_options_for_every_command() {
     let (_, o) = parse(&args("status --json --vault-port 27778 --api https://staging.example/")).unwrap();
-    assert_eq!(o, Options { json: true, vault_port: Some(27778), api: "https://staging.example".into() });
+    assert_eq!(o, Options { json: true, vault_port: Some(27778), api: "https://staging.example".into(), program: None });
     let (_, o) = parse(&args("status")).unwrap();
-    assert_eq!(o, Options { json: false, vault_port: None, api: DEFAULT_API.into() });
+    assert_eq!(o, Options { json: false, vault_port: None, api: DEFAULT_API.into(), program: None });
     assert!(parse(&args("status --api http://elsewhere.example")).is_err(), "a lookup goes over https");
     assert!(parse(&args("status --api http://localhost:3000")).is_ok());
     assert!(parse(&args("status --vault-port many")).is_err());
@@ -91,23 +91,23 @@ fn the_tools_key_is_written_as_the_vault_names_an_app() {
 fn the_key_is_made_once_and_kept_private() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("cli");
-    let first = tool_agent_key(&home).unwrap();
+    let first = tool_agent_key(&home, None, false).unwrap();
     assert!(first.starts_with("uhCAk") && first.len() == 53);
-    assert_eq!(tool_agent_key(&home).unwrap(), first, "the same key on the next run");
+    assert_eq!(tool_agent_key(&home, None, false).unwrap(), first, "the same key on the next run");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(home.join("tool.key")).unwrap().permissions().mode() & 0o777, 0o600);
     }
     std::fs::write(home.join("tool.key"), "not a key").unwrap();
-    assert!(tool_agent_key(&home).is_err(), "a damaged key is said, never silently replaced");
+    assert!(tool_agent_key(&home, None, false).is_err(), "a damaged key is said, never silently replaced");
 }
 
 #[test]
 fn what_is_kept_comes_back() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(Kept::load(dir.path()), Kept::default());
-    let mut kept = Kept { client_id: Some("flowsta_app_1".into()), links: Default::default() };
+    let mut kept = Kept { client_id: Some("flowsta_app_1".into()), links: Default::default(), as_kept: Some("uhCAkOne".into()) };
     kept.links.insert("uhCAkOne".into(), "token-one".into());
     kept.links.insert("uhCAkTwo".into(), "token-two".into());
     kept.save(dir.path()).unwrap();
@@ -118,7 +118,7 @@ fn what_is_kept_comes_back() {
 
 #[test]
 fn the_client_id_given_now_wins() {
-    let kept = Kept { client_id: Some("kept".into()), links: Default::default() };
+    let kept = Kept { client_id: Some("kept".into()), links: Default::default(), as_kept: None };
     let none = |_: &str| None;
     let env = |name: &str| (name == "FLOWSTA_CLI_CLIENT_ID").then(|| "from-env".to_string());
     assert_eq!(client_id(Some("given"), &kept, &env).as_deref(), Some("given"));
@@ -402,7 +402,7 @@ fn run_takes_a_team_a_secret_and_the_program_after_two_dashes() {
     let (command, options) = parse(&args(&["run", "--team", "uhCkkTeam", "--secret", "deploy_key", "--json", "--", "./deploy.sh", "--json", "--team", "x", "--", "last"])).unwrap();
     assert_eq!(command, Command::Run { team: "uhCkkTeam".into(), secret: "deploy_key".into(), env_name: None, env: Vec::new(), program: args(&["./deploy.sh", "--json", "--team", "x", "--", "last"]) });
     assert!(options.json, "options before the dashes are this tool's; after them, the program's");
-    let (named, _) = parse(&args(&["run", "--secret", "k", "--team", "t", "--as", "TOKEN", "--env", "AWS_PROFILE=site", "--env", "X=a=b", "--", "env"])).unwrap();
+    let (named, _) = parse(&args(&["run", "--secret", "k", "--team", "t", "--into", "TOKEN", "--env", "AWS_PROFILE=site", "--env", "X=a=b", "--", "env"])).unwrap();
     assert_eq!(named, Command::Run { team: "t".into(), secret: "k".into(), env_name: Some("TOKEN".into()), env: vec![("AWS_PROFILE".into(), "site".into()), ("X".into(), "a=b".into())], program: args(&["env"]) });
     assert!(parse(&args(&["run", "--secret", "k", "--team", "t", "--env", "NOVALUE", "--", "env"])).is_err());
     for bad in [&["run", "--team", "t", "--secret", "k"][..], &["run", "--team", "t", "--secret", "k", "--"], &["run", "--team", "t", "--", "env"], &["run", "--secret", "k", "--", "env"], &["run", "extra", "--team", "t", "--secret", "k", "--", "env"], &["status", "--", "env"], &["sign", "f", "--team", "t"]] {
@@ -447,4 +447,98 @@ fn secret_set_names_the_secret_and_the_team_and_takes_one_line_of_where_from() {
     assert!(parse(&args(&["secret", "set", "deploy_key", "--team", "Acme", "--secret", "x"])).is_err());
     let said = crate::secret_set_text(&serde_json::json!({ "set": true, "team": "Acme", "secret": "deploy_key" }));
     assert!(said.starts_with("deploy_key is set in Acme.") && said.contains("never saw it"));
+}
+
+#[test]
+fn a_program_gives_its_name_with_any_command() {
+    let of = |all: &[&str]| parse(&all.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    assert_eq!(of(&["mcp", "--as", "Claude Code"]).unwrap().1.program.as_deref(), Some("Claude Code"));
+    assert_eq!(of(&["sign", "a.pdf", "--as", "  Claude \n Code "]).unwrap().1.program.as_deref(), Some("Claude Code"));
+    let (command, options) = of(&["run", "--team", "t", "--secret", "k", "--into", "TOKEN", "--as", "Release script", "--", "env"]).unwrap();
+    assert!(matches!(command, Command::Run { env_name: Some(name), .. } if name == "TOKEN"));
+    assert_eq!(options.program.as_deref(), Some("Release script"));
+    assert_eq!(of(&["status"]).unwrap().1.program, None);
+    for bad in [&["status", "--as", " "][..], &["status", "--as"], &["status", "--as", "a", "--as", "b"], &["status", "--into", "X"]] {
+        assert!(of(bad).is_err(), "{bad:?}");
+    }
+    assert!(program_name(&"x".repeat(40)).is_ok() && program_name(&"x".repeat(41)).is_err());
+}
+
+#[test]
+fn two_programs_never_share_a_key_or_a_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_of = |name: &str| program_home(dir.path(), name);
+    assert_eq!(home_of("Claude Code"), home_of("claude code"), "the Vault reads the two as one name");
+    assert_ne!(home_of("Claude Code"), home_of("Claude-Code"));
+    assert_ne!(home_of("../../etc"), dir.path().join("etc"));
+    assert_eq!(home_of("../../etc").parent(), Some(dir.path().join("programs").as_path()), "a name is never a way out of the folder");
+    let keys = [tool_agent_key(dir.path(), None, false).unwrap(), tool_agent_key(&home_of("Claude Code"), None, false).unwrap(), tool_agent_key(&home_of("Release script"), None, false).unwrap()];
+    assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
+}
+
+/// The Vault takes one key under one identity: a person with two has the
+/// tool connected under each.
+#[test]
+fn each_identity_has_a_key_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = |identity: Option<&str>, as_kept: bool| tool_agent_key(dir.path(), identity, as_kept).unwrap();
+    let (one, two) = (key(Some("uhCAkOne"), false), key(Some("uhCAkTwo"), false));
+    assert!(one != two && one != key(None, false) && one.starts_with("uhCAk") && one.len() == 53);
+    assert_eq!(one, key(Some("uhCAkOne"), false), "the same on the next run");
+    // A connection made before this keeps the key it was made with.
+    assert_eq!(key(Some("uhCAkOne"), true), key(None, false));
+    std::fs::write(Kept::path(dir.path()), r#"{"client_id":"c","links":{"uhCAkOne":"t"}}"#).unwrap();
+    assert_eq!(Kept::load(dir.path()).as_kept.as_deref(), Some("uhCAkOne"));
+    // One made since says so itself.
+    let mut kept = Kept::default();
+    kept.links.insert("uhCAkTwo".into(), "t".into());
+    kept.save(dir.path()).unwrap();
+    assert_eq!(Kept::load(dir.path()).as_kept, None);
+}
+
+/// The Vault knows who asks by the link token: a route this tool calls
+/// that is not sent it is refused for everyone.
+#[test]
+fn every_route_the_tool_asks_is_sent_its_token() {
+    use flowsta_vault_client::{VaultClient, VaultConfig};
+    let client = VaultClient::new(VaultConfig { origin: ORIGIN.into(), only_port: None, client_id: Some("c".into()) }).unwrap();
+    client.set_link_token(Some("tok".into()));
+    let mut routes: Vec<&str> = include_str!("main.rs")
+        .split('"')
+        .filter_map(|text| text.strip_prefix("{}").unwrap_or(text).split('?').next().filter(|path| path.starts_with('/')))
+        .filter(|path| path.len() > 1 && path.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b'/' | b'-')))
+        // Connecting makes the token, and the lookup is not the Vault's.
+        .filter(|path| *path != "/link-identity" && !path.starts_with("/api/"))
+        .collect();
+    routes.sort_unstable();
+    routes.dedup();
+    assert!(routes.len() >= 11 && routes.contains(&"/team-list") && routes.contains(&"/agreements/export"), "{routes:?}");
+    for route in routes {
+        let sent = client.get(&format!("http://127.0.0.1:27777{route}")).build().unwrap();
+        assert!(sent.url().query().is_some_and(|query| query.contains("link_token=tok")), "{route}");
+    }
+}
+
+#[test]
+fn an_ai_goes_by_what_it_calls_itself() {
+    let hello = |client: serde_json::Value| serde_json::json!({ "method": "initialize", "id": 1, "params": { "clientInfo": client } });
+    assert_eq!(crate::mcp::client_name(&hello(serde_json::json!({ "name": "claude-code", "version": "2" }))).as_deref(), Some("claude-code"));
+    assert_eq!(crate::mcp::client_name(&hello(serde_json::json!({ "name": "claude-code", "title": "Claude Code" }))).as_deref(), Some("Claude Code"));
+    // A name that cannot be used is never the person's own connection.
+    let long = "x".repeat(60);
+    for (client, name) in [
+        (serde_json::json!({}), crate::mcp::UNNAMED_AI),
+        (serde_json::json!({ "name": "  " }), crate::mcp::UNNAMED_AI),
+        (serde_json::json!({ "title": "", "name": "claude-code" }), "claude-code"),
+        (serde_json::json!({ "title": long }), &long[..40]),
+    ] {
+        assert_eq!(crate::mcp::client_name(&hello(client)).as_deref(), Some(name));
+    }
+    assert_eq!(crate::mcp::client_name(&serde_json::json!({ "method": "ping", "params": { "clientInfo": { "name": "x" } } })), None);
+}
+
+#[test]
+fn a_vault_from_before_two_is_not_asked_to_connect_a_program() {
+    assert!(knows_programs("2.0.0-beta.1") && knows_programs("10.1.0"));
+    assert!(!knows_programs("1.8.1") && !knows_programs("") && !knows_programs("x"));
 }

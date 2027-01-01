@@ -60,7 +60,7 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
   flowsta team role <who> --team TEAM (--give ROLE | --take ROLE)
                                       Give a member a role or take one away. You say yes in the Vault;
                                       where the team's agreement asks for more people, it waits for them
-  flowsta run --team TEAM --secret NAME [--as VARIABLE] [--env NAME=VALUE]... -- <program> [arguments...]
+  flowsta run --team TEAM --secret NAME [--into VARIABLE] [--env NAME=VALUE]... -- <program> [arguments...]
                                       Run a program with one of your team's secrets. You approve the exact
                                       command in the Vault, the Vault starts it here with the secret under
                                       VARIABLE (the secret's name in capitals when not given), and you get
@@ -71,11 +71,14 @@ The Vault holds the keys. Every signature is approved in the Vault's own window.
                                       Ask the Vault to take the value of one of your team's secrets. You type
                                       it in the Vault's own field; this tool is told that it was set and never
                                       sees it. TEXT is one line shown beside the field: where the value is found
-  flowsta mcp                         The agreement commands, and asking for a team secret, as tools an AI
+  flowsta mcp [--as NAME]             The agreement commands, and asking for a team secret, as tools an AI
                                       program can call (the Model Context Protocol, on standard input and
                                       output). No tool signs or sends, and none is given a secret's value
 
 Options for every command:
+  --as NAME         The program that uses this tool, such as \"Claude Code\". It connects to the Vault by
+                    itself the first time (you say yes there), apart from every other, and you can pause
+                    or remove it in the Vault, under Connections. FLOWSTA_AS does the same
   --json            Print the answer as JSON
   --vault-port N    Talk to the Vault on this port only
   --api URL         Where to look up signatures (default https://auth-api.flowsta.com)
@@ -113,15 +116,30 @@ pub struct Options {
     pub json: bool,
     pub vault_port: Option<u16>,
     pub api: String,
+    /// The program that uses the tool, by its own name: a connection of its own.
+    pub program: Option<String>,
+}
+
+/// The longest name the Vault takes.
+const PROGRAM_NAME_MAX: usize = 40;
+
+/// A program's name as it is sent: one line, no spaces around it.
+pub fn program_name(given: &str) -> Result<String, String> {
+    let name = given.split_whitespace().collect::<Vec<_>>().join(" ");
+    match name.chars().count() {
+        0 => Err("--as needs the program's name".into()),
+        n if n > PROGRAM_NAME_MAX => Err(format!("the program's name is {PROGRAM_NAME_MAX} characters at most")),
+        _ => Ok(name),
+    }
 }
 
 /// Read the arguments (without the program's name).
 pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
-    let mut options = Options { json: false, vault_port: None, api: DEFAULT_API.to_string() };
+    let mut options = Options { json: false, vault_port: None, api: DEFAULT_API.to_string(), program: None };
     let mut words: Vec<&str> = Vec::new();
     let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut flags: Vec<&str> = Vec::new();
-    const WITH_VALUE: [&str; 15] = ["--from", "--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed", "--team", "--secret", "--as", "--env", "--role", "--give", "--take"];
+    const WITH_VALUE: [&str; 16] = ["--into", "--from", "--vault-port", "--api", "--client-id", "--note", "--out", "--signer", "--needed", "--team", "--secret", "--as", "--env", "--role", "--give", "--take"];
     // Everything after a bare `--` is the program to run and its own arguments.
     let (args, program) = match args.iter().position(|a| a == "--") {
         Some(at) => (&args[..at], Some(args[at + 1..].to_vec())),
@@ -162,6 +180,9 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         }
         options.api = api.trim_end_matches('/').to_string();
     }
+    if let Some(name) = one(&named, "--as")? {
+        options.program = Some(program_name(&name)?);
+    }
     if flags.contains(&"--help") || flags.contains(&"-h") || words.first() == Some(&"help") {
         return Ok((Command::Help, options));
     }
@@ -171,7 +192,7 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
     // An option that belongs to another command is a mistake worth saying.
     let allow = |names: &[&str]| -> Result<(), String> {
         for name in named.keys().chain(flags.iter()) {
-            if !["--json", "--vault-port", "--api"].contains(name) && !names.contains(name) {
+            if !["--json", "--vault-port", "--api", "--as"].contains(name) && !names.contains(name) {
                 return Err(format!("{name} does not go with this command"));
             }
         }
@@ -224,13 +245,13 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         }
         ["secret", ..] => return Err("flowsta secret set NAME --team TEAM [--from TEXT]".into()),
         ["run", rest @ ..] => {
-            allow(&["--team", "--secret", "--as", "--env"])?;
+            allow(&["--team", "--secret", "--into", "--env"])?;
             let env = named.get("--env").map(|all| all.iter().map(|one| one.split_once('=').filter(|(name, _)| !name.is_empty()).map(|(name, value)| (name.to_string(), value.to_string())).ok_or(format!("--env takes NAME=VALUE, not {one}"))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
             none(rest)?;
             let team = one(&named, "--team")?.ok_or("which team? (--team)")?;
             let secret = one(&named, "--secret")?.ok_or("which secret? (--secret)")?;
             let program = program.clone().filter(|program| !program.is_empty() && !program[0].is_empty()).ok_or("which program? Put it after -- (flowsta run --team T --secret NAME -- ./deploy.sh)")?;
-            Command::Run { team, secret, env_name: one(&named, "--as")?, env, program }
+            Command::Run { team, secret, env_name: one(&named, "--into")?, env, program }
         }
         ["connect", rest @ ..] => {
             allow(&["--client-id"])?;
@@ -366,10 +387,33 @@ pub fn home(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
     base.map(|b| b.join("flowsta").join("cli")).ok_or_else(|| "no home folder to keep the tool's key in; set FLOWSTA_CLI_HOME".to_string())
 }
 
+/// A named program's own folder inside the tool's: its own key and its own
+/// connection, so that one program's yes is never another's.
+pub fn program_home(home: &Path, name: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    // The name to read, and its hash so that two names never share a folder.
+    let plain: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let hash = hex::encode(Sha256::digest(name.to_lowercase().as_bytes()));
+    home.join("programs").join(format!("{}-{}", plain.trim_matches('-'), &hash[..12]))
+}
+
+/// Whether this Vault can connect a program by name: from 2.0.
+pub fn knows_programs(version: &str) -> bool {
+    version.split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major >= 2)
+}
+
 /// Write a file only this account can read.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("no folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut folders = std::fs::DirBuilder::new();
+    folders.recursive(true);
+    #[cfg(unix)]
+    {
+        // Every folder made on the way too: a program's name is in its path.
+        use std::os::unix::fs::DirBuilderExt;
+        folders.mode(0o700);
+    }
+    folders.create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -413,9 +457,13 @@ pub fn agent_key(public: &[u8; 32]) -> String {
     format!("u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
 }
 
-/// The tool's key, made on first use and kept in its folder. It signs
-/// nothing a person relies on: it is how the Vault knows this program.
-pub fn tool_agent_key(home: &Path) -> Result<String, String> {
+/// The tool's key under one of the person's identities, made from the one
+/// kept in its folder (made on first use). It signs nothing a person relies
+/// on: it is how the Vault knows this program. The Vault takes one key under
+/// one identity only, so a person with several identities connects the tool
+/// under each with a key of its own. `as_kept`: the connection was made with
+/// the kept key itself, before there was one for each identity.
+pub fn tool_agent_key(home: &Path, identity: Option<&str>, as_kept: bool) -> Result<String, String> {
     let path = home.join("tool.key");
     let seed: [u8; 32] = match std::fs::read_to_string(&path) {
         Ok(text) => hex::decode(text.trim()).ok().and_then(|b| b.try_into().ok()).ok_or(format!("{} is not this tool's key; move it away and connect again", path.display()))?,
@@ -426,6 +474,13 @@ pub fn tool_agent_key(home: &Path) -> Result<String, String> {
             seed
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let seed: [u8; 32] = match identity.filter(|_| !as_kept) {
+        Some(identity) => {
+            use sha2::{Digest, Sha256};
+            Sha256::new().chain_update(seed).chain_update(b"flowsta-cli identity key v1:").chain_update(identity.as_bytes()).finalize().into()
+        }
+        None => seed,
     };
     Ok(agent_key(&ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes()))
 }
@@ -438,6 +493,8 @@ pub struct Kept {
     /// The link token the Vault gave, by the identity that gave it: a
     /// Vault with several identities has a connection under each.
     pub links: BTreeMap<String, String>,
+    /// The identity whose connection was made with the kept key itself.
+    pub as_kept: Option<String>,
 }
 
 impl Kept {
@@ -449,14 +506,18 @@ impl Kept {
         let Some(v) = std::fs::read_to_string(Kept::path(home)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
             return Kept::default();
         };
-        Kept {
-            client_id: v["client_id"].as_str().filter(|c| !c.is_empty()).map(String::from),
-            links: v["links"].as_object().map(|m| m.iter().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect()).unwrap_or_default(),
-        }
+        let links: BTreeMap<String, String> = v["links"].as_object().map(|m| m.iter().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect()).unwrap_or_default();
+        // A file from before there was a key for each identity says nothing
+        // of it: its one connection was made with the kept key.
+        let as_kept = match v.get("as_kept") {
+            Some(said) => said.as_str().map(String::from),
+            None => links.keys().next().cloned(),
+        };
+        Kept { client_id: v["client_id"].as_str().filter(|c| !c.is_empty()).map(String::from), links, as_kept }
     }
 
     pub fn save(&self, home: &Path) -> Result<(), String> {
-        let v = serde_json::json!({ "client_id": self.client_id, "links": self.links });
+        let v = serde_json::json!({ "client_id": self.client_id, "links": self.links, "as_kept": self.as_kept });
         write_private(&Kept::path(home), format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()).as_bytes())
     }
 }
