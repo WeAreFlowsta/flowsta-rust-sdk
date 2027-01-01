@@ -2401,9 +2401,10 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
             }
         }
         // A stage brings a whole set of rules with it, and a rule that
-        // ends changes one: an agreement states one or the other.
-        if later_written.is_some() && !life.is_empty() {
-            say(&mut problems, at, "is stated in an agreement that also has later stages. A stage brings a whole set of rules, and a rule's own life changes one: an agreement has one or the other.");
+        // ends changes one: an agreement states one or the other. Another
+        // look is asked of the whole agreement, and changes no rule.
+        if later_written.is_some() && life.iter().any(|(_, life)| life.ends.is_some()) {
+            say(&mut problems, at, "states a day a rule holds until, in an agreement that also has later stages. A stage brings a whole set of rules, and a rule's own day changes one: an agreement has one or the other.");
             life.clear();
         }
     }
