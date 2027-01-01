@@ -194,6 +194,13 @@ pub struct Space {
     pub network_seed: String,
     /// The space's key.
     pub key: [u8; 32],
+    /// The Vault has had the time to hear what the team did while this device
+    /// was off, and hears it now. While this is `false` the team may have
+    /// moved on from this space already, so what your app finds in it can be
+    /// from someone who was removed. Before your app writes down what it held
+    /// while the space was the team's, wait until this is `true`. Always
+    /// `false` from a Vault that does not say.
+    pub caught_up: bool,
 }
 
 // Never printed.
@@ -203,7 +210,10 @@ impl std::fmt::Debug for Space {
     }
 }
 
-async fn ask_space(vault: &VaultClient, team: &str) -> Result<Space, TeamsError> {
+/// As [`space`], and never with a question to the person: an error where they
+/// have not let the app see their teams. For what your app does by itself, with
+/// nobody looking.
+pub async fn space_unasked(vault: &VaultClient, team: &str) -> Result<Space, TeamsError> {
     use base64::Engine;
     let url = format!("{}/team-space", vault.base_url().await);
     let resp = vault.post(&url, serde_json::json!({ "team": team })).timeout(Duration::from_secs(30)).send().await.map_err(|_| TeamsError::VaultNotFound)?;
@@ -223,6 +233,7 @@ async fn ask_space(vault: &VaultClient, team: &str) -> Result<Space, TeamsError>
             space: body["space"].as_str().unwrap_or("").to_string(),
             network_seed: seed.to_string(),
             key,
+            caught_up: body["caught_up"] == true,
         }),
         _ => Err(TeamsError::Other("the Vault's answer held no space".into())),
     }
@@ -244,7 +255,7 @@ pub async fn space(vault: &VaultClient, team: &str) -> Result<Space, TeamsError>
         }
         teams(vault).await?;
     }
-    ask_space(vault, team).await
+    space_unasked(vault, team).await
 }
 
 /// The kind of member someone is in a team.
@@ -512,15 +523,19 @@ mod tests {
             if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                 return (403, json!({ "error": "teams_not_allowed" }));
             }
-            (200, json!({ "team": "uhCkkTeam", "app": "polls", "generation": 2, "space": "one", "network_seed": "ab".repeat(32), "key": key }))
+            (200, json!({ "team": "uhCkkTeam", "app": "polls", "generation": 2, "space": "one", "network_seed": "ab".repeat(32), "key": key, "caught_up": true }))
         });
         let client = client_for(&vault);
         client.set_link_token(Some("tok-1".into()));
+        // With nobody looking the person is asked nothing.
+        assert!(matches!(space_unasked(&client, "uhCkkTeam").await, Err(TeamsError::Denied)));
+        assert_eq!(vault.seen_on("/teams").len(), 0);
+        asked.store(0, std::sync::atomic::Ordering::SeqCst);
         let got = space(&client, "uhCkkTeam").await.unwrap();
         assert_eq!((got.team.as_str(), got.app.as_str(), got.generation, got.network_seed.as_str(), got.key), ("uhCkkTeam", "polls", 2, "ab".repeat(32).as_str(), [7u8; 32]));
-        assert_eq!(got.space, "one");
+        assert_eq!((got.space.as_str(), got.caught_up), ("one", true));
         assert!(!format!("{got:?}").contains("abab"), "never printed");
-        assert_eq!((vault.seen_on("/teams").len(), vault.seen_on("/team-space").len()), (1, 2));
+        assert_eq!((vault.seen_on("/teams").len(), vault.seen_on("/team-space").len()), (1, 3));
         // A POST says which app it is from in its body.
         let seen = &vault.seen_on("/team-space")[0];
         assert_eq!((seen.method.as_str(), &seen.body["team"], &seen.body["client_id"], &seen.body["link_token"]), ("POST", &json!("uhCkkTeam"), &json!("flowsta_app_1"), &json!("tok-1")));
