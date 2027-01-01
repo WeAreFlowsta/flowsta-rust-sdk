@@ -104,6 +104,10 @@ pub fn format_text() -> String {
     )
 }
 
+/// What an AI program that does not say its name is connected under: never
+/// the tool's own connection, which is the person's.
+pub const UNNAMED_AI: &str = "An AI program";
+
 /// What the AI program calls itself when it starts talking: the name it is
 /// connected under when none was given with `--as`.
 pub fn client_name(message: &Value) -> Option<String> {
@@ -111,7 +115,11 @@ pub fn client_name(message: &Value) -> Option<String> {
         return None;
     }
     let client = &message["params"]["clientInfo"];
-    client["title"].as_str().or(client["name"].as_str()).and_then(|name| crate::program_name(name).ok())
+    let usable = |name: &Value| {
+        let name: String = name.as_str()?.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(crate::PROGRAM_NAME_MAX).collect();
+        crate::program_name(&name).ok()
+    };
+    Some(usable(&client["title"]).or_else(|| usable(&client["name"])).unwrap_or_else(|| UNNAMED_AI.to_string()))
 }
 
 /// Reads one message and says what to do with it.

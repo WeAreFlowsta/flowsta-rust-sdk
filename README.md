@@ -464,7 +464,8 @@ its own: what the person allows it is allowed to no other program, and they
 can pause or remove it in the Vault, under Connections. It asks to connect
 again when it runs from another place, and its connection ends after 90 days
 without use. `flowsta mcp` without `--as` goes by the name the AI program
-gives itself. The name is the program's own claim: a hostile program on the
+gives itself, and by "An AI program" when it gives none. A person with several
+identities connects it under each. The name is the program's own claim: a hostile program on the
 same account can give another's name, so what protects the person is that the
 Vault shows them each thing it asks for. Flowsta Vault 2.0 and later.
 

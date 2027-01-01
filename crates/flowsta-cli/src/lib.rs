@@ -405,7 +405,15 @@ pub fn knows_programs(version: &str) -> bool {
 /// Write a file only this account can read.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("no folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut folders = std::fs::DirBuilder::new();
+    folders.recursive(true);
+    #[cfg(unix)]
+    {
+        // Every folder made on the way too: a program's name is in its path.
+        use std::os::unix::fs::DirBuilderExt;
+        folders.mode(0o700);
+    }
+    folders.create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -449,9 +457,13 @@ pub fn agent_key(public: &[u8; 32]) -> String {
     format!("u{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
 }
 
-/// The tool's key, made on first use and kept in its folder. It signs
-/// nothing a person relies on: it is how the Vault knows this program.
-pub fn tool_agent_key(home: &Path) -> Result<String, String> {
+/// The tool's key under one of the person's identities, made from the one
+/// kept in its folder (made on first use). It signs nothing a person relies
+/// on: it is how the Vault knows this program. The Vault takes one key under
+/// one identity only, so a person with several identities connects the tool
+/// under each with a key of its own. `as_kept`: the connection was made with
+/// the kept key itself, before there was one for each identity.
+pub fn tool_agent_key(home: &Path, identity: Option<&str>, as_kept: bool) -> Result<String, String> {
     let path = home.join("tool.key");
     let seed: [u8; 32] = match std::fs::read_to_string(&path) {
         Ok(text) => hex::decode(text.trim()).ok().and_then(|b| b.try_into().ok()).ok_or(format!("{} is not this tool's key; move it away and connect again", path.display()))?,
@@ -462,6 +474,13 @@ pub fn tool_agent_key(home: &Path) -> Result<String, String> {
             seed
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let seed: [u8; 32] = match identity.filter(|_| !as_kept) {
+        Some(identity) => {
+            use sha2::{Digest, Sha256};
+            Sha256::new().chain_update(seed).chain_update(b"flowsta-cli identity key v1:").chain_update(identity.as_bytes()).finalize().into()
+        }
+        None => seed,
     };
     Ok(agent_key(&ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes()))
 }
@@ -474,6 +493,8 @@ pub struct Kept {
     /// The link token the Vault gave, by the identity that gave it: a
     /// Vault with several identities has a connection under each.
     pub links: BTreeMap<String, String>,
+    /// The identity whose connection was made with the kept key itself.
+    pub as_kept: Option<String>,
 }
 
 impl Kept {
@@ -485,14 +506,18 @@ impl Kept {
         let Some(v) = std::fs::read_to_string(Kept::path(home)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
             return Kept::default();
         };
-        Kept {
-            client_id: v["client_id"].as_str().filter(|c| !c.is_empty()).map(String::from),
-            links: v["links"].as_object().map(|m| m.iter().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect()).unwrap_or_default(),
-        }
+        let links: BTreeMap<String, String> = v["links"].as_object().map(|m| m.iter().filter_map(|(k, t)| Some((k.clone(), t.as_str()?.to_string()))).collect()).unwrap_or_default();
+        // A file from before there was a key for each identity says nothing
+        // of it: its one connection was made with the kept key.
+        let as_kept = match v.get("as_kept") {
+            Some(said) => said.as_str().map(String::from),
+            None => links.keys().next().cloned(),
+        };
+        Kept { client_id: v["client_id"].as_str().filter(|c| !c.is_empty()).map(String::from), links, as_kept }
     }
 
     pub fn save(&self, home: &Path) -> Result<(), String> {
-        let v = serde_json::json!({ "client_id": self.client_id, "links": self.links });
+        let v = serde_json::json!({ "client_id": self.client_id, "links": self.links, "as_kept": self.as_kept });
         write_private(&Kept::path(home), format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()).as_bytes())
     }
 }

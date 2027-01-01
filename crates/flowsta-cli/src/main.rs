@@ -207,7 +207,7 @@ const NO_SUCH_REQUEST: &str = "No such request. Its answer was read more than a 
 /// How long `flowsta sign` itself waits before it leaves the request in the Vault.
 const SIGN_WAIT: Duration = Duration::from_secs(10 * 60);
 const DECLINED: &str = "Declined in Flowsta Vault. Nothing was signed.";
-const NOT_CONNECTED: &str = "This tool is not connected to your Vault yet. Run: flowsta connect";
+const NOT_CONNECTED: &str = "Not connected to your Vault, or not any more. Run: flowsta connect (with the same --as, where a program has a name of its own).";
 
 async fn open(options: &Options, client_id_given: Option<&str>) -> Result<Session, Failed> {
     let base = home(&env)?;
@@ -220,7 +220,6 @@ async fn open(options: &Options, client_id_given: Option<&str>) -> Result<Sessio
     if let Some(id) = client_id(client_id_given, &kept, &env) {
         kept.client_id = Some(id);
     }
-    let tool = tool_agent_key(&home)?;
     let vault = VaultClient::new(VaultConfig { origin: ORIGIN.to_string(), only_port: options.vault_port, client_id: kept.client_id.clone() })?;
     let probe = vault.find(Duration::from_secs(3)).await.ok_or(NO_VAULT)?;
     // Who the Vault is, asked as a stranger first: the link token belongs
@@ -230,6 +229,7 @@ async fn open(options: &Options, client_id_given: Option<&str>) -> Result<Sessio
         Err(_) => return Err(NO_VAULT.into()),
     };
     let identity = plain["active_identity"].as_str().or(plain["agent_pub_key"].as_str()).map(String::from);
+    let tool = tool_agent_key(&home, identity.as_deref(), identity.is_some() && kept.as_kept == identity)?;
     let mut status = plain;
     let (mut connected, mut paused) = (false, false);
     if let Some(token) = identity.as_ref().and_then(|i| kept.links.get(i)) {
@@ -366,6 +366,9 @@ async fn mcp(mut options: Options) {
                 // given no name goes by what it calls itself.
                 if options.program.is_none() {
                     options.program = client_name(&message);
+                }
+                if options.program.is_none() && message["method"].as_str() == Some("tools/call") {
+                    options.program = Some(UNNAMED_AI.to_string());
                 }
                 match step(&message) {
                     Step::Nothing => None,
