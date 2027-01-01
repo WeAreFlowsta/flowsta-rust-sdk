@@ -382,8 +382,9 @@ pub enum Could {
     /// answer for both.
     No,
     /// The Vault has not read that point of the team's history yet. Hide
-    /// nothing without a word, and ask again once [`Answers::point`] is
-    /// another one.
+    /// nothing without a word. Ask again once [`Answers::point`] is another
+    /// one, and a day later as well: what was missing can arrive without
+    /// moving it.
     NotKnown,
 }
 
@@ -411,8 +412,13 @@ pub struct Answers {
 /// - Give every limit there is in [`Made::not_before`]. Without its poll's
 ///   point, someone who lost the right to vote can name an older one.
 /// - Refuse a record dated before the one it is about.
-/// - An answer can change while two changes made to a team at one moment
-///   are not settled. Ask again once [`Answers::point`] is another.
+/// - The answers belong to [`Answers::point`]. A change that reaches this
+///   device later can turn one, so keep them with their point and ask again
+///   once [`check`] gives another.
+/// - Where [`Checked::generation`] is another than the space you hold, ask
+///   for the [`space`] again before you write.
+/// - An app that asks about many points can narrow down when a change in the
+///   team was made. Keep what you learn to what you show.
 ///
 /// Answered for a team your app holds a space of on this device, also once
 /// the team has ended or the person is no longer in it, until your app
