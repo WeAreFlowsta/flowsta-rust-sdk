@@ -3416,11 +3416,13 @@ fn a_stage_keeps_the_order_of_the_page_and_what_each_role_is_there_for() {
     document["blocks"][1]["custom"]["about"] = json!({ "owner": "Runs the team" });
     document["blocks"][1]["custom"]["is"] = json!("club");
     document["blocks"][2]["custom"]["later"] = json!([stage("registered", by_an_owner(), with_a_say())]);
+    document["blocks"][2]["custom"]["life"] = json!({ "agreement": { "another_look": { "from": "every_person", "needed": 2 } } });
     let state = found(&document, &signed(&document, &[&SAM, &DANA]), &NoRecords).expect("the team is founded");
     let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
     assert_eq!((&registered.rules.page, &registered.rules.about), (&state.rules.page, &state.rules.about));
     assert_eq!((state.rules.page.len(), state.rules.about.len()), (3, 1));
     assert_eq!(registered.rules.is_a.as_deref(), Some("club"), "and what the team calls itself");
+    assert!(registered.rules.another_look().is_some() && registered.rules.another_look() == state.rules.another_look(), "people can still ask for another look");
     // They are written once, for the whole agreement: what is written reads back the same.
     let mut again = document.clone();
     let mut blocks = vec![document["blocks"][0].clone()];
@@ -3429,6 +3431,7 @@ fn a_stage_keeps_the_order_of_the_page_and_what_each_role_is_there_for() {
     let read = rules(&again).expect("what is written reads").0;
     assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"].get("page").is_none());
     assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"].get("is").is_none() && read.later[0].then.is_a.as_deref() == Some("club"));
+    assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][1]["custom"].get("life").is_none() && read.later[0].then.life == state.rules.later[0].then.life);
     assert_eq!((&read.page, &read.about, &read.later[0].then.page, &read.later[0].then.about), (&state.rules.page, &state.rules.about, &state.rules.page, &state.rules.about));
 }
 

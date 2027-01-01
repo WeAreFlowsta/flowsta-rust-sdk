@@ -2635,8 +2635,6 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 say(&mut problems, format!("{at}[{n}]"), format!("has a role called {before}, which is what this version says another role was called."));
                             } else if !stage.then.was.is_empty() {
                                 say(&mut problems, format!("{at}[{n}]"), "calls a role by another name (roles.custom.was). A stage keeps the names of the agreement it is in.");
-                            } else if !stage.then.life.is_empty() {
-                                say(&mut problems, format!("{at}[{n}]"), "states a life for a rule (who_may.custom.life). A stage brings a whole set of rules and states none.");
                             } else {
                                 rules.later.push(stage);
                             }
@@ -2758,6 +2756,11 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     }
     let (mut then, _) = rules(&then).map_err(|problems| format!("does not read as a team's rules: {}", problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")))?;
     then.hash = base.hash.clone();
+    if !then.life.is_empty() {
+        return Err("states a life for a rule (who_may.custom.life). A stage brings a whole set of rules and states none.".into());
+    }
+    // Another look is asked of the whole agreement, whatever stage of it is in force.
+    then.life = base.life.iter().filter(|(_, life)| life.another_look.is_some()).map(|(rule, life)| (rule.clone(), Life { ends: None, another_look: life.another_look.clone() })).collect();
     // Said once, for the whole agreement, they hold under every stage of it.
     then.page = base.page.clone();
     then.about = base.about.clone();
@@ -3117,7 +3120,7 @@ impl Rules {
                         When::People(count) => serde_json::json!({ "people": count }),
                         When::Confirmed { by, needed } => serde_json::json!({ "confirmed_by": who_value(by), "needed": needed_value(*needed) }),
                     };
-                    let mut blocks = Rules { page: Vec::new(), about: Vec::new(), is_a: stage.then.is_a.clone().filter(|is| Some(is) != self.is_a.as_ref()), ..stage.then.clone() }.blocks(text);
+                    let mut blocks = Rules { page: Vec::new(), about: Vec::new(), life: Vec::new(), is_a: stage.then.is_a.clone().filter(|is| Some(is) != self.is_a.as_ref()), ..stage.then.clone() }.blocks(text);
                     blocks.extend(stage.words.iter().map(|words| {
                         let mut clause = serde_json::json!({ "block": "clause", "text": words.text });
                         if let Some(heading) = &words.heading {
