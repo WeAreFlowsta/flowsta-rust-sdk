@@ -58,8 +58,6 @@
 //! # fn load() -> Holders { Holders::default() }
 //! # fn save(_: &Holders) {}
 //!
-//! // Noted with `Holders::given` each time `teams::space` gave one.
-//! let mut holders = load();
 //! let mut said = Said::default();
 //! for team in leaving::left(vault, identity, &said).await? {
 //!     if matches!(team.what, Do::Copy | Do::CopyAndRemove) {
@@ -71,6 +69,10 @@
 //! }
 //! // Asked again right before anything is removed.
 //! for team in leaving::left(vault, identity, &said).await? {
+//!     // Noted with `Holders::given` each time `teams::space` gave one.
+//!     // Load, strike and save with nothing in between: another part of
+//!     // your app may note one meanwhile.
+//!     let mut holders = load();
 //!     // Those no other identity needs. Empty while nothing is to go.
 //!     let free = holders.strike(&team);
 //!     save(&holders);
@@ -136,8 +138,11 @@ impl Left {
     }
 }
 
-/// Which of the person's identities your app was given each space for. Keep
-/// it with your app's data: it reads and writes as JSON.
+/// Which of the person's identities your app was given each space for. It
+/// reads and writes as JSON. Keep one for all identities, beside the
+/// networks themselves, and load, change and save it with nothing in
+/// between. If it can't be read, remove nothing: a space that nobody is
+/// noted for counts as needed by nobody.
 ///
 /// Two identities of one person can be in the same team, and its space has
 /// one name for both. The space goes only once each of them was told to
