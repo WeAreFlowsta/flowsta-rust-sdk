@@ -11,19 +11,23 @@
 //! A server that does not hold a team's history is shown it in a
 //! [`ShownTeam`] file, and asks what named people may do in its app
 //! ([`ShownTeam::check`]). It keeps what the answer says it then knows
-//! ([`Known`]), and gives that with the next question: a history that
-//! leaves it out is refused, so someone who was removed cannot show the
-//! team as it was before.
+//! ([`Known`]), and gives that with the next question. Where what is shown
+//! parts from what was known, nobody has more for it, and whoever it put
+//! out is out: so someone who was removed cannot show the team as it was
+//! before.
 //!
 //! A history names everyone in the team. A server that is shown one is
 //! asked to keep nothing of it but the answer.
 //!
 //! What stays so, for whoever builds on it:
 //!
-//! - **More people win.** Someone removed by one person's signature, with
-//!   two friends still in the team, can show a server a line in which they
-//!   were not, until the others' Vaults have noted the removal. In the
-//!   team itself the same count decides.
+//! - **More people settle it.** Where two lines of a team's changes part,
+//!   the one more people have moved on to since is taken. Someone removed
+//!   by one person's signature, with two friends still in the team, can
+//!   have a server take a line in which they were not, until others'
+//!   Vaults have noted the removal and a server was shown that.
+//! - **Someone who may remove people alone** can show a server that they
+//!   did, and not the team. See [`Known`].
 //! - **The list of nodes keeps nodes that were retired** ([`Holders`]). A
 //!   change that rests on a retired node's word on a time is otherwise
 //!   read as not proven, and every change after it with it.
@@ -35,11 +39,13 @@
 //!   says which were removed ([`flowsta_certificates::Records`]).
 
 mod history;
+mod known;
 mod shown;
 #[cfg(test)]
 mod tests;
 pub mod times;
 
 pub use history::{head_about, proposal_about, Chain, History};
-pub use shown::{mark, Answer, Known, Person, Question, Refused, ShownTeam, ENTRIES_MAX, FILE, HEADS_MAX, TEXT_MAX, TIMED_MAX, WHO_MAX};
+pub use known::{mark, Kept, Known, May, Stands, FREELY, KEPT_MAX, OUT, ROLE, YES};
+pub use shown::{Answer, Person, Question, Refused, ShownTeam, ENTRIES_MAX, FILE, HEADS_MAX, TEXT_MAX, TIMED_MAX, WHO_MAX};
 pub use times::{Holders, Timed, Times};

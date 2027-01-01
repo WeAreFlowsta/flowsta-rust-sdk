@@ -419,13 +419,17 @@ about:
 use flowsta_team_history::{Question, ShownTeam};
 
 let shown = ShownTeam::from_text(&text)?;
-let answer = shown.check(&Question { team, who: &[signed_in], app: "my-app", known, holders, now }, &records)?;
+let answer = shown.check(&Question { team, by: signed_in, who: &[signed_in], app: "my-app", known, holders, now }, &records)?;
 answer.people[0].can;   // the app's powers they may use now
 answer.known;           // keep this, and give it with the next question
 ```
 
-- `known` is the newest change the server was told of. A history without it is
-  refused, so someone who was removed cannot show the team as it was before.
+- `known` is what the server was told of the team in this app. Someone who was
+  removed cannot show the team as it was before: where what is shown parts from
+  what was known, nobody has more for it, and whoever either put out is out,
+  until more people have moved on to one of the two.
+- Store an answer's `known` only where the one you asked with is still what is
+  stored, and ask again otherwise. Keep nodes that were retired in `holders`.
 - A history names everyone in the team. Keep the answer, and nothing of the
   file.
 - Ask only about the person who is signed in, and about people you already

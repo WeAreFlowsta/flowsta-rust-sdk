@@ -17,6 +17,7 @@ const checker = await loadTeamChecker(bytes);
 const ask = (shown, who, known = null) =>
   checker.check(shown, {
     team: given.team,
+    by: ada,
     who,
     app: "flowsta-dev",
     now: given.now,
@@ -29,13 +30,19 @@ assert.equal(before.title, "Tool Co");
 assert.equal(before.people[0].in_team, true);
 assert.equal(before.people[0].can.length, 2);
 
-// Kim was removed: refused with the team as it was, and out as it is.
+// Kim was removed: out as it is, and out with the team as it was.
 const after = ask(given.after, [ada, kim], before.known);
 assert.deepEqual(
   after.people.map((one) => one.in_team),
   [true, false],
 );
-assert.equal(ask(given.before, [kim], after.known).refused, "older");
+assert.equal(after.stands, "newest");
+const older = ask(given.before, [ada, kim], after.known);
+assert.equal(older.stands, "older");
+assert.deepEqual(
+  older.people.map((one) => one.in_team),
+  [true, false],
+);
 
 assert.equal(ask("not json", [ada]).refused, "not_a_team");
 assert.equal(
@@ -48,7 +55,7 @@ assert.notEqual(ask(other, [ada]).ok, true, "a changed agreement is no team");
 
 // A year of a team, within what a server waits for.
 const { year } = given;
-const asked = { team: year.team, who: year.people, app: "flowsta-dev", now: given.now };
+const asked = { team: year.team, by: year.people[0], who: year.people, app: "flowsta-dev", now: given.now };
 const began = performance.now();
 const whole = checker.check(year.shown, { ...asked, known: null });
 const took = Math.round(performance.now() - began);

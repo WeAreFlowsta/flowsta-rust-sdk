@@ -13,13 +13,15 @@
 //! The question is JSON:
 //!
 //! ```json
-//! { "team": "...", "who": ["did:flowsta:..."], "app": "my-app", "now": 1799226000000,
+//! { "team": "...", "by": "did:flowsta:...", "who": ["did:flowsta:..."], "app": "my-app", "now": 1799226000000,
 //!   "known": null,
 //!   "holders": { "need": 2, "keys": ["uhCAk...", "uhCAk..."] } }
 //! ```
 //!
-//! `known` is the answer's own from the time before, whole and unchanged,
-//! and `null` the first time. It is never left out: a store that was asked
+//! `by` is whoever shows the team: the identity the server knows they are.
+//!
+//! `known` is the answer's own from the time before, for the same team and
+//! the same app, whole and unchanged, and `null` the first time. It is never left out: a store that was asked
 //! and did not answer is not a team that was never shown, and with `null`
 //! an old history is accepted. Store an answer's `known` only where the one
 //! the question was asked with is still what is stored, so that two
@@ -29,7 +31,12 @@
 //! whose signature the caller has checked, with the nodes that were retired
 //! kept in it; without it a change that rests on a time waits.
 //!
-//! In the answer, `can` is what a person may do for as long as the team
+//! In the answer, `stands` is `newest`, `older` (the server knows of changes
+//! after this: the Vault reads its team again and shows it again) or
+//! `parted` (the server was told of another change at a point where this
+//! has its own, and it is not settled which goes on). The people are
+//! answered for in all three. Keep `title`, `ended` and `number` only where
+//! it is `newest`. `can` is what a person may do for as long as the team
 //! stays as it is, and `can_until` what they may do until a moment. A server
 //! that keeps an answer for a while stops at that moment, and at `until`.
 //!
@@ -46,14 +53,14 @@ fn exact(moment: u64) -> u64 {
 }
 
 /// Asks `shown` the `question`, both as JSON text. Answers
-/// `{ ok: true, team, title, ended, number, known, people }`, or
+/// `{ ok: true, team, title, ended, number, stands, known, people }`, or
 /// `{ ok: false, refused, says }` with `refused` one of `bad_question`,
-/// `not_a_team`, `another_team`, `older` and `disputed`.
+/// `not_a_team` and `another_team`.
 pub fn check(shown: &str, question: &str) -> Value {
     let bad = |says: &str| json!({ "ok": false, "refused": "bad_question", "says": says });
     let Ok(asked) = serde_json::from_str::<Value>(question) else { return bad("The question is not JSON.") };
     let text = |key: &str| asked.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
-    let (Some(team), Some(app), Some(now)) = (text("team"), text("app"), asked.get("now").and_then(Value::as_u64)) else { return bad("The question names a team, an app and the time.") };
+    let (Some(team), Some(by), Some(app), Some(now)) = (text("team"), text("by"), text("app"), asked.get("now").and_then(Value::as_u64)) else { return bad("The question names a team, who shows it, an app and the time.") };
     let Some(who) = asked.get("who").and_then(Value::as_array).and_then(|who| who.iter().map(|did| did.as_str().map(str::to_string)).collect::<Option<Vec<String>>>()) else { return bad("The question names who it is about.") };
     // What is given and does not read is an error, never taken as left
     // out: without `known`, an old history would be accepted.
@@ -75,15 +82,16 @@ pub fn check(shown: &str, question: &str) -> Value {
         Ok(shown) => shown,
         Err(why) => return refused(why),
     };
-    match shown.check(&Question { team, who: &who, app, known: known.as_ref(), holders: holders.as_ref(), now }, &NoRecords) {
+    match shown.check(&Question { team, by, who: &who, app, known: known.as_ref(), holders: holders.as_ref(), now }, &NoRecords) {
         Ok(answer) => json!({
             "ok": true,
             "team": answer.team,
             "title": answer.title,
             "ended": answer.ended,
-            "number": answer.known.number(),
+            "number": answer.number,
+            "stands": answer.stands.code(),
             "known": answer.known.to_value(),
-            "people": answer.people.iter().map(|person| json!({ "did": person.did, "in_team": person.in_team, "away": person.away, "by_link": person.by_link, "roles": person.roles, "can": person.can, "can_until": person.can_until.iter().map(|(power, until)| json!({ "power": power, "until": exact(*until) })).collect::<Vec<_>>(), "ask": person.ask, "until": person.until.map(exact) })).collect::<Vec<_>>(),
+            "people": answer.people.iter().map(|person| json!({ "did": person.did, "in_team": person.in_team, "away": person.away, "by_link": person.by_link, "can": person.can, "can_until": person.can_until.iter().map(|(power, until)| json!({ "power": power, "until": exact(*until) })).collect::<Vec<_>>(), "ask": person.ask, "until": person.until.map(exact) })).collect::<Vec<_>>(),
         }),
         Err(why) => refused(why),
     }
@@ -128,16 +136,16 @@ mod tests {
 
     #[test]
     fn a_question_that_does_not_read_is_never_answered() {
-        let good = json!({ "team": "t", "app": "a", "now": 5, "who": [], "known": null });
+        let good = json!({ "team": "t", "by": "b", "app": "a", "now": 5, "who": [], "known": null });
         let with = |key: &str, value: Value| {
             let mut changed = good.clone();
             changed[key] = value;
             changed.to_string()
         };
-        for wrong in ["".to_string(), "{}".into(), with("team", json!("")), with("app", json!(1)), with("now", json!("5")), with("who", json!([1])), with("known", json!({})), with("known", json!("x")), with("known", json!({ "line": ["h"], "stood": {}, "out": {}, "took": 0 })), with("known", json!({ "line": [], "stood": {}, "out": {}, "took": 1 })), json!({ "team": "t", "app": "a", "now": 5, "who": [] }).to_string(), with("holders", json!({}))] {
+        for wrong in ["".to_string(), "{}".into(), with("team", json!("")), with("app", json!(1)), with("now", json!("5")), with("who", json!([1])), with("known", json!({})), with("known", json!("x")), with("known", json!({ "kept": [] })), with("known", json!({ "kept": [{ "line": ["h"], "told": 1, "stood": {}, "took": {}, "may": {} }] })), json!({ "team": "t", "by": "b", "app": "a", "now": 5, "who": [] }).to_string(), json!({ "team": "t", "app": "a", "now": 5, "who": [], "known": null }).to_string(), with("holders", json!({}))] {
             assert_eq!(check("{}", &wrong)["refused"], "bad_question", "{wrong}");
         }
-        for fine in [good.to_string(), with("known", json!({ "line": [], "stood": {}, "out": {}, "took": 0 })), with("holders", Value::Null)] {
+        for fine in [good.to_string(), with("known", json!({ "kept": [{ "line": [], "told": 1, "stood": {}, "took": {}, "may": {} }] })), with("holders", Value::Null)] {
             assert_eq!(check("{}", &fine)["refused"], "not_a_team");
         }
     }
