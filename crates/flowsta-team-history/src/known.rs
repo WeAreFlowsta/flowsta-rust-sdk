@@ -54,10 +54,12 @@ const TOGETHER: &str = "together";
 /// - The line told of first decides who is heard. What someone shows who
 ///   joined only in another line is not kept until someone who is in by
 ///   the first shows it. Only a removal is: one signed by people who are
-///   in by all that is known, and who could have made it where the two
-///   lines part. A former member who is the first to show a team to a
-///   server can so stay in there. Where nobody from the point the lines
-///   part is left in the team, only forgetting what was known settles it.
+///   in by all that is known, who could have made it where the two lines
+///   part, and one of whom placed it there or noted what came after. What
+///   the first line gave anyone since the two parted waits as well. A
+///   former member who is the first to show a team to a server can so stay
+///   in there. Where nobody from the point the lines part is left in the
+///   team, only forgetting what was known settles it.
 /// - Someone who may no longer add people or give roles by a new version
 ///   of the agreement, and keeps what they can do in the app, can still do
 ///   so in the first line until it is settled.
@@ -111,6 +113,8 @@ pub const PUT_OUT: &str = "put out";
 /// In [`Kept::took`]: a role they held, whatever it could do here, or a
 /// power their role had, by another version of the agreement.
 pub const ROLE: &str = "role";
+/// In [`Kept::took`], of a team too large to keep all of: a power, whichever.
+pub const SOME_POWER: &str = "some power";
 /// In [`Kept::took`]: a role taken by someone else than themselves.
 pub const PUT_DOWN: &str = "put down";
 /// In [`Kept::took`] and [`Kept::gave`]: being in the team as someone
@@ -189,6 +193,10 @@ impl May {
             return None;
         }
         let mut may = self.clone();
+        // Which one is not known any more, so none counts.
+        if gone(SOME_POWER) {
+            may = May { can: BTreeSet::new(), ask: BTreeSet::new(), yes: BTreeMap::new(), ..may };
+        }
         may.can.retain(|power| !gone(power));
         may.ask.retain(|power| !gone(power));
         let asks: Vec<String> = may.can.iter().filter(|power| gone(&format!("{FREELY}{power}"))).cloned().collect();
@@ -232,13 +240,16 @@ impl Kept {
     }
 
     /// With less in it, for a team too large to keep all of: of what it
-    /// took, who is in and who has a say; and whoever it gave anything is
-    /// as if they were new in it.
+    /// took, who is in and who has a say, and whether any power went; and
+    /// whoever it gave anything is as if they were new in it.
     fn leaner(&mut self) {
+        let stays = |what: &str| [OUT, PUT_OUT, PUT_DOWN, ROLE, CHOSEN, SOME_POWER].contains(&what);
         for took in self.took.values_mut() {
-            took.retain(|what, _| [OUT, PUT_OUT, PUT_DOWN, ROLE, CHOSEN].contains(&what.as_str()));
+            if let Some(newest) = took.iter().filter(|(what, _)| !stays(what)).map(|(_, number)| *number).max() {
+                later(took, SOME_POWER.into(), newest);
+            }
+            took.retain(|what, _| stays(what));
         }
-        self.took.retain(|_, took| !took.is_empty());
         for gave in self.gave.values_mut() {
             if let Some(newest) = gave.values().copied().max() {
                 *gave = BTreeMap::from([(OUT.to_string(), newest)]);
@@ -334,17 +345,28 @@ impl Known {
     }
 
     /// This in at most `most` bytes as text. What is beside the first line
-    /// gives way first, and then how much is known of when each thing in
-    /// the first was given. `None` where the team itself has more in it.
+    /// gives way first, then whoever is in that alone, and then how much is
+    /// known of when each thing in the first was given. `None` where the
+    /// team itself has more in it.
     pub(crate) fn within(mut self, most: usize) -> Option<Known> {
-        let fits = |known: &Known| known.to_value().to_string().len() <= most;
-        for from in [1, 0] {
-            if fits(&self) {
+        for step in 0..=3 {
+            if self.to_value().to_string().len() <= most {
                 return Some(self);
             }
-            self.kept.iter_mut().skip(from).for_each(Kept::leaner);
+            let (first, others) = self.kept.split_first_mut()?;
+            match step {
+                0 => others.iter_mut().for_each(Kept::leaner),
+                1 => {
+                    for other in others {
+                        other.took.retain(|who, _| first.may.contains_key(who) || first.took.contains_key(who));
+                        other.stood.retain(|who, _| first.may.contains_key(who) || first.took.contains_key(who));
+                    }
+                }
+                2 => first.leaner(),
+                _ => {}
+            }
         }
-        fits(&self).then_some(self)
+        None
     }
 
     /// Where the first line parts from one beside it that put out someone
@@ -630,7 +652,8 @@ impl Line {
     /// kept beside the first: whoever was put out cannot hold the team up.
     /// While what the first gives waits, only they go on with the first too.
     /// A removal is heard from anyone, if those who signed it are in by all
-    /// that is known and could have made it where the lines part.
+    /// that is known, could have made it where the lines part, and one of
+    /// them stands behind it in this line.
     pub(crate) fn after(self, known: Option<&Known>, by: &str) -> (Known, Stands) {
         let Some((known, (first, others))) = known.and_then(|known| Some((known, known.kept.split_first()?))) else { return (Known { kept: vec![self.kept] }, Stands::Newest) };
         let may_say = known.gives(by).is_some();
@@ -656,15 +679,27 @@ impl Line {
             Vec::new()
         } else {
             let in_still = |who: &str| known.gives(who).is_some();
-            let signed = |who: &String| self.put_out.get(who).is_some_and(|(_, signers)| signers.iter().all(|signer| in_still(&mark(&self.team, signer))));
+            // A signature is on a change wherever it stands; a placing and a note are in one line alone.
+            let signed = |who: &String| {
+                let number = self.kept.took.get(who).and_then(|took| took.get(PUT_OUT)).copied().unwrap_or(u64::MAX);
+                self.put_out.get(who).is_some_and(|(_, signers)| {
+                    let signers: Vec<String> = signers.iter().map(|signer| mark(&self.team, signer)).collect();
+                    signers.iter().all(|signer| in_still(signer)) && signers.iter().any(|signer| self.noted.get(signer).is_some_and(|(noted, _)| *noted >= number))
+                })
+            };
             self.kept.put_out_after(split as u64).filter(|who| in_still(who) && !self.kept.may.contains_key(*who) && signed(who) && self.could_put_out(who, split)).cloned().collect()
         };
         let mut beside: Vec<Kept> = Vec::new();
         let mut follows = false;
         let mut before: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+        // Whoever this line alone brought in does not stand behind a removal.
+        let mut behind: BTreeMap<String, (u64, u64)> = self.kept.stood.iter().filter(|(who, _)| self.people[split].contains(*who)).map(|(who, stood)| (who.clone(), *stood)).collect();
         for have in others {
             if (may_say || !gone.is_empty()) && goes_on(have) {
                 follows = true;
+                for (who, stood) in &have.stood {
+                    stands(&mut behind, who.clone(), *stood);
+                }
                 for (who, took) in &have.took {
                     for (what, number) in took {
                         later(before.entry(who.clone()).or_default(), what.clone(), *number);
@@ -694,7 +729,7 @@ impl Line {
                     }
                 }
             }
-            own.took = before;
+            (own.took, own.stood) = (before, behind);
             beside.insert(0, own.beside());
         }
         while beside.len() >= KEPT_MAX {

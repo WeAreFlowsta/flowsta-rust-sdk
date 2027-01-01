@@ -608,9 +608,9 @@ fn whoever_lost_a_power_by_a_new_agreement_does_not_settle_that_either() {
 
 #[test]
 fn someone_whose_role_was_taken_gives_nobody_anything_by_going_on_with_their_own() {
-    // 1 and 3 lead; whoever leads holds both powers, and others one.
+    // 1, 2 and 3 lead; whoever leads holds both powers, and others one.
     let team = team_with(&[1, 2, 3, 4], &[("remove_member", 1), ("give_role", 1)], |name, block| match name {
-        "parties" => block["roles"]["lead"] = json!([did(1), did(3)]),
+        "parties" => block["roles"]["lead"] = json!([did(1), did(2), did(3)]),
         "roles" => {
             let mut may = block["custom"]["roles"]["member"].as_array().unwrap().clone();
             may.push("give_role".into());
@@ -682,8 +682,29 @@ fn a_removal_is_heard_from_whoever_shows_it() {
 }
 
 #[test]
+fn a_removal_of_long_ago_is_not_heard_from_someone_who_puts_it_in_a_line_of_their_own() {
+    // 1 removed 2, and 2 came back. Later 3 was removed.
+    let team = team_removing_with(&[1, 2, 3, 4], 1);
+    let id = team_of(&team);
+    let mut real = team.clone();
+    change(&mut real, nothing(7), &[4]);
+    let old = change(&mut real, remove(2), &[1]);
+    let act = add(&real, 2);
+    change(&mut real, act, &[1, 2]);
+    change(&mut real, remove(3), &[1]);
+    let told = ask(&real, 1, &[2, 3], None, 1);
+    assert_eq!(in_team(&told), [true, false]);
+    let hash = old.proposal.hash();
+    let placed = sign(3, &teams::place_text(&id, &hash, &id, 1, &did(3), old.placed.at), old.placed.at);
+    let theirs = with(&team, &teams::Entry { previous: id.clone(), number: 1, placed, ..old }, &[3], 2);
+    assert_eq!(state_of(&theirs).number, 1, "read by itself, it holds");
+    let answer = ask(&theirs, 3, &[2, 4], Some(&told.known), 2);
+    assert_eq!((in_team(&answer), answer.known), (vec![true, true], told.known));
+}
+
+#[test]
 fn someone_put_out_puts_nobody_out_by_going_on_with_the_first_line() {
-    let team = team_removing_with(&[1, 2, 3], 1);
+    let team = team_removing_with(&[1, 2, 3, 4], 1);
     let id = team_of(&team);
     let hidden = with(&team, &change_after(&team, (&id, 0), nothing(7), &[3]), &[], 1);
     let told = ask(&hidden, 3, &[], None, 1).known;
@@ -711,7 +732,7 @@ fn a_team_too_large_to_keep_all_of_still_has_people_put_out_of_it() {
     let (size, who) = (known.to_value().to_string().len(), |seed: u8| mark(&id, &did(seed)));
     assert_eq!(known.clone().within(size), Some(known.clone()));
     let less = known.clone().within(size - 1).unwrap();
-    assert_eq!((less.gives(&who(3)), less.gives(&who(1)).unwrap().can.len()), (None, 2));
+    assert_eq!((less.gives(&who(3)), less.gives(&who(1)).unwrap().can.len()), (None, 0), "what was paused stays so");
     assert_eq!(known.within(100), None);
 }
 
