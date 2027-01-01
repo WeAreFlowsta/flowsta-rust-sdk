@@ -426,6 +426,11 @@ mod tests {
         json!({ "signer": did(IDENTITY), "at": at, "device_key": hex::encode(public(DEVICE)), "certificate": certificate, "signature": hex::encode(SigningKey::from_bytes(&DEVICE).sign(text.as_bytes()).to_bytes()) })
     }
 
+    /// The value another call made up.
+    fn another_call() -> String {
+        hex::encode(rand::random::<[u8; 32]>())
+    }
+
     /// One team of an answer as the Vault writes it.
     fn told(nonce: &str, word: &str, until: Option<u64>, copy: Option<&str>, ends: u64) -> Value {
         let text = format!("flowsta-team-past:v1:app1:{nonce}:team:{}:2:{word}:{}:{}:one,two:{ends}", did(IDENTITY), until.map_or("-".into(), |until| until.to_string()), copy.unwrap_or("-"));
@@ -495,7 +500,7 @@ mod tests {
             |body| body["past"][0]["signed"]["certificate"] = Value::Null,
             |body| body["past"][0]["signed"]["signer"] = json!(did([3; 32])),
             // Signed for another call, by a device that may not sign, and for too long.
-            |body| body["past"][0] = told(&"0".repeat(64), "wait", None, None, now_ms() + 300_000),
+            |body| body["past"][0] = told(&another_call(), "wait", None, None, now_ms() + 300_000),
             |body| body["past"] = json!("none"),
             |body| body["did"] = json!("someone"),
         ];
@@ -504,7 +509,7 @@ mod tests {
         }
         assert_eq!(heard(&none, "wait", None, None, |body| body["did"] = json!(did([3; 32]))).await, Err(LeavingError::IdentityMismatch));
         // One that is not for this call beside one that is: none of them counts.
-        assert!(refused(heard(&none, "remove", None, None, |body| { let bad = told("x", "remove", None, None, now_ms() + 300_000); body["past"].as_array_mut().unwrap().push(bad) }).await));
+        assert!(refused(heard(&none, "remove", None, None, |body| { let bad = told(&another_call(), "remove", None, None, now_ms() + 300_000); body["past"].as_array_mut().unwrap().push(bad) }).await));
     }
 
     #[tokio::test]
