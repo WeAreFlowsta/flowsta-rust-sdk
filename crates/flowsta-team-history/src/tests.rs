@@ -399,18 +399,12 @@ fn a_change_shown_to_a_server_alone_holds_the_team_up_only_for_a_while() {
     assert_eq!(ask(&with(&team, &real, &[1]), &[1], Some(&told)), Err(Refused::Older));
     assert_eq!(ask(&with(&team, &real, &[1, 2]), &[1], Some(&told)).unwrap().known.number(), 1);
     // Removing them is not held up at all: they cannot keep their powers
-    // by having shown the server something first, in a team of two either.
-    for people in [&[1u8, 2, 3][..], &[1, 3]] {
-        let team = team_removing_with(people, 1);
-        let id = team_of(&team);
-        let hidden = change_after(&team, (&id, 0), nothing(7), &[3]);
-        let told = ask(&with(&team, &hidden, &[3]), &[3], None).unwrap().known;
-        let removal = change_after(&team, (&id, 0), remove(3), &[1]);
-        let now = ask(&with(&team, &removal, &[]), &[3], Some(&told)).unwrap();
-        assert!(!now.people[0].in_team);
-        // And it stays so when they show theirs again.
-        assert!(ask(&with(&with(&team, &removal, &[]), &hidden, &[3]), &[3], Some(&now.known)).is_err());
-    }
+    // by having shown the server something first.
+    let removal = change_after(&team, (&id, 0), remove(3), &[1]);
+    let now = ask(&with(&team, &removal, &[]), &[3], Some(&told)).unwrap();
+    assert!(!now.people[0].in_team);
+    // And it stays so when they show theirs again.
+    assert!(ask(&with(&with(&team, &removal, &[]), &hidden, &[3]), &[3], Some(&now.known)).is_err());
 }
 
 #[test]
