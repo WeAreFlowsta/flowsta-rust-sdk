@@ -5639,6 +5639,66 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
 }
 
 #[test]
+fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
+    let plain = agreement(&[&SAM], &[&ERIN], json!({ "needed": { "tighten": 1 } }));
+    let with = |key: &str, value: Value| {
+        let mut document = plain.clone();
+        document["blocks"][1]["custom"][key] = value;
+        rules(&document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
+    };
+    // A name no reader knows yet is kept: a kind of part added later breaks nobody.
+    let page = json!(["words", "role.member", "role.owner", "add_member", "something_new", "words"]);
+    let about = json!({ "owner": "Runs the team.", "member": "Takes part." });
+    let paged = with("page", page.clone()).unwrap();
+    assert_eq!(json!(paged.page), page);
+    let said = with("about", about.clone()).unwrap();
+    assert_eq!(said.about, [("member".to_string(), "Takes part.".to_string()), ("owner".to_string(), "Runs the team.".to_string())]);
+    // Written back as read.
+    assert_eq!(paged.blocks(&|_, _| String::new())[0]["custom"]["page"], page);
+    assert_eq!(said.blocks(&|_, _| String::new())[0]["custom"]["about"], about);
+    for wrong in [json!([]), json!("words"), json!([1]), json!(["join", "join"]), json!(["Join"]), json!(["a b"]), json!([""]), json!(vec!["words"; MAX_PAGE + 1])] {
+        assert!(with("page", wrong.clone()).unwrap_err().contains("the order a page shows"), "{wrong}");
+    }
+    for wrong in [json!({}), json!([]), json!({ "owner": "" }), json!({ "owner": "One.\nTwo." }), json!({ "owner": "x".repeat(MAX_ABOUT + 1) })] {
+        assert!(with("about", wrong.clone()).unwrap_err().contains("what it is there for"), "{wrong}");
+    }
+    assert!(with("about", json!({ "treasurer": "Keeps the money." })).unwrap_err().contains("a role this agreement does not have"));
+
+    // Neither changes a rule, and neither is only taking powers away or only a name.
+    let (before, _) = rules(&plain).unwrap();
+    for other in [&paged, &said] {
+        assert!(!before.tightened_by(other) && !other.tightened_by(&before) && !before.renamed_by(other));
+        assert!(other.tightened_by(&(*other).clone()));
+    }
+    // A role called by another name is called so in both.
+    let mut renamed = Rules { about: said.about.clone(), ..paged.clone() };
+    assert!(renamed.rename_role("member", "watch"));
+    assert_eq!(renamed.page[1], "role.watch");
+    assert_eq!(renamed.about[1], ("watch".to_string(), "Takes part.".to_string()));
+
+    // A later stage states neither.
+    let stage = |custom: Value| {
+        let mut document = plain.clone();
+        let mut blocks = document["blocks"].as_array().unwrap()[1..4].to_vec();
+        for (key, value) in custom.as_object().unwrap() {
+            blocks[0]["custom"][key] = value.clone();
+        }
+        document["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "when": { "people": 5 }, "says": "Once there are five of us.", "blocks": blocks }]);
+        document["blocks"][1]["custom"]["page"] = page.clone();
+        rules(&document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
+    };
+    let staged = stage(json!({})).unwrap();
+    assert!(staged.later[0].then.page.is_empty() && !staged.page.is_empty());
+    for custom in [json!({ "page": page }), json!({ "about": about })] {
+        assert!(stage(custom).unwrap_err().contains("said once, for the whole agreement"));
+    }
+    // The schema lists both, with the same bounds.
+    let schema: Value = serde_json::from_str(crate::AGREEMENT_SCHEMA).unwrap();
+    let listed = &schema["$defs"]["roles"]["properties"];
+    assert_eq!((&listed["page"]["maxItems"], &listed["about"]["maxProperties"], &listed["about"]["additionalProperties"]["maxLength"]), (&json!(MAX_PAGE), &json!(MAX_ROLES), &json!(MAX_ABOUT)));
+}
+
+#[test]
 fn a_rename_reaches_every_rule_every_stage_and_everyone_who_holds_the_role() {
     let who_may = json!({ "needed": { "change_agreement": 1 }, "pause": { "ais": { "roles": ["editor"] }, "tools": { "roles": ["editor"] }, "for": { "app:proofpoll": { "roles": ["editor"] } } } });
     let mut document = agreement(&[&SAM], &[&DANA], who_may);
