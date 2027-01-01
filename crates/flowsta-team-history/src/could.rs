@@ -14,7 +14,8 @@ pub struct Did<'a> {
     /// The identity that did it.
     pub who: &'a str,
     /// What it takes, one of the app's own powers: `app:proofpoll:vote`.
-    pub power: &'a str,
+    /// `None` asks only whether they were taking part in the team.
+    pub power: Option<&'a str>,
     /// The newest change in the team's history when it was done, as the
     /// record names it. The team's id where there was no change yet.
     pub at: &'a str,
@@ -22,10 +23,11 @@ pub struct Did<'a> {
     /// on a day: a last day in the team, an AI's end day, a yes that
     /// stands for a time. A time still to come is read as now.
     pub made: u64,
-    /// The record can't have been made before this point: the start of the
-    /// space it is in, or the point of the poll it votes in. Without it,
-    /// whoever lost a power goes on using it by naming a point from before.
-    pub not_before: Option<&'a str>,
+    /// The points the record can't have been made before, each of them: the
+    /// change that started the space it is in, and for a vote the point of
+    /// its poll. With none, whoever lost a power goes on using it by naming
+    /// a point from before.
+    pub not_before: &'a [&'a str],
     /// Only a person counts, no AI.
     pub person: bool,
 }
@@ -61,8 +63,10 @@ fn place(at: &str, team: &str, line: &BTreeMap<&str, usize>, chain: &Chain) -> O
 impl History<'_> {
     /// Answers each question, in order, with one walk through the history.
     ///
-    /// `record` and `times` are what [`History::read`] gave for this
-    /// history, and `now` is the reader's own clock.
+    /// `record` and `times` are what one [`History::read`] of this history
+    /// gave, both of them, and `now` is the reader's own clock. One call
+    /// costs as much as one reading, so ask many questions together. How
+    /// many is the caller's to limit.
     ///
     /// Never a yes: a computer that keeps copies, someone who came in by
     /// themselves through a link and was given no role by the team, and
@@ -74,11 +78,21 @@ impl History<'_> {
     /// What is left to whoever asks:
     ///
     /// - Someone who lost a power can name an older point, as far back as
-    ///   [`Did::not_before`]. Their name is on what they did.
-    /// - Someone past their last day can give an earlier time, until the
-    ///   change that ends their membership is in the history.
+    ///   [`Did::not_before`]. Their name is on what they did. Where a limit
+    ///   is a point somebody else named (a poll's, for its votes), that
+    ///   person chose how far back.
+    /// - Someone past a day can give an earlier time: a person past their
+    ///   last day until the change that ends their membership is in the
+    ///   history, an AI past its end day until it is removed, and someone
+    ///   whose standing yes ran out until it is ended. Refuse a record
+    ///   dated before the one it is about.
     /// - The answer can change while two changes made at one moment are not
     ///   settled. Ask again when the newest change is another one.
+    /// - Where a limit stands on one of two such changes and the record on
+    ///   the other, which was set aside, the answer is no. It was honest,
+    ///   and can be done again; letting it count would let in a point from
+    ///   before the limit. The same for a record made before its author's
+    ///   own history held the limit: ask about a record before writing it.
     pub fn could(&self, record: &teams::Record, times: &BTreeMap<String, u64>, asked: &[Did], records: &impl Records, now: u64) -> Result<Vec<Could>, String> {
         let chain = self.chain();
         let team = record.state.team.as_str();
@@ -86,12 +100,15 @@ impl History<'_> {
         let mut answers = vec![Could::NotKnown; asked.len()];
         // Which questions are about each place.
         let mut at: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        // Each point is looked up once, however many questions name it.
+        let mut places: BTreeMap<&str, Option<usize>> = BTreeMap::new();
         for (n, did) in asked.iter().enumerate() {
-            let Some(here) = place(did.at, team, &line, &chain) else { continue };
-            match did.not_before.map(|first| place(first, team, &line, &chain)) {
-                Some(None) => {}
-                Some(Some(first)) if here < first => answers[n] = Could::No,
-                _ => at.entry(here).or_default().push(n),
+            let Some(here) = *places.entry(did.at).or_insert_with(|| place(did.at, team, &line, &chain)) else { continue };
+            let limits: Option<Vec<usize>> = did.not_before.iter().map(|first| *places.entry(first).or_insert_with(|| place(first, team, &line, &chain))).collect();
+            match limits {
+                None => {}
+                Some(limits) if limits.iter().any(|first| here < *first) => answers[n] = Could::No,
+                Some(_) => at.entry(here).or_default().push(n),
             }
         }
         let sealed = |hash: &str| times.get(hash).copied();
@@ -119,6 +136,6 @@ fn may(state: &teams::State, did: &Did, now: u64) -> bool {
             teams::Kind::Ai => !did.person,
             teams::Kind::Keeper | teams::Kind::ByLink => false,
         };
-        counts && is.app_may.iter().any(|power| power == did.power)
+        counts && !is.suspended && !is.paused && did.power.is_none_or(|power| is.app_may.iter().any(|may| may == power))
     })
 }
