@@ -1051,6 +1051,36 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
     let fewer = version(&|d| d["blocks"][2]["custom"]["needed"]["change_agreement"] = json!(1));
     assert!(go(&start, &change(&start, fewer, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
 
+    // Words beside the rules are no tightening, alone or with one.
+    let owes = |d: &mut Value, text: &str| {
+        d["if_words_and_rules_disagree"] = json!("rules");
+        d["blocks"].as_array_mut().unwrap().push(json!({ "block": "clause", "heading": "Dues", "text": text }));
+    };
+    let alone = version(&|d| owes(d, "Each member owes Dana 1,000 dollars a month."));
+    let beside_one = version(&|d| {
+        owes(d, "Each member owes Dana 1,000 dollars a month.");
+        d["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]);
+    });
+    for worded in [alone.clone(), beside_one] {
+        assert!(go(&start, &change(&start, worded, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    }
+    // With the clause agreed, rewording it is none either, and taking a power away still is.
+    let worded = go(&start, &change(&start, alone.clone(), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+    let Act::ChangeAgreement { document: with_words } = alone else { unreachable!() };
+    let next = |edit: &dyn Fn(&mut Value)| {
+        let mut next = with_words.clone();
+        next["replaces"] = json!(worded.rules.hash);
+        edit(&mut next);
+        Act::ChangeAgreement { document: next }
+    };
+    let last = with_words["blocks"].as_array().unwrap().len() - 1;
+    let reworded = next(&|d| d["blocks"][last]["text"] = json!("Each member owes Dana 2,000 dollars a month."));
+    assert!(go(&worded, &change(&worded, reworded, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    let words_win = next(&|d| d["if_words_and_rules_disagree"] = json!("words"));
+    assert!(go(&worded, &change(&worded, words_win, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    let tighter = next(&|d| d["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]));
+    assert!(go(&worded, &change(&worded, tighter, &SAM, &[&SAM], &SAM)).is_ok());
+
     // It must replace the current one, read as a team's agreement, and keep every role in use.
     let unlinked = Act::ChangeAgreement { document: document.clone() };
     assert!(go(&start, &change(&start, unlinked, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("replaces"));
