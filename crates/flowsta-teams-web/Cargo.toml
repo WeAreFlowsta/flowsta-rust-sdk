@@ -1,0 +1,17 @@
+[package]
+name = "flowsta-teams-web"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.93"
+license = "MIT"
+description = "The Flowsta team checker as a WebAssembly module: asks a shown team's history what a person may do in an app, with no network"
+repository = "https://github.com/WeAreFlowsta/flowsta-rust-sdk"
+keywords = ["flowsta", "team", "wasm"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flowsta-certificates = { path = "../flowsta-certificates", version = "0.1.0" }
+flowsta-team-history = { path = "../flowsta-team-history", version = "0.1.0" }
+serde_json = "1.0"
