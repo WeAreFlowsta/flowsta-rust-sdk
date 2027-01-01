@@ -3441,8 +3441,10 @@ pub struct Record {
 ///
 /// Each change names the one before it. **When two are placed after the
 /// same change, the one more people's devices have vouched for goes
-/// first; then the one that takes trust away (a removal, a leaving, a
-/// pause); then the one with the lower hash.** A record's own time is
+/// first; then what someone proposes, or only they vouched for, goes after
+/// a change that takes them out, or that such a change follows; then the
+/// one that takes trust away goes first (a removal, a leaving, a pause); then the one
+/// with the lower hash.** A record's own time is
 /// chosen by its writer, so "first" is never asked of a clock. The other
 /// is set aside with who went first, and can be placed again.
 ///
@@ -3511,7 +3513,11 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
             }
         }
         // Counted: the people in the team at this point, each once.
-        let vouched = |hash: &str| vouchers.iter().find(|(have, _)| have == hash).map_or(0, |(_, people)| people.iter().filter(|did| state.person(did).is_some() && !state.is_suspended(did)).count());
+        let behind: std::collections::BTreeMap<String, Vec<&String>> = holds
+            .iter()
+            .map(|(hash, _, _)| (hash.clone(), vouchers.iter().find(|(have, _)| have == hash).map(|(_, people)| people.iter().filter(|did| state.person(did).is_some() && !state.is_suspended(did)).collect()).unwrap_or_default()))
+            .collect();
+        let vouched = |hash: &str| behind.get(hash).map_or(0, Vec::len);
         // Among those vouched for alike, a person saying they can act goes
         // before anything else: whoever began the wait cannot place another
         // change beside the cancel and have it set aside.
@@ -3532,11 +3538,41 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // or their leaving, goes after anything the team's own people
         // placed at that point: a link sets nothing of theirs aside.
         let through_a_link = |entry: &Entry| matches!(entry.proposal.act, Act::Join { .. }) || state.member(&entry.proposal.by).is_some_and(|member| member.kind == Kind::ByLink);
+        // Of changes as well vouched for, what someone proposes goes after
+        // one that takes them out (of the team, or of a role; or suspends
+        // them), or that such a change follows. So does a change only
+        // people it takes out have vouched for: what others signed can be
+        // placed anywhere by anyone in the team. By the rest of this order
+        // they could write their own notice or leaving over and over, long
+        // after, until one of them came first and undid it, at that point
+        // or at one before it. Their word counts as it did: whoever may
+        // remove one person alone gets no part of the history back by it.
+        // Only a yes or no for each change: where each of two takes the
+        // other out, both are marked and the rest of the order decides.
+        // Saying that one can act, while a wait to replace them runs, is
+        // kept before it: it works once for each wait.
+        let most = holds.iter().map(|(hash, _, _)| vouched(hash)).max().unwrap_or(0);
+        // Only among those that can win, and each later change is read once.
+        let level: Vec<&(String, &Entry, State)> = holds.iter().filter(|(hash, _, _)| vouched(hash) == most).collect();
+        let mut by_one_going: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        if level.len() > 1 {
+            let mut follow: Follows = Follows::new();
+            for (hash, entry) in &left {
+                follow.entry(entry.previous.as_str()).or_default().push((hash.as_str(), *entry));
+            }
+            let out: Vec<(&str, std::collections::BTreeSet<String>)> = level.iter().map(|(hash, entry, next)| (hash.as_str(), taken_out(&state, entry, next, &follow, records, sealed))).filter(|(_, out)| !out.is_empty()).collect();
+            for (hash, entry, _) in &level {
+                let people = &behind[hash];
+                if out.iter().any(|(other, out)| *other != hash.as_str() && (out.contains(&entry.proposal.by) || (!people.is_empty() && people.iter().all(|did| out.contains(*did))))) {
+                    by_one_going.insert(hash.clone());
+                }
+            }
+        }
         // The team ending by itself goes last of all among changes as
         // well vouched for: it is final, and having too few people is
         // true only for a while, so the change that brought the team
         // back above its number wins the point. It can be said again.
-        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), through_a_link(entry), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. } | Act::Notice { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), through_a_link(entry), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), by_one_going.contains(hash), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. } | Act::Notice { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
         holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };
@@ -3550,6 +3586,40 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         set_aside.push(SetAside { hash, entry: entry.clone(), why: "It follows a change that is not in the team's history.".into(), went_first: None });
     }
     Ok(Record { state, applied, set_aside })
+}
+
+/// The placed changes by the hash of the one each follows.
+type Follows<'a> = std::collections::BTreeMap<&'a str, Vec<(&'a str, &'a Entry)>>;
+
+/// Who a change takes out of the team or of a role, or suspends, when it
+/// is not their own.
+fn takes_out(state: &State, entry: &Entry) -> Option<String> {
+    let who = match &entry.proposal.act {
+        Act::Remove { member } | Act::Suspend { member, .. } | Act::EndMember { member, .. } | Act::TakeRole { member, .. } => member.clone(),
+        Act::ReplaceFinish { start } => state.replacing.iter().find(|wait| wait.start == *start)?.who.clone(),
+        _ => return None,
+    };
+    (who != entry.proposal.by).then_some(who)
+}
+
+/// Everyone taken out by a change or by one that follows it. Only changes
+/// that hold where they stand count, so nobody makes one up.
+fn taken_out(state: &State, entry: &Entry, next: &State, follow: &Follows, records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> std::collections::BTreeSet<String> {
+    let mut out: std::collections::BTreeSet<String> = takes_out(state, entry).into_iter().collect();
+    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut points = vec![next.clone()];
+    while let Some(at) = points.pop() {
+        for (hash, entry) in follow.get(at.head.as_str()).into_iter().flatten().filter(|(_, entry)| Some(entry.number) == at.number.checked_add(1)) {
+            if seen.contains(hash) {
+                continue;
+            }
+            let Ok(after) = apply(&at, entry, records, sealed) else { continue };
+            out.extend(takes_out(&at, entry));
+            seen.insert(hash);
+            points.push(after);
+        }
+    }
+    out
 }
 
 /// A member's device saying where the team's history stands. Devices of

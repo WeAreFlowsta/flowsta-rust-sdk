@@ -341,7 +341,8 @@ record.set_aside;                    // changes that did not apply, each with wh
   so a change that waits days for its second signer is placed after the
   latest change and nobody signs twice. When two changes are placed at the
   same point, the one more people's devices have vouched for goes first, then
-  the one that takes trust away, then the lower hash. Devices vouch with a
+  the one that takes trust away (what someone proposes goes after their own removal),
+  then the lower hash. Devices vouch with a
   daily signed note of where the history stands, so a change placed late
   beside an old one loses to the history everyone has vouched for since.
 - A role can also carry powers an app defines for itself, written

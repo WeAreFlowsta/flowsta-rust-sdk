@@ -145,8 +145,9 @@
 //! - **Two changes at the same moment have one outcome.** Each placed
 //!   change names the one before it. When two name the same one, the one
 //!   more people's devices have vouched for goes first, then the one that
-//!   takes trust away, then the lower hash ([`read`]). So a change placed
-//!   late beside an old one does not undo the history since.
+//!   takes trust away, then the lower hash ([`read`]). What someone
+//!   proposes goes after their own removal. So a change placed late beside
+//!   an old one does not undo the history since.
 //! - **A change can be taken back until it is in the history**
 //!   ([`Act::TakeBack`]): an invite sent to the wrong person stops working.
 //! - Where its agreement says so ([`Objection`]), a change that hands out
