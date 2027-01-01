@@ -1100,6 +1100,27 @@ impl Rules {
     /// stage as written, and every other part of the agreement, its words
     /// included, is the same ([`Rules::other`]).
     pub fn renamed_by(&self, new: &Rules) -> bool {
+        // The order roles and counts were written in says nothing.
+        let (this, new) = (self.in_one_order(), new.in_one_order());
+        this.only_renamed_by(&new)
+    }
+
+    /// The same rules with their roles and counts sorted. They are read in
+    /// the order the document has them, and a program may keep the order a
+    /// document was written in or sort it by name.
+    pub(crate) fn in_one_order(&self) -> Rules {
+        let mut rules = self.clone();
+        rules.roles.sort_by(|a, b| a.0.cmp(&b.0));
+        rules.app_powers.sort_by(|a, b| a.0.cmp(&b.0));
+        rules.needed.sort_by(|a, b| a.0.cmp(&b.0));
+        rules.was.sort();
+        for stage in &mut rules.later {
+            stage.then = stage.then.in_one_order();
+        }
+        rules
+    }
+
+    fn only_renamed_by(&self, new: &Rules) -> bool {
         new.was.is_empty() && (self.title != new.title || self.is_a != new.is_a) && Rules { was: self.was.clone(), hash: self.hash.clone(), title: self.title.clone(), is_a: self.is_a.clone(), later: self.later.clone(), ..new.clone() } == *self
             && self.later.len() == new.later.len()
             && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), title: old.then.title.clone(), is_a: old.then.is_a.clone(), ..new.then.clone() } == old.then)
@@ -1195,7 +1216,7 @@ impl Rules {
             // read from, which is the one thing that differs between two
             // versions stating the same stages.
             && self.later.len() == new.later.len()
-            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), other: old.then.other.clone(), ..new.then.clone() } == old.then)
+            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), other: old.then.other.clone(), ..new.then.in_one_order() } == old.then.in_one_order())
             && self.roles.len() == new.roles.len()
             && self.roles.iter().all(|(role, may)| new.has_role(role) && new.may(role).iter().all(|m| may.contains(m)) && new.app_may(role).iter().all(|m| self.app_may(role).contains(m)))
             && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
