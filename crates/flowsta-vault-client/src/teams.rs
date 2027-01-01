@@ -127,7 +127,7 @@ impl std::fmt::Display for TeamsError {
 
 impl std::error::Error for TeamsError {}
 
-fn refusal(status: reqwest::StatusCode, body: &serde_json::Value) -> TeamsError {
+pub(crate) fn refusal(status: reqwest::StatusCode, body: &serde_json::Value) -> TeamsError {
     if let Some(r) = Refused::from_answer(status, body) {
         return TeamsError::Refused(r);
     }
@@ -181,6 +181,11 @@ pub struct Space {
     pub app: String,
     /// Which of the team's homes the space comes from.
     pub generation: u32,
+    /// The space's own name. Keep one network for each, and keep the name
+    /// with it: [`crate::leaving`] says by this name what is to be removed
+    /// once the person is no longer in the team. Empty from a Vault that
+    /// does not name its spaces yet.
+    pub space: String,
     /// The network seed for the team's own network of this app: 64 hex characters.
     pub network_seed: String,
     /// The space's key.
@@ -210,6 +215,7 @@ async fn ask_space(vault: &VaultClient, team: &str) -> Result<Space, TeamsError>
             team: body["team"].as_str().unwrap_or(team).to_string(),
             app: body["app"].as_str().unwrap_or("").to_string(),
             generation: body["generation"].as_u64().unwrap_or(0) as u32,
+            space: body["space"].as_str().unwrap_or("").to_string(),
             network_seed: seed.to_string(),
             key,
         }),
@@ -393,12 +399,13 @@ mod tests {
             if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                 return (403, json!({ "error": "teams_not_allowed" }));
             }
-            (200, json!({ "team": "uhCkkTeam", "app": "polls", "generation": 2, "network_seed": "ab".repeat(32), "key": key }))
+            (200, json!({ "team": "uhCkkTeam", "app": "polls", "generation": 2, "space": "one", "network_seed": "ab".repeat(32), "key": key }))
         });
         let client = client_for(&vault);
         client.set_link_token(Some("tok-1".into()));
         let got = space(&client, "uhCkkTeam").await.unwrap();
         assert_eq!((got.team.as_str(), got.app.as_str(), got.generation, got.network_seed.as_str(), got.key), ("uhCkkTeam", "polls", 2, "ab".repeat(32).as_str(), [7u8; 32]));
+        assert_eq!(got.space, "one");
         assert!(!format!("{got:?}").contains("abab"), "never printed");
         assert_eq!((vault.seen_on("/teams").len(), vault.seen_on("/team-space").len()), (1, 2));
         // A POST says which app it is from in its body.

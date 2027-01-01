@@ -15,11 +15,15 @@
 //! - [`profiles`]: one profile folder per identity.
 //! - [`app_secret`]: a secret that is the same on every one of the
 //!   person's devices, for a private network of their own devices.
+//! - [`teams`]: the person's teams that use the app, and a team's space.
+//! - [`leaving`]: what to do with a team's data once the person is no
+//!   longer in the team.
 
 pub mod adopt;
 pub mod app_secret;
 pub mod device_seed;
 pub mod identity;
+pub mod leaving;
 pub mod profiles;
 pub mod seals;
 pub mod teams;
