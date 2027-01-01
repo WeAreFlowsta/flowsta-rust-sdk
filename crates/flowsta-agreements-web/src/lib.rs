@@ -405,7 +405,10 @@ mod tests {
                 std::fs::write(&path, &text).unwrap();
             }
             let kept = std::fs::read_to_string(&path).unwrap_or_default();
-            assert_eq!(kept.replace("\r\n", "\n"), text, "{name} is out of date");
+            // The order of keys differs with who else is in the build; what
+            // the file says does not.
+            let (kept, text): (Value, Value) = (serde_json::from_str(&kept).unwrap_or_default(), serde_json::from_str(&text).unwrap());
+            assert_eq!(kept, text, "{name} is out of date");
         }
     }
 
