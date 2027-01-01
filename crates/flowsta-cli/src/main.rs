@@ -154,7 +154,7 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
             let answer = s.ask("/team-secret/set", json!({ "team": team, "secret": secret, "from": from.unwrap_or_default() })).await?;
             Ok(Answer { ok: true, text: flowsta_cli::secret_set_text(&answer), json: answer })
         }
-        Command::SecretCheck { paths, if_open } => secret_check(options, &paths, if_open).await,
+        Command::SecretCheck { paths, if_open } => look_before_commit(options, &paths, if_open).await,
         Command::AgreementStatus { proposal } => {
             let s = ready(options).await?;
             let status = s.read(&format!("/agreements/status?proposal={proposal}")).await?;
@@ -493,7 +493,7 @@ async fn run_with_secret(options: &Options, team: &str, secret: &str, env_name: 
 
 /// Hands what is about to go out to the Vault, in batches, to look for the
 /// teams' secrets in.
-async fn secret_check(options: &Options, paths: &[std::path::PathBuf], if_open: bool) -> Result<Answer, Failed> {
+async fn look_before_commit(options: &Options, paths: &[std::path::PathBuf], if_open: bool) -> Result<Answer, Failed> {
     use base64::Engine as _;
     use flowsta_cli::check;
     let (texts, inside) = if paths.is_empty() { check::staged(Path::new("."))? } else { (check::named(paths)?, 0) };
