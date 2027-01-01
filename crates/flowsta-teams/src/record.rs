@@ -149,6 +149,9 @@ pub enum Wait {
     /// It names nobody to take over, while more than one person could
     /// change the agreement.
     NobodyTakesOver,
+    /// It waits until this many more people hold this role
+    /// ([`Later::first`]).
+    TooFewHold { role: String, more: u32 },
 }
 
 impl std::fmt::Display for Wait {
@@ -167,6 +170,7 @@ impl std::fmt::Display for Wait {
             ),
             Wait::RoleHeld(role) => write!(f, "Someone holds the role {role}, which there is not then."),
             Wait::TakesOverFromThemselves(_) => write!(f, "The person named to take over could change the agreement themselves then."),
+            Wait::TooFewHold { role, more } => write!(f, "{more} more {} to hold the role {role} first.", if *more == 1 { "person has" } else { "people have" }),
             Wait::NobodyTakesOver => write!(f, "Nobody is named to take over then, while more than one person could change the agreement."),
         }
     }
@@ -205,6 +209,13 @@ pub struct State {
     /// it came with (the team's id for one in force from the start). The
     /// last one's rules are [`State::rules`].
     pub happened: Vec<(String, String)>,
+    /// The later stage whose event is there and that asks the team
+    /// ([`Later::asks`]), and the hash of the change it came with. Its
+    /// rules are not in force: a new version brings them, or leaves them
+    /// out. It stays due until then, whoever leaves meanwhile. A version
+    /// that changes the name alone, or only takes powers away, does not
+    /// answer it: fewer people can pass those.
+    pub due: Option<(String, String)>,
     /// The changes shown to the team that are not made yet, oldest first.
     pub shown: Vec<Shown>,
     /// The objections that stand: each a shown change's hash and the
@@ -786,6 +797,12 @@ impl State {
     fn waits(&self, next: &State, stage: &Later) -> Vec<Wait> {
         let new = &stage.then;
         let mut waits = Vec::new();
+        if let Some((role, at_least)) = &stage.first {
+            let holding = self.members.iter().filter(|member| member.kind == Kind::Person && member.away.is_none() && !self.is_suspended(&member.did) && member.roles.contains(role)).count() as u32;
+            if holding < *at_least {
+                waits.push(Wait::TooFewHold { role: role.clone(), more: at_least - holding });
+            }
+        }
         // What a new agreement is held to, a stage is held to as well.
         let mut gone: Vec<&String> = self.members.iter().filter(|member| member.kind == Kind::Person).flat_map(|member| &member.roles).filter(|role| !new.has_role(role)).collect();
         gone.sort();
@@ -827,6 +844,27 @@ impl State {
     fn entered(&self, stage: &Later, at: &str) -> Option<State> {
         let next = self.under(stage, at);
         self.waits(&next, stage).is_empty().then_some(next)
+    }
+
+    /// The team once this stage's event is there: with the stage in force,
+    /// or due where it asks the team. `None` while it waits for
+    /// something, and where it is due already.
+    fn brought(&self, stage: &Later, at: &str) -> Option<State> {
+        if !stage.asks {
+            return self.entered(stage, at);
+        }
+        if self.due.is_some() || !self.waits_for(stage).is_empty() {
+            return None;
+        }
+        let mut next = self.clone();
+        next.due = Some((stage.id.clone(), at.to_string()));
+        Some(next)
+    }
+
+    /// The words that came with the stages in force, in order: they stand
+    /// beside those the agreement has from the start.
+    pub fn words_that_came(&self) -> Vec<&StageWords> {
+        self.rules.later.iter().filter(|stage| self.happened.iter().any(|(id, _)| *id == stage.id)).flat_map(|stage| &stage.words).collect()
     }
 
     /// The team as it would be with this stage in force. An AI the stage's
@@ -897,7 +935,8 @@ impl State {
 
     /// Brings into force the next stage where it waits on the team's size
     /// and the team has it, and the one after it the same way. One the
-    /// team could not go on under stays waiting, and so do those after it.
+    /// team could not go on under stays waiting, and so do those after
+    /// it; one that asks the team is due, and those after it wait.
     fn settled(self, at: &str) -> State {
         let mut state = self;
         if state.ended {
@@ -905,7 +944,7 @@ impl State {
         }
         for _ in 0..MAX_LATER {
             let people = state.members.iter().filter(|member| member.kind == Kind::Person).count();
-            let Some(next) = state.to_come().into_iter().next().filter(|stage| matches!(stage.when, When::People(count) if people >= count as usize)).and_then(|stage| state.entered(stage, at)) else { break };
+            let Some(next) = state.to_come().into_iter().next().filter(|stage| matches!(stage.when, When::People(count) if people >= count as usize)).and_then(|stage| state.brought(stage, at)) else { break };
             state = next;
         }
         state
@@ -1453,7 +1492,7 @@ impl State {
     /// Whether these roles together can do all that the change covers, and
     /// for filling a role, all it can do once a later stage comes.
     fn covers(&self, ask: &Ask<'_>, held: &[String]) -> bool {
-        self.rules.covered(&ask.covers, held) && (!ask.later || self.to_come().iter().all(|stage| ask.covers.iter().all(|role| self.rules.covers_from(role, held, &stage.then))))
+        self.rules.covered(&ask.covers, held) && (!ask.later || crate::rules::comes_by_itself(self.to_come().into_iter()).all(|stage| ask.covers.iter().all(|role| self.rules.covers_from(role, held, &stage.then))))
     }
 
     fn count(&self, ask: &Ask<'_>, agreed: &[String]) -> (usize, usize, Vec<String>) {
@@ -1930,7 +1969,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
         return Err("The team does not exist yet: not everyone who starts it has signed its agreement.".into());
     }
     let members = founders.into_iter().map(|(did, roles)| Member { did, kind: Kind::Person, roles, answers_to: None, answers_to_role: None, until: None, paused: None, since: 0, away: None, last: 0 }).collect();
-    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), suspended: Vec::new(), notices: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new(), below_since: None, tie: None };
+    let state = State { asks_from: rules.hash.clone(), team: rules.hash.clone(), head: rules.hash.clone(), rules, members, ended: false, number: 0, replacing: Vec::new(), acted: Vec::new(), paused_tools: Vec::new(), standing: Vec::new(), happened: Vec::new(), due: None, shown: Vec::new(), objections: Vec::new(), rules_ended: Vec::new(), links: Vec::new(), turned_away: Vec::new(), suspended: Vec::new(), notices: Vec::new(), look_asks: Vec::new(), to_look: Vec::new(), held: Vec::new(), done: Vec::new(), taken_back: Vec::new(), below_since: None, tie: None };
     // Nobody starts a team with more in a role than it holds: by the
     // agreement as written, and by a stage that is in force from the start.
     if let Some(over) = state.over_its_most() {
@@ -2600,6 +2639,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
             } else {
                 "The team's agreement names no such later stage."
             })?;
+            if state.due.is_some() {
+                return Err("That has been said already. It changes nothing by itself: those who change the agreement sign a new version, with it or without.".into());
+            }
             match &stage.when {
                 When::People(_) => return Err("That comes into force by itself, once the team has that many people.".into()),
                 When::From(moment) => {
@@ -2618,7 +2660,7 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
                     }
                 }
             }
-            next = state.entered(stage, &entry.hash()).ok_or_else(|| {
+            next = state.brought(stage, &entry.hash()).ok_or_else(|| {
                 let why: Vec<String> = state.waits_for(stage).iter().map(Wait::to_string).collect();
                 format!("The team could not go on under those rules as it stands. {} Change who holds which role, then say it again.", why.join(" "))
             })?;
@@ -3259,6 +3301,9 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     // What was shown under the old one is shown again under the new.
     if let Act::ChangeAgreement { document, .. } = &proposal.act {
         next.happened.clear();
+        if !state.renames(document) && !state.tightens(document) {
+            next.due = None;
+        }
         next.show_again();
         // A new agreement has its own days.
         next.rules_ended.clear();

@@ -515,6 +515,13 @@ pub enum When {
     Confirmed { by: WhoMayPause, needed: Needed },
 }
 
+/// A written clause that comes with a later stage ([`Later::words`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageWords {
+    pub heading: Option<String>,
+    pub text: String,
+}
+
 /// A later stage of a team's agreement: rules everyone signed at the
 /// start, which come into force when something happens. Nobody signs
 /// again for it.
@@ -523,6 +530,17 @@ pub struct Later {
     /// Its name in the agreement, which a change names.
     pub id: String,
     pub when: When,
+    /// A role that so many people have to hold first: in the team, not
+    /// away and not suspended. The stage waits until they do.
+    pub first: Option<(String, u32)>,
+    /// True for a stage that does not come by itself: once its event is
+    /// there it is due ([`crate::State::due`]), and its rules hold only
+    /// if the team signs a new version that says so. The stages after it
+    /// wait for that.
+    pub asks: bool,
+    /// Words of the team's own that come with it, beside those the
+    /// agreement has: a stage never changes or takes out any.
+    pub words: Vec<StageWords>,
     /// What happens and what then holds, in the agreement's own words.
     pub says: String,
     /// The team's whole rules from then on. Its own `later` is empty: the
@@ -977,6 +995,9 @@ impl Rules {
             if let When::Confirmed { by, .. } = &mut stage.when {
                 who(by, from, to);
             }
+            if let Some((role, _)) = &mut stage.first {
+                one(role, from, to);
+            }
         }
         let (part, now) = (format!("role.{from}"), format!("role.{to}"));
         page.iter_mut().filter(|name| **name == part).for_each(|name| *name = now.clone());
@@ -1149,7 +1170,7 @@ impl Rules {
     fn only_renamed_by(&self, new: &Rules) -> bool {
         new.was.is_empty() && (self.title != new.title || self.is_a != new.is_a) && Rules { was: self.was.clone(), hash: self.hash.clone(), title: self.title.clone(), is_a: self.is_a.clone(), later: self.later.clone(), ..new.clone() } == *self
             && self.later.len() == new.later.len()
-            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), title: old.then.title.clone(), is_a: old.then.is_a.clone(), ..new.then.clone() } == old.then)
+            && self.later.iter().zip(&new.later).all(|(old, new)| old.same_but_for_its_rules(new) && Rules { hash: old.then.hash.clone(), title: old.then.title.clone(), is_a: old.then.is_a.clone(), ..new.then.clone() } == old.then)
     }
 
     /// Everything these roles may do together: a member holds one or more
@@ -1207,7 +1228,7 @@ impl Rules {
         };
         self.roles.iter().map(|(role, _)| role).find(|role| {
             let mut could = who.iter().filter(|held| self.covered(&[role], held)).peekable();
-            could.peek().is_some() && !could.any(|held| later.iter().all(|stage| self.covers_from(role, held, &stage.then)))
+            could.peek().is_some() && !could.any(|held| comes_by_itself(later.iter()).all(|stage| self.covers_from(role, held, &stage.then)))
         })
     }
 
@@ -1276,7 +1297,7 @@ impl Rules {
             // read from, which is the one thing that differs between two
             // versions stating the same stages.
             && self.later.len() == new.later.len()
-            && self.later.iter().zip(&new.later).all(|(old, new)| old.id == new.id && old.when == new.when && old.says == new.says && Rules { hash: old.then.hash.clone(), other: old.then.other.clone(), ..new.then.in_one_order() } == old.then.in_one_order())
+            && self.later.iter().zip(&new.later).all(|(old, new)| old.same_but_for_its_rules(new) && Rules { hash: old.then.hash.clone(), other: old.then.other.clone(), ..new.then.in_one_order() } == old.then.in_one_order())
             && self.roles.len() == new.roles.len()
             && self.roles.iter().all(|(role, may)| new.has_role(role) && new.may(role).iter().all(|m| may.contains(m)) && new.app_may(role).iter().all(|m| self.app_may(role).contains(m)))
             && new.open_to_ais.iter().all(|m| self.open_to_ais.contains(m))
@@ -2606,7 +2627,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
             }
         }
         if problems.is_empty() {
-            let each = std::iter::once(&rules).chain(rules.later.iter().map(|stage| &stage.then));
+            let each = std::iter::once(&rules).chain(comes_by_itself(rules.later.iter()).map(|stage| &stage.then));
             if let Some(role) = each.enumerate().find_map(|(n, held)| held.kept_empty_by(&rules.later[n..])) {
                 say(&mut problems, &at, format!("gives the role {role} something nobody who could give that role may do, before or after: so nobody could be given it until then. Give a role that says who holds a role, or adds members where none does, everything {role} can do from then on."));
             }
@@ -2618,7 +2639,23 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
     Ok((rules, founders))
 }
 
-const LATER_SHAPE: &str = "{\"id\": a name, \"when\": what brings it into force, \"says\": the same in words, \"blocks\": the roles, who_may and keeping blocks that hold from then on}";
+const LATER_SHAPE: &str = "{\"id\": a name, \"when\": what brings it into force, \"says\": the same in words, \"blocks\": the roles, who_may and keeping blocks that hold from then on, then any clauses that come with it}, and where it says so \"first\": {\"role\": a role, \"at_least\": how many people hold it first} and \"comes\": \"ask\"";
+
+/// The stages that can come before the team signs another version: those
+/// up to the first that asks it to.
+pub(crate) fn comes_by_itself<'a>(stages: impl Iterator<Item = &'a Later>) -> impl Iterator<Item = &'a Later> {
+    stages.take_while(|stage| !stage.asks)
+}
+
+impl Later {
+    /// Whether two stages are one in all but the rules they bring, which
+    /// carry the hash of the version they are read from. Every part is
+    /// named, so that a part added later is not forgotten here.
+    fn same_but_for_its_rules(&self, other: &Later) -> bool {
+        let Later { id, when, first, asks, words, says, then: _ } = self;
+        *id == other.id && *when == other.when && *first == other.first && *asks == other.asks && *words == other.words && *says == other.says
+    }
+}
 const WHEN_SHAPE: &str = "{\"from\": a moment in milliseconds since 1970}, {\"people\": how many people the team has by then}, or {\"confirmed_by\": who confirms it has happened, \"needed\": how many of them}";
 
 /// Reads one later stage of `document`, whose rules as they start are
@@ -2626,7 +2663,7 @@ const WHEN_SHAPE: &str = "{\"from\": a moment in milliseconds since 1970}, {\"pe
 /// place of its own, so a stage is checked by everything a team's
 /// agreement is checked by.
 fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, String> {
-    let stage = stage.as_object().filter(|stage| stage.keys().all(|key| ["id", "when", "says", "blocks"].contains(&key.as_str()))).ok_or(format!("must be {LATER_SHAPE}, and nothing else."))?;
+    let stage = stage.as_object().filter(|stage| stage.keys().all(|key| ["id", "when", "says", "blocks", "first", "comes"].contains(&key.as_str()))).ok_or(format!("must be {LATER_SHAPE}, and nothing else."))?;
     let id = stage.get("id").and_then(Value::as_str).filter(|id| (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).ok_or("needs a name: \"id\", 1 to 40 of a to z, 0 to 9 and _.")?.to_string();
     let says = stage.get("says").and_then(Value::as_str).filter(|text| !text.trim().is_empty() && format::text_problem(text, MAX_STAGE_SAYS, false).is_none()).ok_or(format!("must say in words what happens and what then holds: \"says\", one line, at most {MAX_STAGE_SAYS} characters."))?.to_string();
     let when = stage.get("when").and_then(Value::as_object).ok_or(format!("must say what brings it into force: \"when\" is {WHEN_SHAPE}."))?;
@@ -2652,13 +2689,34 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
         }
         _ => return Err(format!("when must be one of: {WHEN_SHAPE}.")),
     };
+    let asks = match stage.get("comes") {
+        None => false,
+        Some(comes) if comes == "ask" => true,
+        Some(_) => return Err("comes is \"ask\", for a stage the team is asked about, or left out.".into()),
+    };
+    let first = stage.get("first").map(|first| -> Result<(String, u32), String> {
+        let shape = || format!("first must be {{\"role\": a role, \"at_least\": 1 to {MAX_MEMBERS}}}: how many people hold that role before the stage comes.");
+        let first = first.as_object().filter(|first| first.len() == 2).ok_or_else(shape)?;
+        let role = first.get("role").and_then(Value::as_str).ok_or_else(shape)?;
+        let at_least = first.get("at_least").and_then(Value::as_u64).filter(|n| (1..=MAX_MEMBERS as u64).contains(n)).ok_or_else(shape)? as u32;
+        // Nobody can hold a role there is not yet.
+        if !base.has_role(role) {
+            return Err(format!("first names the role {role}, which the agreement does not start with, so nobody could hold it before the stage comes."));
+        }
+        Ok((role.to_string(), at_least))
+    }).transpose()?;
     let blocks = stage.get("blocks").and_then(Value::as_array).ok_or("must carry the blocks that hold from then on: the roles, who_may and keeping blocks, each once.")?;
     let kind = |block: &Value| block.get("block").and_then(Value::as_str).unwrap_or("").to_string();
-    let mut kinds: Vec<String> = blocks.iter().map(kind).collect();
+    let mut kinds: Vec<String> = blocks.iter().take(3).map(kind).collect();
     kinds.sort();
-    if kinds != ["keeping", "roles", "who_may"] {
-        return Err("must carry the roles, who_may and keeping blocks that hold from then on, each once, and no other block.".into());
+    let clauses = blocks.get(3..).unwrap_or_default();
+    if kinds != ["keeping", "roles", "who_may"] || clauses.iter().any(|block| kind(block) != "clause") {
+        return Err("must carry the roles, who_may and keeping blocks that hold from then on, each once, then any clauses that come with it, and no other block.".into());
     }
+    if clauses.iter().any(|block| block.as_object().is_none_or(|block| block.keys().any(|key| !["block", "heading", "text"].contains(&key.as_str())))) {
+        return Err("has a clause with more than a heading and its text.".into());
+    }
+    let words = clauses.iter().map(|block| StageWords { heading: block.get("heading").and_then(Value::as_str).map(String::from), text: block.get("text").and_then(Value::as_str).unwrap_or_default().to_string() }).collect();
     if blocks.iter().any(|block| block.get("custom").and_then(|custom| custom.get("later")).is_some()) {
         return Err("has later stages of its own. The agreement's stages are all listed in one place.".into());
     }
@@ -2670,6 +2728,10 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
         if let Some(stated) = blocks.iter().find(|stated| kind(stated) == kind(block)) {
             *block = stated.clone();
         }
+    }
+    // Its words are checked as the agreement's own, beside them.
+    if let Some(all) = then.get_mut("blocks").and_then(Value::as_array_mut) {
+        all.extend(clauses.iter().cloned());
     }
     let (mut then, _) = rules(&then).map_err(|problems| format!("does not read as a team's rules: {}", problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")))?;
     then.hash = base.hash.clone();
@@ -2694,7 +2756,12 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     if matches!(then.objection, Objection::Stops { .. }) && !then.everyone_can_be_removed() {
         return Err(STOPS_NOT_REMOVABLE.into());
     }
-    Ok(Later { id, when, says, then })
+    if let Some((role, at_least)) = &first {
+        if let Some(most) = [base.holders(role), then.holders(role)].into_iter().flatten().filter_map(|holders| holders.at_most).min().filter(|most| most < at_least) {
+            return Err(format!("waits for {at_least} people with the role {role}, which has room for {most}."));
+        }
+    }
+    Ok(Later { id, when, first, asks, words, says, then })
 }
 
 const STOPS_NOT_REMOVABLE: &str = "says a change is not made while an objection stands, while some role could be held by a person nobody may remove: that person could stop every change for good. Give a role that may remove members every power the other roles hold, or say how long an objection holds a change instead. Where removing a member is counted by steps, every step counts the holders of a role, none is of people who confirm, and one step is of a role that holds every power the other roles hold.";
@@ -3027,7 +3094,22 @@ impl Rules {
                         When::People(count) => serde_json::json!({ "people": count }),
                         When::Confirmed { by, needed } => serde_json::json!({ "confirmed_by": who_value(by), "needed": needed_value(*needed) }),
                     };
-                    serde_json::json!({ "id": stage.id, "when": when, "says": stage.says, "blocks": Rules { page: Vec::new(), about: Vec::new(), is_a: stage.then.is_a.clone().filter(|is| Some(is) != self.is_a.as_ref()), ..stage.then.clone() }.blocks(text) })
+                    let mut blocks = Rules { page: Vec::new(), about: Vec::new(), is_a: stage.then.is_a.clone().filter(|is| Some(is) != self.is_a.as_ref()), ..stage.then.clone() }.blocks(text);
+                    blocks.extend(stage.words.iter().map(|words| {
+                        let mut clause = serde_json::json!({ "block": "clause", "text": words.text });
+                        if let Some(heading) = &words.heading {
+                            clause["heading"] = Value::from(heading.as_str());
+                        }
+                        clause
+                    }));
+                    let mut written = serde_json::json!({ "id": stage.id, "when": when, "says": stage.says, "blocks": blocks });
+                    if let Some((role, at_least)) = &stage.first {
+                        written["first"] = serde_json::json!({ "role": role, "at_least": at_least });
+                    }
+                    if stage.asks {
+                        written["comes"] = Value::from("ask");
+                    }
+                    written
                 })
                 .collect();
             who_may.insert("later".into(), Value::from(stages));
