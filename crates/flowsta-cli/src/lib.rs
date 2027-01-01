@@ -257,6 +257,10 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         }
         ["secret", "check", rest @ ..] => {
             allow(&["--if-open"])?;
+            // Nothing after the dashes is a list of files that came out empty, and not "what is staged".
+            if rest.is_empty() && program.as_ref().is_some_and(Vec::is_empty) {
+                return Err("which files? None are named after --".into());
+            }
             let after = program.iter().flatten().map(PathBuf::from);
             Command::SecretCheck { paths: rest.iter().map(PathBuf::from).chain(after).collect(), if_open: flags.contains(&"--if-open") }
         }

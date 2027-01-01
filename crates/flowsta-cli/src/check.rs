@@ -131,7 +131,9 @@ fn ignored(folder: &Path) -> bool {
     // ignores everything in it that is not added by hand.
     let top = git(folder, &["rev-parse", "--show-prefix"]).map_or(true, |prefix| prefix.trim_ascii().is_empty());
     // Asked from inside it, so nothing in its name is read as a pattern.
-    !top && git(folder, &["check-ignore", "-q", "--", "."]).is_ok()
+    // By the rules alone: one file in it that is tracked all the same does
+    // not make the rest of it known to git.
+    !top && git(folder, &["check-ignore", "-q", "--no-index", "--", "."]).is_ok()
 }
 
 fn walk(folder: &Path, into: &mut BTreeSet<PathBuf>) -> Result<(), String> {
@@ -327,6 +329,10 @@ mod tests {
         std::fs::write(at.join(".gitignore"), "*.env\nnode_modules\ndist/\n").unwrap();
         assert_eq!(names(&[at.join("dist")]), ["dist/js/app.js"]);
         assert_eq!(names(&[at.join("dist/js")]), ["dist/js/app.js"]);
+        std::fs::write(at.join("dist/kept.js"), "f").unwrap();
+        run(at, &["add", "-f", "dist/kept.js"]);
+        assert_eq!(names(&[at.join("dist")]), ["dist/js/app.js", "dist/kept.js"], "one file added by hand does not hide the rest");
+        run(at, &["rm", "-q", "-f", "--cached", "dist/kept.js"]);
         assert_eq!(names(&[at.to_path_buf()]), [".gitignore", "a.txt", "deep/er/b.txt"]);
         // A repository that leaves everything out still says itself what goes.
         std::fs::write(at.join(".gitignore"), "*\n").unwrap();
