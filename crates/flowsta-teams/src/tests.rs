@@ -3297,6 +3297,8 @@ fn what_an_app_lets_a_role_do_later_is_not_handed_out_by_those_who_cannot_do_it(
         later["blocks"][0]["custom"]["roles"]["owner"] = json!(owner());
         document["blocks"][1]["custom"]["says"] = json!({ RUN: "Run a command" });
         later["blocks"][0]["custom"]["says"] = json!({ RUN: "Run a command" });
+        document["blocks"][2]["custom"]["pause"]["tools"] = json!("every_person");
+        later["blocks"][1]["custom"]["pause"]["tools"] = json!("every_person");
         later["blocks"][1]["custom"]["join"] = document["blocks"][2]["custom"]["join"].clone();
         if later["blocks"][1]["custom"]["join"].is_null() {
             later["blocks"][1]["custom"].as_object_mut().unwrap().remove("join");
