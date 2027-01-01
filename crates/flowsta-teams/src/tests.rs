@@ -4626,6 +4626,54 @@ fn when_nobody_who_runs_a_team_is_left_the_rest_name_who_takes_over_where_the_ag
     assert!(late.contains("Who runs the team changed"), "{late}");
 }
 
+#[test]
+fn someone_who_runs_little_of_a_team_does_not_keep_the_rest_from_naming_who_takes_over() {
+    // Sam is the only owner; Mia has a role of her own; Dana, Erin and Ned only read and add.
+    let with = |role: &str, may: Value, more: Value| {
+        let mut who_may = json!({ "if_someone_cannot_act": { "the_others": "remove_count", "after_days": 30 }, "if_nobody_is_left": { "the_rest": "three_quarters", "after_days": 45 } });
+        who_may.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+        let mut document = agreement(&[&SAM], &[&DANA, &ERIN, &NED], who_may);
+        document["blocks"][0]["roles"][role] = json!([did(&MIA)]);
+        document["blocks"][1]["custom"]["roles"][role] = may;
+        found(&document, &signed(&document, &[&SAM, &DANA, &ERIN, &NED, &MIA]), &NoRecords).expect("the team is founded")
+    };
+    let begin = |state: &State, takes: &[u8; 32], signers: &[&[u8; 32]]| change(state, Act::ReplaceStart { who: did(&SAM), takes: Some(did(takes)), agreement: String::new() }, signers[0], signers, signers[0]);
+    // Mia only signs for the team, or only removes people who can do less: neither could replace Sam.
+    for (role, may) in [("officer", json!(["sign", "read", "contribute"])), ("warden", json!(["remove_member", "read", "contribute"]))] {
+        let start = with(role, may, json!({}));
+        assert!(start.rest_decides(&did(&SAM)), "{role}");
+        // It is never a way around Sam to someone the owner can still remove.
+        assert!(!start.rest_decides(&did(&MIA)) && !start.rest_decides(&did(&DANA)), "{role}");
+        // Three quarters of the four others, Mia among them, and no fewer.
+        assert!(go(&start, &begin(&start, &DANA, &[&DANA, &ERIN])).unwrap_err().contains("2 of 3"));
+        let started = begin(&start, &DANA, &[&DANA, &ERIN, &MIA]);
+        let waiting = go(&start, &started).unwrap();
+        assert_eq!((waiting.replacing[0].days, waiting.replacing[0].rest), (45, true));
+        // One act of Sam's ends it.
+        assert!(go(&waiting, &change(&waiting, Act::ReplaceCancel { start: started.proposal.hash() }, &SAM, &[&SAM], &SAM)).unwrap().replacing.is_empty());
+        let finish = change(&waiting, Act::ReplaceFinish { start: started.proposal.hash() }, &DANA, &[&DANA, &ERIN, &MIA], &DANA);
+        let over = |days: u64| apply(&waiting, &finish, &NoRecords, &sealed_at(&[(started.hash(), T0), (finish.hash(), T0 + days * DAY_MS)]));
+        assert!(over(44).unwrap_err().contains("not over"));
+        let done = over(45).unwrap();
+        assert!(done.may_change(&did(&DANA)) && !done.may_change(&did(&SAM)) && done.goes_on_without(&did(&SAM)));
+    }
+    // Someone who could replace Sam is left: it is theirs to do, and the rest have no say.
+    let start = with("deputy", json!(OWNER), json!({}));
+    assert!(!start.rest_decides(&did(&SAM)) && !start.rest_decides(&did(&MIA)));
+    assert!(go(&start, &begin(&start, &DANA, &[&DANA, &ERIN, &NED])).is_err());
+    // So it is while that one is suspended: a suspension hands nothing to the rest.
+    let mut suspended = start.clone();
+    suspended.suspended.push(did(&MIA));
+    assert!(!suspended.rest_decides(&did(&SAM)));
+    // Without the rule in the agreement, nobody has a say here, as before.
+    let mut without = with("officer", json!(["sign", "read", "contribute"]), json!({}));
+    without.rules.rest_takes_over = None;
+    assert!(!without.rest_decides(&did(&SAM)));
+    // Removing is counted in steps: Mia's yes alone does not hold what Sam does.
+    let steps = with("officer", json!(["remove_member", "sign", "read", "contribute"]), json!({ "needed": { "remove_member": { "steps": [{ "of": "owner", "needed": 1 }, { "of": "officer", "needed": 1 }] } } }));
+    assert!(steps.rules.path("remove_member").is_some() && steps.rest_decides(&did(&SAM)) && !steps.rest_decides(&did(&MIA)));
+}
+
 const LINK: [u8; 32] = [41; 32];
 
 /// The joining of someone who has the link: proposed, signed and placed by themselves.

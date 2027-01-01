@@ -785,7 +785,8 @@ pub struct Rules {
     /// agreement says so (`who_may.custom.a_new_agreement_needs`).
     pub a_new_agreement_needs_everyone: bool,
     pub if_someone_cannot_act: IfSomeoneCannotAct,
-    /// What the rest of the team may do when nobody who runs it is left
+    /// What the rest of the team may do when nobody is left who could
+    /// replace the person who runs it
     /// (`who_may.custom.if_nobody_is_left`): this share of the people
     /// who were in the team when the missing person last acted name
     /// someone to take over, after this many days. `None` unless the
