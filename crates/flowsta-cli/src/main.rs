@@ -34,16 +34,27 @@ fn env(name: &str) -> Option<String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (command, options) = match parse(&args) {
+    let (command, mut options) = match parse(&args) {
         Ok(parsed) => parsed,
         Err(why) => {
             eprintln!("flowsta: {why}\nTry: flowsta --help");
             std::process::exit(2);
         }
     };
+    if options.program.is_none() {
+        if let Some(name) = env("FLOWSTA_AS").filter(|name| !name.trim().is_empty()) {
+            match program_name(&name) {
+                Ok(name) => options.program = Some(name),
+                Err(why) => {
+                    eprintln!("flowsta: FLOWSTA_AS: {why}");
+                    std::process::exit(2);
+                }
+            }
+        }
+    }
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     if command == Command::Mcp {
-        runtime.block_on(mcp(&options));
+        runtime.block_on(mcp(options));
         return;
     }
     if let Command::Run { team, secret, env_name, env, program } = &command {
@@ -126,35 +137,30 @@ async fn run(command: Command, options: &Options) -> Result<Answer, Failed> {
         Command::Run { .. } => Err("run prints the program's own output".into()),
         Command::AgreementPropose { file } => agreement_propose(options, &file).await,
         Command::TeamList => {
-            let s = open(options, None).await?;
-            s.ready_to_sign()?;
+            let s = ready(options).await?;
             // The first time, the Vault asks its person: wait as long as its window does.
             let answer = s.ask_get("/team-list").await?;
             Ok(Answer { ok: true, text: flowsta_cli::team_list_text(&answer), json: answer })
         }
         Command::TeamChange { team, what, who, role } => {
-            let s = open(options, None).await?;
-            s.ready_to_sign()?;
+            let s = ready(options).await?;
             // The Vault says nothing of a team to a program its person has not let see their teams: ask for the list first (one question, the first time).
             s.ask_get("/team-list").await?;
             let answer = s.ask("/team-change", json!({ "team": team, "what": what, "who": who, "role": role })).await?;
             Ok(Answer { ok: true, text: flowsta_cli::team_change_text(&what, &answer), json: answer })
         }
         Command::SecretSet { team, secret, from } => {
-            let s = open(options, None).await?;
-            s.ready_to_sign()?;
+            let s = ready(options).await?;
             let answer = s.ask("/team-secret/set", json!({ "team": team, "secret": secret, "from": from.unwrap_or_default() })).await?;
             Ok(Answer { ok: true, text: flowsta_cli::secret_set_text(&answer), json: answer })
         }
         Command::AgreementStatus { proposal } => {
-            let s = open(options, None).await?;
-            s.ready_to_sign()?;
+            let s = ready(options).await?;
             let status = s.read(&format!("/agreements/status?proposal={proposal}")).await?;
             Ok(Answer { ok: true, text: flowsta_cli::agreement::status_text(&status), json: status })
         }
         Command::AgreementExport { proposal, out } => {
-            let s = open(options, None).await?;
-            s.ready_to_sign()?;
+            let s = ready(options).await?;
             let answer = s.read(&format!("/agreements/export?proposal={proposal}")).await?;
             let text = answer["file"].as_str().ok_or("The Vault's answer carried no file.")?;
             // The name is the Vault's suggestion: only its last part is used.
@@ -191,6 +197,8 @@ struct Session {
     tool: String,
     /// Whether the Vault holds a connection for this tool under this identity.
     connected: bool,
+    /// The person paused this program.
+    paused: bool,
 }
 
 const NO_VAULT: &str = "Flowsta Vault is not running on this computer. Open it and try again.";
@@ -198,11 +206,17 @@ const LOCKED: &str = "Flowsta Vault is locked. Unlock it and try again.";
 const NO_SUCH_REQUEST: &str = "No such request. Its answer was read more than a day ago, it ran out, or Flowsta Vault was restarted since. Ask again.";
 /// How long `flowsta sign` itself waits before it leaves the request in the Vault.
 const SIGN_WAIT: Duration = Duration::from_secs(10 * 60);
+const DECLINED: &str = "Declined in Flowsta Vault. Nothing was signed.";
 const NOT_CONNECTED: &str = "This tool is not connected to your Vault yet. Run: flowsta connect";
 
 async fn open(options: &Options, client_id_given: Option<&str>) -> Result<Session, Failed> {
-    let home = home(&env)?;
+    let base = home(&env)?;
+    let home = options.program.as_ref().map_or(base.clone(), |name| program_home(&base, name));
     let mut kept = Kept::load(&home);
+    // A program connects as the app this tool is, unless it was told otherwise.
+    if kept.client_id.is_none() && options.program.is_some() {
+        kept.client_id = Kept::load(&base).client_id;
+    }
     if let Some(id) = client_id(client_id_given, &kept, &env) {
         kept.client_id = Some(id);
     }
@@ -217,7 +231,7 @@ async fn open(options: &Options, client_id_given: Option<&str>) -> Result<Sessio
     };
     let identity = plain["active_identity"].as_str().or(plain["agent_pub_key"].as_str()).map(String::from);
     let mut status = plain;
-    let mut connected = false;
+    let (mut connected, mut paused) = (false, false);
     if let Some(token) = identity.as_ref().and_then(|i| kept.links.get(i)) {
         vault.set_link_token(Some(token.clone()));
         if let Ok(r) = vault.get(&format!("{}/status", probe.url)).timeout(Duration::from_secs(5)).send().await {
@@ -228,23 +242,36 @@ async fn open(options: &Options, client_id_given: Option<&str>) -> Result<Sessio
         if status["unlocked"].as_bool().unwrap_or(false) {
             let url = format!("{}/link-status?app_agent_pub_key={}", probe.url, tool);
             if let Ok(r) = vault.get(&url).timeout(Duration::from_secs(5)).send().await {
-                connected = r.json::<Value>().await.ok().and_then(|v| v["linked"].as_bool()).unwrap_or(false);
+                let link = r.json::<Value>().await.unwrap_or(Value::Null);
+                (connected, paused) = (link["linked"].as_bool().unwrap_or(false), link["paused"].as_bool().unwrap_or(false));
             }
         } else {
             // A locked Vault does not say; the token is kept until it does.
             connected = true;
         }
     }
-    Ok(Session { home, kept, vault, url: probe.url, status, identity, tool, connected })
+    Ok(Session { home, kept, vault, url: probe.url, status, identity, tool, connected, paused })
+}
+
+/// The Vault, ready to be asked. A named program that is not connected yet,
+/// or no longer is, asks for that first: the person says yes in the Vault.
+async fn ready(options: &Options) -> Result<Session, Failed> {
+    ready_for(options, false).await
+}
+
+async fn ready_for(options: &Options, locked_is_fine: bool) -> Result<Session, Failed> {
+    let mut s = open(options, None).await?;
+    if options.program.is_some() && !s.connected && s.unlocked() {
+        link(options, &mut s).await?;
+        s = open(options, None).await?;
+    }
+    s.ready(locked_is_fine)?;
+    Ok(s)
 }
 
 impl Session {
     fn unlocked(&self) -> bool {
         self.status["unlocked"].as_bool().unwrap_or(false)
-    }
-
-    fn ready_to_sign(&self) -> Result<(), Failed> {
-        self.ready(false)
     }
 
     /// Ready to be asked. A request that is left for later may be made to a
@@ -322,7 +349,7 @@ impl Session {
 
 /// Serves the agreement tools to an AI program until its input closes.
 /// Standard output carries the protocol and nothing else.
-async fn mcp(options: &Options) {
+async fn mcp(mut options: Options) {
     use flowsta_cli::mcp::*;
     use std::io::{BufRead, Write};
     let stdin = std::io::stdin();
@@ -334,17 +361,24 @@ async fn mcp(options: &Options) {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Err(_) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })),
-            Ok(message) => match step(&message) {
-                Step::Nothing => None,
-                Step::Reply(reply) => Some(reply),
-                Step::Call { id, name, arguments } => {
-                    let (ok, text) = match mcp_call(options, &name, &arguments).await {
-                        Ok(answer) => (answer.ok, answer.text),
-                        Err(Failed(why)) => (false, why),
-                    };
-                    Some(tool_result(&id, ok, &text))
+            Ok(message) => {
+                // An AI is never this tool's own connection: one that was
+                // given no name goes by what it calls itself.
+                if options.program.is_none() {
+                    options.program = client_name(&message);
                 }
-            },
+                match step(&message) {
+                    Step::Nothing => None,
+                    Step::Reply(reply) => Some(reply),
+                    Step::Call { id, name, arguments } => {
+                        let (ok, text) = match mcp_call(&options, &name, &arguments).await {
+                            Ok(answer) => (answer.ok, answer.text),
+                            Err(Failed(why)) => (false, why),
+                        };
+                        Some(tool_result(&id, ok, &text))
+                    }
+                }
+            }
         };
         if let Some(reply) = reply {
             if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
@@ -366,20 +400,17 @@ async fn mcp_call(options: &Options, name: &str, arguments: &Value) -> Result<An
         PROPOSE_TOOL => propose_text(options, &agreement_argument(arguments)?).await,
         SECRET_TOOL => {
             let (team, secret, from) = secret_arguments(arguments)?;
-            let s = open(options, None).await?;
-            s.ready_to_sign()?;
+            let s = ready(options).await?;
             let answer = s.ask("/team-secret/set", json!({ "team": team, "secret": secret, "from": from })).await?;
             Ok(Answer { ok: true, text: flowsta_cli::secret_set_text(&answer), json: answer })
         }
         STATUS_TOOL => {
-            let s = open(options, None).await?;
-            s.ready_to_sign()?;
+            let s = ready(options).await?;
             let status = s.read(&format!("/agreements/status?proposal={}", proposal_argument(arguments)?)).await?;
             Ok(Answer { ok: true, text: flowsta_cli::agreement::status_text(&status), json: status })
         }
         EXPORT_TOOL => {
-            let s = open(options, None).await?;
-            s.ready_to_sign()?;
+            let s = ready(options).await?;
             let answer = s.read(&format!("/agreements/export?proposal={}", proposal_argument(arguments)?)).await?;
             let text = answer["file"].as_str().ok_or("The Vault's answer carried no file.")?.to_string();
             Ok(Answer { ok: true, text, json: Value::Null })
@@ -395,8 +426,7 @@ async fn agreement_propose(options: &Options, file: &Path) -> Result<Answer, Fai
 
 async fn propose_text(options: &Options, text: &str) -> Result<Answer, Failed> {
     let document = flowsta_cli::agreement::to_propose(text)?;
-    let s = open(options, None).await?;
-    s.ready_to_sign()?;
+    let s = ready(options).await?;
     let answer = s.ask("/agreements/propose", json!({ "document": document })).await?;
     let proposal = answer["proposal"].as_str().ok_or("The Vault did not give the proposal an id.")?.to_string();
     let title = answer["title"].as_str().unwrap_or("Untitled").to_string();
@@ -415,10 +445,10 @@ fn refusal(code: u16, answer: &Value) -> String {
     let said = answer["description"].as_str().unwrap_or("");
     match error {
         "vault_locked" => LOCKED.to_string(),
-        "user_denied" | "denied" | "rejected" => "Declined in Flowsta Vault. Nothing was signed.".to_string(),
+        "user_denied" | "denied" | "rejected" => DECLINED.to_string(),
         "timeout" => "Nobody answered in Flowsta Vault in time. Nothing was signed.".to_string(),
         "unknown_job" => NO_SUCH_REQUEST.to_string(),
-        "link_unknown" | "not_linked" | "app_not_linked" | "link_required" => NOT_CONNECTED.to_string(),
+        "link_unknown" | "not_linked" | "app_not_linked" | "link_required" | "invalid_link_token" => NOT_CONNECTED.to_string(),
         "origin_not_registered" => format!("This tool's registration does not list the address it calls from ({ORIGIN}). Add it to the app at dev.flowsta.com."),
         "app_not_found" | "missing_client_id" => "That client id is not a registered app. Check it at dev.flowsta.com.".to_string(),
         // A Vault from before agreements has no such address, and says so with no body.
@@ -434,8 +464,7 @@ fn refusal(code: u16, answer: &Value) -> String {
 /// itself, and answers with how it ended and what it printed, the secret
 /// blanked out. The value never comes to this tool.
 async fn run_with_secret(options: &Options, team: &str, secret: &str, env_name: Option<&str>, env: &[(String, String)], program: &[String]) -> Result<Value, Failed> {
-    let s = open(options, None).await?;
-    s.ready_to_sign()?;
+    let s = ready(options).await?;
     let cwd = std::env::current_dir().map_err(|e| format!("this folder cannot be read: {e}"))?;
     // The Vault finds the program and gives it a plain environment of its
     // own: only the variables named here go along, and the person sees them.
@@ -484,14 +513,20 @@ async fn status(options: &Options) -> Result<Answer, Failed> {
                 None => format!("Identity: {did}"),
             });
         }
-        lines.push(if s.connected { "This tool is connected.".into() } else { "This tool is not connected. Run: flowsta connect".into() });
+        let who = options.program.as_deref().unwrap_or("This tool");
+        lines.push(match (s.connected, s.paused) {
+            (true, true) => format!("{who} is paused. It can ask again once you resume it in the Vault, under Connections."),
+            (true, false) => format!("{who} is connected."),
+            (false, _) if options.program.is_some() => format!("{who} is not connected. It asks to connect the first time it needs the Vault."),
+            (false, _) => format!("{who} is not connected. Run: flowsta connect"),
+        });
     }
     Ok(Answer {
         ok: initialized && s.unlocked(),
         text: lines.join("\n"),
         json: json!({
             "ok": initialized && s.unlocked(), "running": true, "initialized": initialized, "unlocked": s.unlocked(),
-            "version": s.status["version"], "identity": s.identity, "did": did, "name": name, "connected": s.connected,
+            "version": s.status["version"], "identity": s.identity, "did": did, "name": name, "connected": s.connected, "paused": s.paused, "program": options.program,
         }),
     })
 }
@@ -504,26 +539,42 @@ async fn connect(options: &Options, client_id_given: Option<String>) -> Result<A
     if !s.unlocked() {
         return Err(LOCKED.into());
     }
-    let Some(client_id) = s.kept.client_id.clone() else {
-        return Err("Which app is this tool? Give its client id once: flowsta connect --client-id <id> (from dev.flowsta.com). It is remembered after that.".into());
-    };
     if s.connected {
         s.kept.save(&s.home)?;
         return Ok(Answer { ok: true, text: "Already connected.".into(), json: json!({ "ok": true, "connected": true, "already": true }) });
     }
-    waiting("allow this tool to connect.");
-    let answer = s.ask("/link-identity", json!({ "app_name": APP_NAME, "client_id": client_id, "app_agent_pub_key": s.tool, "require_link_token": true })).await?;
+    let identity = link(options, &mut s).await?;
+    Ok(Answer { ok: true, text: format!("Connected to did:flowsta:{identity}."), json: json!({ "ok": true, "connected": true, "identity": identity }) })
+}
+
+/// Asks the person to connect this tool, or the program that uses it by
+/// name, and keeps what the Vault gives. Answers with the identity.
+async fn link(options: &Options, s: &mut Session) -> Result<String, Failed> {
+    if !s.status["initialized"].as_bool().unwrap_or(true) {
+        return Err("Flowsta Vault has no identity yet. Open it and create or restore one.".into());
+    }
+    let client_id = s.kept.client_id.clone().ok_or("Which app is this tool? Give its client id once: flowsta connect --client-id <id> (from dev.flowsta.com). It is remembered after that.")?;
+    let mut body = json!({ "app_name": APP_NAME, "client_id": client_id, "app_agent_pub_key": s.tool, "require_link_token": true });
+    if let Some(name) = &options.program {
+        if !knows_programs(s.status["version"].as_str().unwrap_or("")) {
+            return Err("Connecting a program by its name needs Flowsta Vault 2.0 or later.".into());
+        }
+        body["program_name"] = json!(name);
+    }
+    waiting(&format!("allow {} to connect.", options.program.as_deref().unwrap_or("this tool")));
+    // Not with the token of a connection that is over.
+    s.vault.set_link_token(None);
+    let answer = s.ask("/link-identity", body).await.map_err(|Failed(why)| Failed(if why == DECLINED { "Not connected: declined in Flowsta Vault. It can ask again in five minutes.".into() } else { why }))?;
     let token = answer["link_token"].as_str().filter(|t| !t.is_empty()).ok_or("This Flowsta Vault is too old for the command-line tool. Update it and try again.")?;
     let identity = answer["vault_agent_pub_key"].as_str().map(String::from).or(s.identity.clone()).ok_or("The Vault did not say which identity connected.")?;
     s.kept.links.insert(identity.clone(), token.to_string());
     s.kept.save(&s.home)?;
-    Ok(Answer { ok: true, text: format!("Connected to did:flowsta:{identity}."), json: json!({ "ok": true, "connected": true, "identity": identity }) })
+    Ok(identity)
 }
 
 async fn sign(options: &Options, file: &Path, note: Option<String>, publish: bool, later: bool) -> Result<Answer, Failed> {
     let hash = file_sha256(file)?;
-    let s = open(options, None).await?;
-    s.ready(later)?;
+    let s = ready_for(options, later).await?;
     let label = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
     // Asked as a request the Vault keeps: if nobody is there to answer, it
     // stays in "Waiting for you" and the answer is read later. A Vault from
@@ -684,8 +735,7 @@ async fn manifest_sign(options: &Options, file: &Path, out: Option<&Path>) -> Re
     let kind = kind_of(&manifest);
     let statement = flowsta_manifest::statement(kind, &manifest).map_err(|e| e.to_string())?;
     let had_signature = manifest.get("signature").is_some();
-    let s = open(options, None).await?;
-    s.ready_to_sign()?;
+    let s = ready(options).await?;
     eprintln!("Statement: {statement}");
     waiting("check the manifest against the statement above, then sign.");
     let route = match kind {

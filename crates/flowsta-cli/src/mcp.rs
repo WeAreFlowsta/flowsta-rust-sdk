@@ -104,6 +104,16 @@ pub fn format_text() -> String {
     )
 }
 
+/// What the AI program calls itself when it starts talking: the name it is
+/// connected under when none was given with `--as`.
+pub fn client_name(message: &Value) -> Option<String> {
+    if message["method"].as_str() != Some("initialize") {
+        return None;
+    }
+    let client = &message["params"]["clientInfo"];
+    client["title"].as_str().or(client["name"].as_str()).and_then(|name| crate::program_name(name).ok())
+}
+
 /// Reads one message and says what to do with it.
 pub fn step(message: &Value) -> Step {
     let Some(method) = message["method"].as_str() else {

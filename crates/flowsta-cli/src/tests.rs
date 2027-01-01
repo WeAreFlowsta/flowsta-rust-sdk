@@ -42,9 +42,9 @@ fn the_commands_read_as_written() {
 #[test]
 fn the_options_for_every_command() {
     let (_, o) = parse(&args("status --json --vault-port 27778 --api https://staging.example/")).unwrap();
-    assert_eq!(o, Options { json: true, vault_port: Some(27778), api: "https://staging.example".into() });
+    assert_eq!(o, Options { json: true, vault_port: Some(27778), api: "https://staging.example".into(), program: None });
     let (_, o) = parse(&args("status")).unwrap();
-    assert_eq!(o, Options { json: false, vault_port: None, api: DEFAULT_API.into() });
+    assert_eq!(o, Options { json: false, vault_port: None, api: DEFAULT_API.into(), program: None });
     assert!(parse(&args("status --api http://elsewhere.example")).is_err(), "a lookup goes over https");
     assert!(parse(&args("status --api http://localhost:3000")).is_ok());
     assert!(parse(&args("status --vault-port many")).is_err());
@@ -402,7 +402,7 @@ fn run_takes_a_team_a_secret_and_the_program_after_two_dashes() {
     let (command, options) = parse(&args(&["run", "--team", "uhCkkTeam", "--secret", "deploy_key", "--json", "--", "./deploy.sh", "--json", "--team", "x", "--", "last"])).unwrap();
     assert_eq!(command, Command::Run { team: "uhCkkTeam".into(), secret: "deploy_key".into(), env_name: None, env: Vec::new(), program: args(&["./deploy.sh", "--json", "--team", "x", "--", "last"]) });
     assert!(options.json, "options before the dashes are this tool's; after them, the program's");
-    let (named, _) = parse(&args(&["run", "--secret", "k", "--team", "t", "--as", "TOKEN", "--env", "AWS_PROFILE=site", "--env", "X=a=b", "--", "env"])).unwrap();
+    let (named, _) = parse(&args(&["run", "--secret", "k", "--team", "t", "--into", "TOKEN", "--env", "AWS_PROFILE=site", "--env", "X=a=b", "--", "env"])).unwrap();
     assert_eq!(named, Command::Run { team: "t".into(), secret: "k".into(), env_name: Some("TOKEN".into()), env: vec![("AWS_PROFILE".into(), "site".into()), ("X".into(), "a=b".into())], program: args(&["env"]) });
     assert!(parse(&args(&["run", "--secret", "k", "--team", "t", "--env", "NOVALUE", "--", "env"])).is_err());
     for bad in [&["run", "--team", "t", "--secret", "k"][..], &["run", "--team", "t", "--secret", "k", "--"], &["run", "--team", "t", "--", "env"], &["run", "--secret", "k", "--", "env"], &["run", "extra", "--team", "t", "--secret", "k", "--", "env"], &["status", "--", "env"], &["sign", "f", "--team", "t"]] {
@@ -447,4 +447,46 @@ fn secret_set_names_the_secret_and_the_team_and_takes_one_line_of_where_from() {
     assert!(parse(&args(&["secret", "set", "deploy_key", "--team", "Acme", "--secret", "x"])).is_err());
     let said = crate::secret_set_text(&serde_json::json!({ "set": true, "team": "Acme", "secret": "deploy_key" }));
     assert!(said.starts_with("deploy_key is set in Acme.") && said.contains("never saw it"));
+}
+
+#[test]
+fn a_program_gives_its_name_with_any_command() {
+    let of = |all: &[&str]| parse(&all.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    assert_eq!(of(&["mcp", "--as", "Claude Code"]).unwrap().1.program.as_deref(), Some("Claude Code"));
+    assert_eq!(of(&["sign", "a.pdf", "--as", "  Claude \n Code "]).unwrap().1.program.as_deref(), Some("Claude Code"));
+    let (command, options) = of(&["run", "--team", "t", "--secret", "k", "--into", "TOKEN", "--as", "Release script", "--", "env"]).unwrap();
+    assert!(matches!(command, Command::Run { env_name: Some(name), .. } if name == "TOKEN"));
+    assert_eq!(options.program.as_deref(), Some("Release script"));
+    assert_eq!(of(&["status"]).unwrap().1.program, None);
+    for bad in [&["status", "--as", " "][..], &["status", "--as"], &["status", "--as", "a", "--as", "b"], &["status", "--into", "X"]] {
+        assert!(of(bad).is_err(), "{bad:?}");
+    }
+    assert!(program_name(&"x".repeat(40)).is_ok() && program_name(&"x".repeat(41)).is_err());
+}
+
+#[test]
+fn two_programs_never_share_a_key_or_a_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_of = |name: &str| program_home(dir.path(), name);
+    assert_eq!(home_of("Claude Code"), home_of("claude code"), "the Vault reads the two as one name");
+    assert_ne!(home_of("Claude Code"), home_of("Claude-Code"));
+    assert_ne!(home_of("../../etc"), dir.path().join("etc"));
+    assert_eq!(home_of("../../etc").parent(), Some(dir.path().join("programs").as_path()), "a name is never a way out of the folder");
+    let keys = [tool_agent_key(dir.path()).unwrap(), tool_agent_key(&home_of("Claude Code")).unwrap(), tool_agent_key(&home_of("Release script")).unwrap()];
+    assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
+}
+
+#[test]
+fn an_ai_goes_by_what_it_calls_itself() {
+    let hello = |client: serde_json::Value| serde_json::json!({ "method": "initialize", "id": 1, "params": { "clientInfo": client } });
+    assert_eq!(mcp::client_name(&hello(serde_json::json!({ "name": "claude-code", "version": "2" }))).as_deref(), Some("claude-code"));
+    assert_eq!(mcp::client_name(&hello(serde_json::json!({ "name": "claude-code", "title": "Claude Code" }))).as_deref(), Some("Claude Code"));
+    assert_eq!(mcp::client_name(&hello(serde_json::json!({}))), None);
+    assert_eq!(mcp::client_name(&serde_json::json!({ "method": "ping", "params": { "clientInfo": { "name": "x" } } })), None);
+}
+
+#[test]
+fn a_vault_from_before_two_is_not_asked_to_connect_a_program() {
+    assert!(knows_programs("2.0.0-beta.1") && knows_programs("10.1.0"));
+    assert!(!knows_programs("1.8.1") && !knows_programs("") && !knows_programs("x"));
 }
