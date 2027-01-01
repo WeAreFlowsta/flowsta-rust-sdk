@@ -596,7 +596,7 @@ fn whoever_lost_a_power_by_a_new_agreement_does_not_settle_that_either() {
             block["custom"]["says"].as_object_mut().unwrap().remove(SEE);
         }
     }
-    let less = with(&team, &change_after(&team, (&id, 0), teams::Act::ChangeAgreement { document }, &[1]), &[], 1);
+    let less = with(&team, &change_after(&team, (&id, 0), teams::Act::ChangeAgreement { document, stage: None }, &[1]), &[], 1);
     assert_eq!(state_of(&less).number, 1, "the change holds");
     let told = ask(&less, 1, &[4], None, 1);
     assert_eq!(told.people[0].can, [KEYS]);

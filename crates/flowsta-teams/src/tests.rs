@@ -401,7 +401,7 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     next["made_by"] = json!(did(&SAM));
     next["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
     with_says(&mut next);
-    let changed = go(&start, &change(&start, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM)).expect("the owner may change it");
+    let changed = go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM)).expect("the owner may change it");
     assert_ne!(changed.rules.hash, start.rules.hash);
     // The same invite, with the signatures Ned and Sam gave, does not add Ned under the new version.
     let late = Entry { previous: changed.head.clone(), number: changed.number + 1, placed: sign(&NED, &place_text(&changed.team, &invite.proposal.hash(), &changed.head, changed.number + 1, &did(&NED), T0 + 20_000), T0 + 20_000), ..invite.clone() };
@@ -428,7 +428,7 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     next["made_by"] = json!(did(&DANA));
     next["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
     with_says(&mut next);
-    let changed = go(&waiting, &change(&waiting, Act::ChangeAgreement { document: next }, &DANA, &[&DANA, &SAM], &DANA)).expect("both owners change it");
+    let changed = go(&waiting, &change(&waiting, Act::ChangeAgreement { stage: None, document: next }, &DANA, &[&DANA, &SAM], &DANA)).expect("both owners change it");
     assert_eq!((changed.rules.if_someone_cannot_act == waiting.rules.if_someone_cannot_act, changed.replacing.len()), (true, 0));
     // A wait begins under the version its proposer read: one written under the earlier version does not begin under this one.
     let begin = |under: &State| change(&changed, Act::ReplaceStart { who: did(&SAM), takes: Some(did(&ERIN)), agreement: under.rules.hash.clone() }, &DANA, &[&DANA], &DANA);
@@ -727,7 +727,7 @@ fn there_are_things_no_ai_holds() {
     let mut wider = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
     wider["replaces"] = json!(start.rules.hash);
     wider["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "delete"]);
-    let refused = go(&with_ai, &change(&with_ai, Act::ChangeAgreement { document: wider }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
+    let refused = go(&with_ai, &change(&with_ai, Act::ChangeAgreement { stage: None, document: wider }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
     assert!(refused.contains("An AI cannot hold this"), "{refused}");
 }
 
@@ -772,7 +772,7 @@ fn someone_can_always_change_a_teams_agreement() {
     ownerless["replaces"] = json!(start.rules.hash);
     ownerless["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "remove_member", "give_role", "end_team", "sign", "read", "contribute", "pool"]);
     ownerless["blocks"][2]["custom"]["needed"].as_object_mut().unwrap().retain(|kind, _| kind != "change_agreement" && kind != "tighten");
-    let why = go(&start, &change(&start, Act::ChangeAgreement { document: ownerless.clone() }, &SAM, &[&SAM], &SAM)).unwrap_err();
+    let why = go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: ownerless.clone() }, &SAM, &[&SAM], &SAM)).unwrap_err();
     assert!(why.contains("nobody in the team could change it"), "{why}");
     // And no team is founded without one.
     ownerless.as_object_mut().unwrap().remove("replaces");
@@ -931,7 +931,7 @@ fn the_teams_own_ai_answers_to_a_role() {
     wider["blocks"][1]["custom"]["roles"]["support"] = json!(["read"]);
     wider["blocks"][1]["custom"]["roles"]["reader"] = json!(["read", "contribute"]);
     wider["replaces"] = json!(start.rules.hash);
-    let refused = go(&with_ai, &change(&with_ai, Act::ChangeAgreement { document: wider }, &SAM, &[&SAM], &SAM)).unwrap_err();
+    let refused = go(&with_ai, &change(&with_ai, Act::ChangeAgreement { stage: None, document: wider }, &SAM, &[&SAM], &SAM)).unwrap_err();
     assert!(refused.contains("could do more than the person or the role it answers to"), "{refused}");
 
     // A holder of the role renews it; someone who does not hold it cannot.
@@ -975,7 +975,7 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
         next["title"] = json!("Acme Ltd");
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     // The owner's count is met by the owner alone, and it is not enough.
     assert_eq!(go(&start, &change(&start, renamed.clone(), &SAM, &[&SAM], &SAM)).unwrap_err(), "Under this team's agreement every person in it signs a new version. 2 of them have not.");
@@ -986,7 +986,7 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
         let mut next = document.clone();
         next["replaces"] = json!(two.rules.hash);
         next["title"] = json!("Acme Ltd");
-        let refused = go(&two, &change(&two, Act::ChangeAgreement { document: next }, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err();
+        let refused = go(&two, &change(&two, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err();
         assert!(refused.contains("1 of 2 signed"), "{refused}");
     }
     let progress = start.progress(&renamed, &[did(&SAM)]);
@@ -998,7 +998,7 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
         next["blocks"][1]["custom"]["roles"]["member"] = json!(["read"]);
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     assert!(go(&start, &change(&start, tighter, &SAM, &[&SAM], &SAM)).unwrap_err().contains("every person"));
     // Someone who has left is not asked.
@@ -1010,7 +1010,7 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
         let mut next = document.clone();
         next["replaces"] = json!(three.rules.hash);
         next["blocks"][2]["custom"]["a_new_agreement_needs"] = json!("every_person");
-        assert!(go(&three, &change(&three, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
+        assert!(go(&three, &change(&three, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
     }
     // It is refused where a person could hold a role nobody may remove.
     {
@@ -1035,7 +1035,7 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
         edit(&mut next);
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     // Taking a power away from editors is a tightening: one owner.
     let tighter = version(&|d| d["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]));
@@ -1070,12 +1070,12 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
     }
     // With the clause agreed, rewording it is none either, and taking a power away still is.
     let worded = go(&start, &change(&start, alone.clone(), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
-    let Act::ChangeAgreement { document: with_words } = alone else { unreachable!() };
+    let Act::ChangeAgreement { document: with_words, .. } = alone else { unreachable!() };
     let next = |edit: &dyn Fn(&mut Value)| {
         let mut next = with_words.clone();
         next["replaces"] = json!(worded.rules.hash);
         edit(&mut next);
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     let last = with_words["blocks"].as_array().unwrap().len() - 1;
     let reworded = next(&|d| d["blocks"][last]["text"] = json!("Each member owes Dana 2,000 dollars a month."));
@@ -1086,7 +1086,7 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
     assert!(go(&worded, &change(&worded, tighter, &SAM, &[&SAM], &SAM)).is_ok());
 
     // It must replace the current one, read as a team's agreement, and keep every role in use.
-    let unlinked = Act::ChangeAgreement { document: document.clone() };
+    let unlinked = Act::ChangeAgreement { stage: None, document: document.clone() };
     assert!(go(&start, &change(&start, unlinked, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("replaces"));
     let broken = version(&|d| d["blocks"][1]["custom"]["roles"]["owner"] = json!(["fly"]));
     assert!(go(&start, &change(&start, broken, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("does not read"));
@@ -1190,7 +1190,7 @@ fn a_role_can_carry_an_apps_own_powers() {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
         edit(&mut next);
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     let fewer = version(&|d| {
         d["blocks"][1]["custom"]["roles"]["observer"] = json!(["read"]);
@@ -1561,7 +1561,7 @@ fn a_change_reads_back_as_it_was_written() {
         Act::Leave,
         give(&ERIN, "editor"),
         take(&ERIN, "editor"),
-        Act::ChangeAgreement { document: agreement(&[&SAM], &[&ERIN], json!({})) },
+        Act::ChangeAgreement { stage: None, document: agreement(&[&SAM], &[&ERIN], json!({})) },
         Act::EndTeam,
         Act::PauseAi { ai: did(&BOT) },
         Act::ResumeAi { ai: did(&BOT), since: String::new() },
@@ -1694,7 +1694,7 @@ fn a_role_can_be_held_for_a_time() {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
         next["blocks"][1]["custom"]["terms"] = json!({ "member": { "days": 30 } });
-        let changing = change(&start, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM);
+        let changing = change(&start, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM);
         let changed = go(&start, &changing).unwrap();
         assert!(changed.held.iter().any(|held| held.member == did(&DANA) && held.role == "member" && held.entry == changing.hash()));
         assert!(changed.held.iter().any(|held| held.member == did(&SAM) && held.role == "owner" && held.entry == start.team), "a role whose term did not change is held as before");
@@ -1706,7 +1706,7 @@ fn a_role_can_be_held_for_a_time() {
             let mut next = document.clone();
             next["replaces"] = json!(loose.rules.hash);
             next["blocks"][1]["custom"]["terms"] = terms.clone();
-            assert!(go(&loose, &change(&loose, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"), "{terms}");
+            assert!(go(&loose, &change(&loose, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"), "{terms}");
         }
     }
     // Where changes are shown to the team first, a renewal is too.
@@ -1781,7 +1781,7 @@ fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
         next["made_at"] = json!("2027-03-01T09:00:00Z");
         next.as_object_mut().unwrap().remove("open_until");
         edit(&mut next);
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     let title = |next: &mut Value| next["title"] = json!("Acme Ltd");
     // Nothing stated: a new name is a change to the agreement like any other.
@@ -1801,7 +1801,7 @@ fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
     let called = go(&start, &change(&start, next(&document, &start, &NED, &calls), &NED, &[&NED], &NED)).unwrap();
     assert_eq!(called.rules.is_a.as_deref(), Some("a cooperative"));
     let with_word = match &change(&start, next(&document, &start, &NED, &calls), &NED, &[&NED], &NED).proposal.act {
-        Act::ChangeAgreement { document } => document.clone(),
+        Act::ChangeAgreement { document, .. } => document.clone(),
         _ => unreachable!(),
     };
     let other_word = |next: &mut Value| next["blocks"][1]["custom"]["is"] = json!("a collective");
@@ -1830,7 +1830,7 @@ fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
             title(next);
             more(next);
         });
-        if let Act::ChangeAgreement { document } = &both {
+        if let Act::ChangeAgreement { document, .. } = &both {
             assert!(crate::rules::rules(document).is_ok(), "case {at} reads as a team's agreement");
         }
         assert!(go(&start, &change(&start, both, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"), "case {at}");
@@ -2342,7 +2342,7 @@ fn the_agreement_says_who_may_pause_an_ai_or_a_tool() {
         document["replaces"] = json!(state.rules.hash);
         edit(&mut document);
         with_says(&mut document);
-        go(state, &change(state, Act::ChangeAgreement { document }, &SAM, &[&SAM], &SAM))
+        go(state, &change(state, Act::ChangeAgreement { stage: None, document }, &SAM, &[&SAM], &SAM))
     };
     assert!(next(&stopped, &|document| document["blocks"][2]["custom"]["pause"]["tools"] = json!({ "roles": ["captain"] })).unwrap_err().contains("names the role captain"));
     let both = by(&stopped, Act::PauseTool { tool: "app:proofpoll".into() }, &SAM).unwrap();
@@ -2646,7 +2646,7 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     // A yes stood under the agreement it was given under: a new agreement ends it.
     let mut next = agreement_that_asks("may_not", &|_| ());
     next["replaces"] = json!(allowed.rules.hash);
-    assert!(by(&allowed, Act::ChangeAgreement { document: next }, &SAM, &[&SAM]).unwrap().standing.is_empty());
+    assert!(by(&allowed, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM]).unwrap().standing.is_empty());
     // The count is never made smaller. With Dana and Ned gone, Erin, who
     // answers for the AI, is the only one left who can say yes: one of
     // two, which is not enough.
@@ -3016,38 +3016,41 @@ fn saying_that_something_happened_is_written_and_read_back_the_same() {
 }
 
 #[test]
-fn the_stages_run_one_way_in_the_order_the_agreement_lists_them() {
-    // A date first, then something confirmed. The confirmed one comes first.
+fn the_stages_come_in_the_order_the_agreement_lists_them_and_no_other() {
+    // A date first, then something confirmed. The confirmed one waits for the date.
     let stages = json!([stage("opens", json!({ "from": T0 + 30 * DAY_MS }), with_a_say()), stage("registered", by_an_owner(), plain())]);
     let state = team_with_later(&[&SAM], &[&DANA], stages);
     assert_eq!(state.to_come().len(), 2);
-    let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
-    assert!(registered.to_come().is_empty(), "the one listed before it is passed over");
-    // Its date comes, and a member says so: the earlier stage's rules do not take the later one's place.
-    let says = change(&registered, happened(&registered, "opens"), &DANA, &[&DANA], &DANA);
-    assert!(apply(&registered, &says, &NoRecords, &sealed_at(&[(says.hash(), T0 + 31 * DAY_MS)])).unwrap_err().contains("no longer comes"));
-    assert!(!registered.may_change(&did(&DANA)));
+    let registered = |state: &State| go(state, &change(state, happened(state, "registered"), &SAM, &[&SAM], &SAM));
+    assert!(registered(&state).unwrap_err().contains("has not come yet"));
+    let says = change(&state, happened(&state, "opens"), &DANA, &[&DANA], &DANA);
+    let open = apply(&state, &says, &NoRecords, &sealed_at(&[(says.hash(), T0 + 31 * DAY_MS)])).unwrap();
+    assert!(open.may_change(&did(&DANA)) && open.to_come().len() == 1);
+    let both = registered(&open).unwrap();
+    assert!(!both.may_change(&did(&DANA)) && both.to_come().is_empty());
 
-    // The same for one that waits on the team's size: it does not fire once a later stage is in force.
+    // The same behind one that waits on the team's size.
     let stages = json!([stage("grown", json!({ "people": 3 }), with_a_say()), stage("registered", by_an_owner(), plain())]);
-    let state = team_with_later(&[&SAM], &[&DANA], stages.clone());
-    let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
-    let three = go(&registered, &change(&registered, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
-    assert_eq!(three.happened.len(), 1);
-    assert!(!three.may_change(&did(&DANA)), "the size stage listed before it never comes");
-    // In the agreement's order both come, and the later one's rules hold.
-    let state = team_with_later(&[&SAM], &[&DANA, &ERIN], stages);
-    assert_eq!(state.happened.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["grown"]);
-    assert!(state.may_change(&did(&DANA)));
-    // Under the size stage every member has a say, and "all" of the owners named is still one: Sam.
-    let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
-    assert_eq!(registered.happened.len(), 2);
-    assert!(!registered.may_change(&did(&DANA)) && registered.to_come().is_empty(), "the size stage does not come back over it");
+    let state = team_with_later(&[&SAM], &[&DANA], stages);
+    assert!(registered(&state).unwrap_err().contains("has not come yet"));
+    let three = go(&state, &change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    assert_eq!(three.happened.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["grown"]);
+    let both = registered(&three).unwrap();
+    assert_eq!(both.happened.len(), 2);
+    assert!(!both.may_change(&did(&DANA)) && both.to_come().is_empty(), "the size stage does not come back over it");
 
-    // A team with the people for two size stages goes straight to the later one.
+    // One that waits on the team's size waits behind a date too, though the team has the people.
+    let stages = json!([stage("opens", json!({ "from": T0 + 30 * DAY_MS }), plain()), stage("grown", json!({ "people": 3 }), with_a_say())]);
+    let state = team_with_later(&[&SAM], &[&DANA, &ERIN], stages);
+    assert!(state.happened.is_empty());
+    let says = change(&state, happened(&state, "opens"), &DANA, &[&DANA], &DANA);
+    let open = apply(&state, &says, &NoRecords, &sealed_at(&[(says.hash(), T0 + 31 * DAY_MS)])).unwrap();
+    assert_eq!(open.happened, vec![("opens".to_string(), says.hash()), ("grown".to_string(), says.hash())], "and comes with the change that brings the date");
+
+    // A team with the people for two size stages goes through both.
     let two = json!([stage("three", json!({ "people": 3 }), with_a_say()), stage("four", json!({ "people": 4 }), plain())]);
     let large = team_with_later(&[&SAM], &[&DANA, &ERIN, &NED], two.clone());
-    assert_eq!(large.happened.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["four"]);
+    assert_eq!(large.happened.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["three", "four"]);
     assert!(!large.may_change(&did(&DANA)) && large.to_come().is_empty());
     // One person at a time, each comes in turn.
     let small = team_with_later(&[&SAM], &[&DANA], two);
@@ -3104,6 +3107,238 @@ fn a_stage_the_team_could_not_go_on_under_waits_until_it_can() {
 }
 
 #[test]
+fn a_stage_says_what_it_waits_for_and_takes_no_power_out_of_the_teams_hands() {
+    let wait = |state: &State| state.waits_for(&state.rules.later[0]);
+    // Under it only editors remove people, and the team has none. Today an owner can.
+    let mut by_editors = stage("registered", by_an_owner(), plain());
+    by_editors["blocks"][0]["custom"]["roles"]["owner"] = json!(["add_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute", "pool"]);
+    by_editors["blocks"][0]["custom"]["roles"]["editor"] = json!(OWNER);
+    let state = team_with_later(&[&SAM], &[&DANA], json!([by_editors.clone()]));
+    assert_eq!(wait(&state), [Wait::Nobody(May::RemoveMember)]);
+    let says = change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM);
+    let why = go(&state, &says).unwrap_err();
+    assert!(why.contains("Nobody in the team could remove anyone then.") && why.contains("Change who holds which role"), "{why}");
+    // Someone is made an editor: it waits for nothing, and comes when it is said.
+    let ready = go(&state, &change(&state, give(&DANA, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert!(wait(&ready).is_empty());
+    assert!(go(&ready, &change(&ready, happened(&ready, "registered"), &SAM, &[&SAM], &SAM)).is_ok());
+
+    // By the team's size it waits the same way, and comes with the change that fills the role.
+    by_editors["when"] = json!({ "people": 3 });
+    let state = team_with_later(&[&SAM], &[&DANA], json!([by_editors]));
+    let three = go(&state, &change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    assert!(three.happened.is_empty() && wait(&three) == [Wait::Nobody(May::RemoveMember)]);
+    let given = change(&three, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM);
+    assert_eq!(go(&three, &given).unwrap().happened, vec![("registered".to_string(), given.hash())]);
+
+    // One that waits for that is not brought in by the last person who could do it today leaving.
+    let mut by_editors = stage("registered", json!({ "people": 2 }), plain());
+    by_editors["blocks"][0]["custom"]["roles"]["owner"] = json!(["add_member", "give_role", "change_agreement", "end_team", "sign", "read", "contribute", "pool"]);
+    by_editors["blocks"][0]["custom"]["roles"]["editor"] = json!(OWNER);
+    let mut document = agreement(&[&SAM, &NED], &[&DANA], json!({}));
+    document["blocks"][1]["custom"]["roles"]["chief"] = json!(OWNER);
+    document["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "change_agreement", "read", "contribute"]);
+    document["blocks"][0]["roles"]["chief"] = json!([did(&ERIN)]);
+    by_editors["blocks"][0]["custom"]["roles"]["chief"] = json!(OWNER);
+    document["blocks"][2]["custom"]["later"] = json!([by_editors]);
+    let state = found(&document, &signed(&document, &[&SAM, &NED, &DANA, &ERIN]), &NoRecords).expect("the team is founded");
+    assert_eq!(state.happened.len(), 1, "a chief can remove people under it, and there is one");
+    document["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"]["roles"]["chief"] = json!(["read", "contribute"]);
+    let state = found(&document, &signed(&document, &[&SAM, &NED, &DANA, &ERIN]), &NoRecords).expect("the team is founded");
+    assert!(state.happened.is_empty() && wait(&state) == [Wait::Nobody(May::RemoveMember)]);
+    let left = go(&state, &change(&state, Act::Leave, &ERIN, &[&ERIN], &ERIN)).unwrap();
+    assert!(left.happened.is_empty() && wait(&left) == [Wait::Nobody(May::RemoveMember)], "nobody can remove anyone today either, and it still waits");
+
+    // Every reason is said, each by itself.
+    let mut nobody = stage("registered", by_an_owner(), plain());
+    nobody["blocks"][0]["custom"]["roles"]["owner"] = json!(["change_agreement", "end_team", "sign", "read", "contribute", "pool"]);
+    nobody["blocks"][0]["custom"]["roles"]["editor"] = json!(OWNER);
+    let state = team_with_later(&[&SAM], &[&DANA], json!([nobody]));
+    assert_eq!(wait(&state), [Wait::Nobody(May::AddMember), Wait::Nobody(May::RemoveMember), Wait::Nobody(May::GiveRole)]);
+    // One that leaves everyone able to do what they could waits for nothing.
+    let free = team_with_later(&[&SAM], &[&DANA], json!([stage("registered", by_an_owner(), with_a_say())]));
+    assert!(wait(&free).is_empty());
+}
+
+#[test]
+fn a_role_is_given_by_those_who_can_do_what_it_can_once_a_later_stage_comes() {
+    let with = |later: Value| {
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+        document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "give_role", "read", "contribute"]);
+        if later != Value::Null {
+            document["blocks"][2]["custom"]["later"] = later;
+        }
+        let state = found(&document, &signed(&document, &[&SAM, &ERIN]), &NoRecords).expect("the team is founded");
+        let state = go(&state, &change(&state, add(&DANA, "editor"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+        go(&state, &change(&state, add(&NED, "editor"), &SAM, &[&SAM, &NED], &SAM)).unwrap()
+    };
+    let gives = |state: &State, who: &[u8; 32]| go(state, &change(state, give(&NED, "member"), who, &[who], who));
+    // An editor gives the role of members, who decide nothing.
+    let plainly = with(Value::Null);
+    assert!(gives(&plainly, &DANA).is_ok());
+    // Members are to change the agreement later, and an editor never will: an owner gives it now.
+    let says = json!([stage("registered", by_an_owner(), with_a_say())]);
+    let state = with(says);
+    assert!(gives(&state, &DANA).is_err());
+    assert_eq!(state.progress(&give(&NED, "member"), &[did(&DANA)]).could_sign, [did(&SAM)]);
+    assert!(gives(&state, &SAM).is_ok());
+    // Whoever hands the team over still gives the role that takes it, though they can do less from then on.
+    let mut over = stage("registered", by_an_owner(), json!(OWNER));
+    over["blocks"][0]["custom"]["roles"]["owner"] = json!(["change_agreement", "read", "contribute"]);
+    assert!(gives(&with(json!([over])), &SAM).is_ok());
+    // A role nobody could be given until then is refused when the agreement is written.
+    let why = later_problem(json!([stage("registered", by_an_owner(), json!(["read", "contribute", "train"]))]));
+    assert!(why.contains("gives the role member something") && why.contains("nobody could be given it until then"), "{why}");
+}
+
+#[test]
+fn what_an_app_lets_a_role_do_later_is_not_handed_out_by_those_who_cannot_do_it() {
+    const RUN: &str = "app:deploy:run";
+    // Editors add people, owners add them and give roles. Members may run an app's command from a stage on.
+    let with = |join: Value, edit: &dyn Fn(&mut Value, &mut Value)| {
+        let mut document = agreement(&[&SAM], &[&ERIN], join);
+        let mut later = stage("registered", by_an_owner(), json!(["read", "contribute", RUN]));
+        let owner = || OWNER.iter().map(|may| json!(may)).chain([json!(RUN)]).collect::<Vec<_>>();
+        document["blocks"][1]["custom"]["roles"]["owner"] = json!(owner());
+        later["blocks"][0]["custom"]["roles"]["owner"] = json!(owner());
+        document["blocks"][1]["custom"]["says"] = json!({ RUN: "Run a command" });
+        later["blocks"][0]["custom"]["says"] = json!({ RUN: "Run a command" });
+        document["blocks"][2]["custom"]["pause"]["tools"] = json!("every_person");
+        later["blocks"][1]["custom"]["pause"]["tools"] = json!("every_person");
+        later["blocks"][1]["custom"]["join"] = document["blocks"][2]["custom"]["join"].clone();
+        if later["blocks"][1]["custom"]["join"].is_null() {
+            later["blocks"][1]["custom"].as_object_mut().unwrap().remove("join");
+        }
+        edit(&mut document, &mut later);
+        document["blocks"][2]["custom"]["later"] = json!([later]);
+        document
+    };
+    let started = |document: &Value| {
+        let state = found(document, &signed(document, &[&SAM, &ERIN]), &NoRecords).expect("the team is founded");
+        go(&state, &change(&state, add(&DANA, "editor"), &SAM, &[&SAM, &DANA], &SAM)).unwrap()
+    };
+    let adds = |state: &State, who: &[u8; 32], role: &str| go(state, &change(state, add(&NED, role), who, &[who, &NED], who));
+    let state = started(&with(json!({}), &|_, _| {}));
+    assert!(adds(&state, &DANA, "member").is_err(), "an editor never can run it, so they bring nobody in who will");
+    assert!(adds(&state, &DANA, "editor").is_ok(), "someone who invites still brings in someone who invites");
+    assert!(adds(&state, &SAM, "member").is_ok());
+    // Keeping someone in the team longer is asked the same.
+    let for_a_time = Act::Add { member: did(&NED), kind: Kind::Person, roles: vec!["member".into()], answers_to: None, answers_to_role: None, until: Some(T0 + 30 * DAY_MS), agreement: String::new() };
+    let stays = go(&state, &change(&state, for_a_time, &SAM, &[&SAM, &NED], &SAM)).unwrap();
+    let longer = |who: &[u8; 32]| go(&stays, &change(&stays, Act::RenewMember { member: did(&NED), until: Some(T0 + 60 * DAY_MS), agreement: String::new() }, who, &[who], who));
+    assert!(longer(&DANA).is_err());
+    assert!(longer(&SAM).is_ok());
+
+    // A link anyone joins through is opened by those who can do all its role ever can.
+    let open = json!({ "join": { "by_link": true, "let_in": ["owner"], "anyone_as": "member" } });
+    let state = started(&with(open.clone(), &|_, _| {}));
+    let opens = |state: &State, who: &[u8; 32]| go(state, &change(state, Act::OpenLink { key: hex::encode(public_key(&LINK)), until: T0 + 90 * DAY_MS, agreement: state.rules.hash.clone() }, who, &[who], who));
+    assert!(opens(&state, &DANA).is_err());
+    assert!(opens(&state, &SAM).is_ok());
+    // Where only editors add people, and none of them ever can, nobody could open one: refused when it is written.
+    let apart = with(open, &|document, later| {
+        for roles in [&mut document["blocks"][1]["custom"]["roles"], &mut later["blocks"][0]["custom"]["roles"]] {
+            roles["owner"].as_array_mut().unwrap().retain(|may| may != "add_member");
+        }
+        for who_may in [&mut document["blocks"][2]["custom"], &mut later["blocks"][1]["custom"]] {
+            who_may["join"]["let_in"] = json!(["editor"]);
+        }
+    });
+    let why = rules(&apart).expect_err("refused").iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" ");
+    assert!(why.contains("nobody could open a link"), "{why}");
+}
+
+#[test]
+fn someone_a_stage_takes_giving_roles_from_gives_none_with_what_they_only_gain() {
+    // Leads give roles and never change the agreement today. From the stage on they do, as members do, and owners alone give roles.
+    let with = |still: bool| {
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+        document["blocks"][1]["custom"]["roles"]["lead"] = json!(["add_member", "give_role", "read", "contribute"]);
+        let mut later = stage("registered", by_an_owner(), with_a_say());
+        later["blocks"][0]["custom"]["roles"]["lead"] = if still { json!(["add_member", "give_role", "read", "contribute", "change_agreement"]) } else { json!(["add_member", "read", "contribute", "change_agreement"]) };
+        document["blocks"][2]["custom"]["later"] = json!([later]);
+        let state = found(&document, &signed(&document, &[&SAM, &ERIN]), &NoRecords).expect("the team is founded");
+        let state = go(&state, &change(&state, add(&DANA, "lead"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+        go(&state, &change(&state, add(&NED, "editor"), &SAM, &[&SAM, &NED], &SAM)).unwrap()
+    };
+    let gives = |state: &State, who: &[u8; 32]| go(state, &change(state, give(&NED, "member"), who, &[who], who));
+    assert!(gives(&with(true), &DANA).is_ok(), "a lead gains it with the members, and still gives roles");
+    assert!(gives(&with(false), &DANA).is_err(), "a lead does not fill the team for a day they no longer give roles");
+    assert!(gives(&with(false), &SAM).is_ok());
+}
+
+#[test]
+fn the_roles_of_someone_replaced_are_handed_on_by_those_who_could_give_them() {
+    // Editors remove people and give roles, and never change the agreement. Clerks will.
+    let with = |later: bool| {
+        let mut document = agreement(&[&SAM], &[&ERIN], json!({}));
+        document["blocks"][1]["custom"]["roles"]["clerk"] = json!(["sign", "read", "contribute"]);
+        document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "remove_member", "give_role", "sign", "read", "contribute"]);
+        if later {
+            let mut stage = stage("registered", by_an_owner(), plain());
+            stage["blocks"][0]["custom"]["roles"]["editor"] = document["blocks"][1]["custom"]["roles"]["editor"].clone();
+            stage["blocks"][0]["custom"]["roles"]["clerk"] = json!(["sign", "read", "contribute", "change_agreement"]);
+            document["blocks"][2]["custom"]["later"] = json!([stage]);
+        }
+        let state = found(&document, &signed(&document, &[&SAM, &ERIN]), &NoRecords).expect("the team is founded");
+        let state = go(&state, &change(&state, add(&DANA, "editor"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+        go(&state, &change(&state, add(&NED, "clerk"), &SAM, &[&SAM, &NED], &SAM)).unwrap()
+    };
+    let starts = |state: &State, takes: Option<&[u8; 32]>, who: &[u8; 32]| go(state, &change(state, Act::ReplaceStart { who: did(&NED), takes: takes.map(did), agreement: String::new() }, who, &[who], who));
+    assert!(starts(&with(false), Some(&ERIN), &DANA).is_ok(), "{:?}", starts(&with(false), Some(&ERIN), &DANA).err());
+    assert!(starts(&with(true), Some(&ERIN), &DANA).unwrap_err().contains("Leave out who takes them"));
+    assert!(starts(&with(true), None, &DANA).is_ok());
+}
+
+#[test]
+fn a_version_written_before_a_stage_came_does_not_put_the_rules_before_it_back() {
+    let mut document = agreement(&[&SAM], &[&DANA], json!({}));
+    document["blocks"][2]["custom"]["later"] = json!([stage("grown", json!({ "people": 3 }), with_a_say())]);
+    let state = found(&document, &signed(&document, &[&SAM, &DANA]), &NoRecords).unwrap();
+    let grown = go(&state, &change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
+    assert_eq!(grown.happened.len(), 1);
+    let mut next = document.clone();
+    next["replaces"] = json!(state.rules.hash);
+    next["title"] = json!("Another name");
+    let version = |stage: Option<&str>| Act::ChangeAgreement { stage: stage.map(String::from), document: next.clone() };
+    let all: &[&[u8; 32]] = &[&SAM, &DANA, &ERIN];
+    let signed_by_all = |state: &State, act: Act| go(state, &change(state, act, &SAM, all, &SAM));
+    assert!(signed_by_all(&grown, version(None)).unwrap_err().contains("before the team's later rules came into force"));
+    assert!(signed_by_all(&grown, version(Some("other"))).is_err());
+    assert!(signed_by_all(&grown, version(Some("grown"))).is_ok());
+    assert!(go(&state, &change(&state, version(Some("grown")), &SAM, &[&SAM], &SAM)).is_err(), "nor is it said of one that has not come");
+    // It is written and read back the same, and left out where there is none.
+    for act in [version(Some("grown")), version(None)] {
+        let entry = change(&grown, act, &SAM, all, &SAM);
+        assert_eq!(Proposal::from_value(&entry.proposal.to_value()).unwrap(), entry.proposal);
+    }
+    assert!(change(&grown, version(None), &SAM, all, &SAM).proposal.to_value()["change"].get("stage").is_none());
+}
+
+#[test]
+fn a_stage_keeps_the_order_of_the_page_and_what_each_role_is_there_for() {
+    let mut document = agreement(&[&SAM], &[&DANA], json!({}));
+    document["blocks"][1]["custom"]["page"] = json!(["role.owner", "add_member", "role.member"]);
+    document["blocks"][1]["custom"]["about"] = json!({ "owner": "Runs the team" });
+    document["blocks"][1]["custom"]["is"] = json!("club");
+    document["blocks"][2]["custom"]["later"] = json!([stage("registered", by_an_owner(), with_a_say())]);
+    let state = found(&document, &signed(&document, &[&SAM, &DANA]), &NoRecords).expect("the team is founded");
+    let registered = go(&state, &change(&state, happened(&state, "registered"), &SAM, &[&SAM], &SAM)).unwrap();
+    assert_eq!((&registered.rules.page, &registered.rules.about), (&state.rules.page, &state.rules.about));
+    assert_eq!((state.rules.page.len(), state.rules.about.len()), (3, 1));
+    assert_eq!(registered.rules.is_a.as_deref(), Some("club"), "and what the team calls itself");
+    // They are written once, for the whole agreement: what is written reads back the same.
+    let mut again = document.clone();
+    let mut blocks = vec![document["blocks"][0].clone()];
+    blocks.extend(state.rules.blocks(&|_, block| format!("The {block} block.")));
+    again["blocks"] = json!(blocks);
+    let read = rules(&again).expect("what is written reads").0;
+    assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"].get("page").is_none());
+    assert!(again["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"].get("is").is_none() && read.later[0].then.is_a.as_deref() == Some("club"));
+    assert_eq!((&read.page, &read.about, &read.later[0].then.page, &read.later[0].then.about), (&state.rules.page, &state.rules.about, &state.rules.page, &state.rules.about));
+}
+
+#[test]
 fn what_is_said_to_have_happened_is_said_of_one_version_of_the_agreement() {
     let mut document = agreement(&[&SAM, &NED], &[&DANA], json!({ "needed": { "tighten": 1 } }));
     document["blocks"][2]["custom"]["later"] = json!([stage("registered", by_an_owner(), with_a_say())]);
@@ -3112,7 +3347,7 @@ fn what_is_said_to_have_happened_is_said_of_one_version_of_the_agreement() {
         let mut next = document.clone();
         next["replaces"] = json!(from.rules.hash);
         edit(&mut next);
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: from.happened.last().map(|(id, _)| id.clone()), document: next }
     };
     // Said under some other version, it is refused.
     let other = Act::Happened { event: "registered".into(), agreement: "ab".repeat(32) };
@@ -3121,7 +3356,7 @@ fn what_is_said_to_have_happened_is_said_of_one_version_of_the_agreement() {
     // A version that states the same stages and only takes away is a tightening: one owner.
     let tighter = |d: &mut Value| d["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]);
     let (old, new) = (rules(&document).unwrap().0, {
-        let Act::ChangeAgreement { document } = version(&state, &tighter) else { unreachable!() };
+        let Act::ChangeAgreement { document, .. } = version(&state, &tighter) else { unreachable!() };
         rules(&document).unwrap().0
     });
     assert!(old.tightened_by(&new) && old.later[0].then.hash != new.later[0].then.hash);
@@ -3187,7 +3422,7 @@ fn a_count_can_be_a_share_of_the_people_who_may_as_they_are_on_the_day() {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
         next["title"] = json!("Acme Ltd");
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     assert!(go(&start, &change(&start, renamed(), &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
     assert_eq!((start.progress(&renamed(), &[did(&SAM)]).have, start.progress(&renamed(), &[did(&SAM)]).needed), (1, 2));
@@ -3220,7 +3455,7 @@ fn a_count_can_be_a_share_of_the_people_who_may_as_they_are_on_the_day() {
         let mut next = document.clone();
         next["replaces"] = json!(four.rules.hash);
         next["title"] = json!("Acme Ltd");
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     assert!(go(&four, &change(&four, again, &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("2 of 3 signed"));
 
@@ -3698,14 +3933,14 @@ fn the_rule_for_showing_a_change_is_read_strictly_and_is_not_loosened_as_a_tight
     let mut wider = tighter.clone();
     wider["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
     wider["blocks"][2]["custom"]["needed"]["add_member"] = json!(1);
-    let narrows = change(&start, Act::ChangeAgreement { document: tighter }, &SAM, &[&SAM, &DANA], &SAM);
-    let widens = change(&start, Act::ChangeAgreement { document: wider }, &SAM, &[&SAM, &DANA], &SAM);
+    let narrows = change(&start, Act::ChangeAgreement { stage: None, document: tighter }, &SAM, &[&SAM, &DANA], &SAM);
+    let widens = change(&start, Act::ChangeAgreement { stage: None, document: wider }, &SAM, &[&SAM, &DANA], &SAM);
     assert_eq!(start.showing(&narrows.proposal.act, &narrows.proposal.hash(), &dids(&[&SAM, &DANA])), Showing::Free);
     // Taking a counted power from a role can leave it with fewer people: that is shown like any other change.
     let mut fewer = document.clone();
     fewer["replaces"] = json!(start.rules.hash);
     fewer["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]);
-    let takes = change(&start, Act::ChangeAgreement { document: fewer }, &SAM, &[&SAM, &DANA], &SAM);
+    let takes = change(&start, Act::ChangeAgreement { stage: None, document: fewer }, &SAM, &[&SAM, &DANA], &SAM);
     assert_eq!(start.showing(&takes.proposal.act, &takes.proposal.hash(), &dids(&[&SAM, &DANA])), Showing::NotShown);
     assert!(go(&start, &narrows).is_ok());
     assert!(go(&start, &widens).unwrap_err().contains("has not been shown"));
@@ -3921,7 +4156,7 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
     let mut next = document.clone();
     next["replaces"] = json!(all.rules.hash);
     next["blocks"][2]["custom"].as_object_mut().unwrap().remove("life");
-    let changed = go(&all, &change(&all, Act::ChangeAgreement { document: next }, &SAM, &[&SAM, &DANA], &SAM)).expect("both owners change it");
+    let changed = go(&all, &change(&all, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM, &DANA], &SAM)).expect("both owners change it");
     assert!(changed.rules_ended.is_empty() && changed.rules.needed(May::RemoveMember) == Some(format::Needed::All));
     // A change that stops while someone objects is not what a rule becomes where someone could not be removed.
     {
@@ -3982,7 +4217,7 @@ fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
     let mut next = document.clone();
     next["replaces"] = json!(three.rules.hash);
     next["title"] = json!("Acme Two");
-    let changed = go(&three, &change(&three, Act::ChangeAgreement { document: next }, &SAM, &[&SAM, &DANA], &SAM)).expect("both owners change it");
+    let changed = go(&three, &change(&three, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM, &DANA], &SAM)).expect("both owners change it");
     assert!(changed.to_look.is_empty() && changed.look_asks.is_empty());
     // From a role: only its holders ask, and a number is a number of them.
     let (_, _, by_role) = team(&[&SAM], &[&ERIN, &NED], json!({ "life": { "agreement": { "another_look": { "from": "member", "needed": 2 } } } }));
@@ -4027,7 +4262,7 @@ fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
         let mut renamed = written.clone();
         renamed["replaces"] = json!(asked.rules.hash);
         renamed["title"] = json!("Acme Two");
-        let after = go(&asked, &change(&asked, Act::ChangeAgreement { document: renamed }, &SAM, &[&SAM], &SAM)).expect("one owner renames it");
+        let after = go(&asked, &change(&asked, Act::ChangeAgreement { stage: None, document: renamed }, &SAM, &[&SAM], &SAM)).expect("one owner renames it");
         assert_eq!((after.look_asks.len(), after.to_look.len()), (1, 1));
     }
     // An agreement that says nothing of it takes no ask.
@@ -4063,7 +4298,7 @@ fn next_version(state: &State, document: &Value, edit: &dyn Fn(&mut Value)) -> A
     let mut next = document.clone();
     next["replaces"] = json!(state.rules.hash);
     edit(&mut next);
-    Act::ChangeAgreement { document: next }
+    Act::ChangeAgreement { stage: None, document: next }
 }
 
 #[test]
@@ -4510,7 +4745,7 @@ fn a_quiet_person_is_marked_away_and_counted_in_nothing_until_they_are_back() {
         let mut next = document.clone();
         next["replaces"] = json!(state.rules.hash);
         next["title"] = json!("Riverside");
-        Act::ChangeAgreement { document: next }
+        Act::ChangeAgreement { stage: None, document: next }
     };
     assert_eq!(away.progress(&renamed(&away), &[]).needed, 4);
     let begin = change(&away, Act::ReplaceStart { who: did(&MIA), takes: None, agreement: String::new() }, &SAM, &[&SAM, &DANA, &ERIN], &SAM);
@@ -4849,7 +5084,7 @@ fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_
     // A new agreement without the rule ends every link.
     let mut closed = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "join": { "by_link": true, "let_in": ["owner"] } }));
     closed["replaces"] = json!(joined.rules.hash);
-    let changed = go(&joined, &change(&joined, Act::ChangeAgreement { document: closed }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+    let changed = go(&joined, &change(&joined, Act::ChangeAgreement { stage: None, document: closed }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
     assert!(changed.links.is_empty() && changed.member(&did(&NED)).is_some());
     // A new agreement without their role is not held up by them: they go with it.
     let mut roleless = agreement(&[&SAM, &DANA], &[], json!({}));
@@ -4858,7 +5093,7 @@ fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_
     let erin_out = go(&joined, &change(&joined, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
     let mut roleless_now = roleless.clone();
     roleless_now["replaces"] = json!(erin_out.rules.hash);
-    let without = go(&erin_out, &change(&erin_out, Act::ChangeAgreement { document: roleless_now }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
+    let without = go(&erin_out, &change(&erin_out, Act::ChangeAgreement { stage: None, document: roleless_now }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
     assert!(without.member(&did(&NED)).is_none() && without.member(&did(&SAM)).is_some());
     assert!(enter(&changed, &join(&changed, &LINK, &MIA)).unwrap_err().contains("does not let anyone with a link join"));
     // And a team whose agreement never had it opens none.
@@ -5198,14 +5433,14 @@ fn a_removal_is_shown_to_the_team_with_its_reason_where_the_agreement_gives_noti
     dropped["blocks"][2]["custom"].as_object_mut().unwrap().remove("removal_notice_days");
     dropped["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
     with_says(&mut dropped);
-    let without = change(&shown, Act::ChangeAgreement { document: dropped.clone() }, &SAM, &[&SAM, &DANA], &SAM);
+    let without = change(&shown, Act::ChangeAgreement { stage: None, document: dropped.clone() }, &SAM, &[&SAM, &DANA], &SAM);
     let why = go(&shown, &without).unwrap_err();
     assert!(why.contains("every person in the team"), "{why}");
     let mut kept = document.clone();
     kept["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
     kept["replaces"] = json!(shown.rules.hash);
     with_says(&mut kept);
-    let with = go(&shown, &change(&shown, Act::ChangeAgreement { document: kept }, &SAM, &[&SAM, &DANA], &SAM)).expect("a version that keeps the notice");
+    let with = go(&shown, &change(&shown, Act::ChangeAgreement { stage: None, document: kept }, &SAM, &[&SAM, &DANA], &SAM)).expect("a version that keeps the notice");
     assert_eq!(with.shown.len(), 1, "the notice given is not begun again");
     assert!(!with.shown[0].entry.is_empty());
 
@@ -5257,10 +5492,10 @@ fn a_tie_is_settled_by_the_person_the_agreement_names() {
     kept["replaces"] = json!(start.rules.hash);
     kept["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
     with_says(&mut kept);
-    for act in [Act::ChangeAgreement { document: kept }, Act::EndTeam, Act::Suspend { member: did(&BOT), agreement: start.rules.hash.clone() }] {
+    for act in [Act::ChangeAgreement { stage: None, document: kept }, Act::EndTeam, Act::Suspend { member: did(&BOT), agreement: start.rules.hash.clone() }] {
         assert!(!start.at_a_tie(&act, &dids(&[&SAM, &DANA])));
     }
-    let version = change(&start, Act::ChangeAgreement { document: { let mut next = document.clone(); next["replaces"] = json!(start.rules.hash); next["blocks"][2]["custom"]["needed"]["add_member"] = json!(2); with_says(&mut next); next } }, &SAM, &[&SAM, &DANA], &SAM);
+    let version = change(&start, Act::ChangeAgreement { stage: None, document: { let mut next = document.clone(); next["replaces"] = json!(start.rules.hash); next["blocks"][2]["custom"]["needed"]["add_member"] = json!(2); with_says(&mut next); next } }, &SAM, &[&SAM, &DANA], &SAM);
     let shows = open(&start, &version.proposal, &SAM);
     let shown_version = go(&start, &shows).expect("shown");
     let entry = placed(&shown_version, &version.proposal, &[&SAM, &DANA, &MIA], &SAM);
@@ -5359,7 +5594,7 @@ fn a_team_ends_by_itself_on_its_day_or_with_too_few_people() {
         next["replaces"] = json!(start.rules.hash);
         next["blocks"][2]["custom"]["team_ends"]["on"] = json!(on);
         with_says(&mut next);
-        change(&start, Act::ChangeAgreement { document: next }, &SAM, &[&SAM, &DANA], &SAM)
+        change(&start, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM, &DANA], &SAM)
     };
     assert!(go(&start, &version(T0 - DAY_MS)).unwrap_err().contains("passed already"));
     let moved = go(&start, &version(day + DAY_MS)).expect("the day is moved");
@@ -5440,12 +5675,12 @@ fn a_person_gives_notice_before_leaving_where_the_agreement_asks_it() {
     wider["replaces"] = json!(start.rules.hash);
     wider["blocks"][2]["custom"]["leave_notice"] = json!({ "days": 30 });
     with_says(&mut wider);
-    assert!(go(&start, &change(&start, Act::ChangeAgreement { document: wider.clone() }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("every person in the team"));
+    assert!(go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: wider.clone() }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("every person in the team"));
     // And says so while it waits: whoever has not signed is still needed, whatever the count.
-    let waits = start.progress(&Act::ChangeAgreement { document: wider.clone() }, &[did(&SAM), did(&DANA)]);
+    let waits = start.progress(&Act::ChangeAgreement { stage: None, document: wider.clone() }, &[did(&SAM), did(&DANA)]);
     assert!(!waits.complete() && waits.must_sign.contains(&did(&ERIN)) && waits.must_sign.contains(&did(&NED)), "{:?}", waits.must_sign);
-    assert!(start.progress(&Act::ChangeAgreement { document: wider.clone() }, &[did(&SAM), did(&DANA), did(&ERIN), did(&NED)]).complete());
-    assert!(go(&start, &change(&start, Act::ChangeAgreement { document: wider }, &SAM, &[&SAM, &DANA, &ERIN, &NED], &SAM)).is_ok());
+    assert!(start.progress(&Act::ChangeAgreement { stage: None, document: wider.clone() }, &[did(&SAM), did(&DANA), did(&ERIN), did(&NED)]).complete());
+    assert!(go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: wider }, &SAM, &[&SAM, &DANA, &ERIN, &NED], &SAM)).is_ok());
 }
 
 #[test]
@@ -5607,7 +5842,7 @@ fn a_role_called_by_another_name_is_held_still_by_whoever_held_it() {
     let start = go(&start, &change(&start, add_ai(&DANA, "member"), &SAM, &[&SAM, &DANA], &SAM)).unwrap();
 
     let next = calling(&document, &start, &[("member", "volunteer")]);
-    let turn = |state: &State, document: &Value, signers: &[&[u8; 32]]| go(state, &change(state, Act::ChangeAgreement { document: document.clone() }, &SAM, signers, &SAM));
+    let turn = |state: &State, document: &Value, signers: &[&[u8; 32]]| go(state, &change(state, Act::ChangeAgreement { stage: None, document: document.clone() }, &SAM, signers, &SAM));
     let after = turn(&start, &next, &[&SAM]).unwrap_or_else(|why| panic!("{why}"));
     // Everyone who held it holds it, their AI too, for the time they had it.
     let mut held = vec![(did(&BOT), "volunteer".to_string()), (did(&DANA), "volunteer".into()), (did(&ERIN), "volunteer".into()), (did(&SAM), "owner".into())];
@@ -5653,7 +5888,7 @@ fn a_role_called_by_another_name_is_held_still_by_whoever_held_it() {
 fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     let (document, _, start) = team(&[&SAM], &[&DANA], json!({ "needed": { "change_agreement": 1 } }));
     let good = calling(&document, &start, &[("member", "volunteer"), ("owner", "keeper")]);
-    let turn = |document: &Value| go(&start, &change(&start, Act::ChangeAgreement { document: document.clone() }, &SAM, &[&SAM], &SAM));
+    let turn = |document: &Value| go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: document.clone() }, &SAM, &[&SAM], &SAM));
     assert_eq!(turn(&good).unwrap().person(&did(&SAM)).unwrap().roles, ["keeper"]);
     let with = |was: Value| {
         let mut other = good.clone();
@@ -5662,7 +5897,7 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     };
     // Where anyone with the link joins as the role, they join as it by its new name.
     let (open, _, opened) = team(&[&SAM], &[&DANA], json!({ "needed": { "change_agreement": 1 }, "join": { "by_link": true, "let_in": ["owner"], "anyone_as": "member" } }));
-    let renamed = go(&opened, &change(&opened, Act::ChangeAgreement { document: calling(&open, &opened, &[("member", "volunteer")]) }, &SAM, &[&SAM], &SAM)).unwrap();
+    let renamed = go(&opened, &change(&opened, Act::ChangeAgreement { stage: None, document: calling(&open, &opened, &[("member", "volunteer")]) }, &SAM, &[&SAM], &SAM)).unwrap();
     assert_eq!(renamed.rules.join_open.as_deref(), Some("volunteer"));
     // Without a word of it, people hold a role the version does not have.
     let mut silent = good.clone();
@@ -5707,7 +5942,7 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     odd["blocks"][1]["custom"]["roles"]["Odd one"] = json!(["read"]);
     let odd_start = found(&odd, &signed(&odd, &[&SAM, &DANA]), &NoRecords).unwrap();
     let named = calling(&odd, &odd_start, &[("Odd one", "helper")]);
-    assert!(go(&odd_start, &change(&odd_start, Act::ChangeAgreement { document: named }, &SAM, &[&SAM], &SAM)).unwrap().rules.has_role("helper"));
+    assert!(go(&odd_start, &change(&odd_start, Act::ChangeAgreement { stage: None, document: named }, &SAM, &[&SAM], &SAM)).unwrap().rules.has_role("helper"));
     // A first agreement has no version before it, and a stage keeps the agreement's names.
     let mut first = good.clone();
     first.as_object_mut().unwrap().remove("replaces");
@@ -5760,7 +5995,7 @@ fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
     assert_eq!(renamed.page[1], "role.watch");
     assert_eq!(renamed.about[1], ("watch".to_string(), "Takes part.".to_string()));
 
-    // A later stage states neither.
+    // A later stage states neither: it has those of the agreement.
     let stage = |custom: Value| {
         let mut document = plain.clone();
         let mut blocks = document["blocks"].as_array().unwrap()[1..4].to_vec();
@@ -5772,7 +6007,7 @@ fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
         rules(&document).map(|(rules, _)| rules).map_err(|problems| problems.iter().map(|problem| problem.to_string()).collect::<Vec<_>>().join(" "))
     };
     let staged = stage(json!({})).unwrap();
-    assert!(staged.later[0].then.page.is_empty() && !staged.page.is_empty());
+    assert!(!staged.page.is_empty() && staged.later[0].then.page == staged.page);
     for custom in [json!({ "page": page }), json!({ "about": about })] {
         assert!(stage(custom).unwrap_err().contains("said once, for the whole agreement"));
     }
@@ -5811,7 +6046,7 @@ fn a_rename_reaches_every_rule_every_stage_and_everyone_who_holds_the_role() {
     let start = go(&start, &change(&start, give(&SAM, "editor"), &SAM, &[&SAM], &SAM)).unwrap();
     let start = go(&start, &change(&start, add_team_ai("editor", "member"), &SAM, &[&SAM], &SAM)).unwrap();
     assert_eq!(start.person(&did(&SAM)).unwrap().roles, ["editor", "owner"]);
-    let next = Act::ChangeAgreement { document: calling(&document, &start, &[("editor", "writer")]) };
+    let next = Act::ChangeAgreement { stage: None, document: calling(&document, &start, &[("editor", "writer")]) };
     // What it takes is said the same while it waits as when it is made.
     let waits = start.progress(&next, &[]);
     assert_eq!((waits.have, waits.needed, waits.could_sign), (0, 1, vec![did(&SAM)]));
@@ -5826,7 +6061,7 @@ fn a_rename_reaches_every_rule_every_stage_and_everyone_who_holds_the_role() {
     full["blocks"][1]["custom"]["holders"] = json!({ "member": { "at_most": 1 } });
     full["blocks"][2]["custom"]["needed"]["change_agreement"] = json!(1);
     let start = found(&full, &signed(&full, &[&SAM, &DANA]), &NoRecords).unwrap();
-    let renamed = go(&start, &change(&start, Act::ChangeAgreement { document: calling(&full, &start, &[("member", "volunteer")]) }, &SAM, &[&SAM], &SAM)).unwrap();
+    let renamed = go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: calling(&full, &start, &[("member", "volunteer")]) }, &SAM, &[&SAM], &SAM)).unwrap();
     assert_eq!(renamed.held_by("volunteer"), 1);
     assert!(go(&renamed, &change(&renamed, add(&ERIN, "volunteer"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("has room for 1"));
 }
@@ -5838,7 +6073,7 @@ fn a_role_and_its_time_can_change_in_one_version_with_its_name() {
     let start = found(&document, &signed(&document, &[&SAM, &DANA]), &NoRecords).unwrap();
     let mut next = calling(&document, &start, &[("member", "volunteer"), ("owner", "keeper")]);
     next["blocks"][1]["custom"]["terms"]["volunteer"] = json!({ "days": 30 });
-    let entry = change(&start, Act::ChangeAgreement { document: next }, &SAM, &[&SAM], &SAM);
+    let entry = change(&start, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM);
     let after = go(&start, &entry).unwrap();
     let since = |member: &[u8; 32], role: &str| after.held.iter().find(|held| held.member == did(member) && held.role == role).map(|held| held.entry.clone());
     assert_eq!(since(&DANA, "volunteer"), Some(entry.hash()), "another time is counted from this version on");

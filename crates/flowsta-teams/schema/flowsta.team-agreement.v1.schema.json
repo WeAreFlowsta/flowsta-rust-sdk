@@ -740,7 +740,7 @@
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "Later stages of the agreement: rules everyone signs at the start, which come into force when something happens. Nobody signs again for one. Each states the team's whole rules from then on, keeps every role the agreement starts with and every role of the stages listed before it, and leaves changing the agreement with at least one role that starts with it. The stages run one way, in the order listed: once one is in force, one listed before it that never came no longer comes. A new version of the agreement starts its own stages.",
+          "description": "Later stages of the agreement: rules everyone signs at the start, which come into force when something happens. Nobody signs again for one. Each states the team's whole rules from then on, keeps every role the agreement starts with and every role of the stages listed before it, and leaves changing the agreement with at least one role that starts with it. The stages run one way, in the order listed: one comes only once every one listed before it has, so one that never comes holds back those after it until the team signs a new version. Until a stage comes, whoever gives a role can do all it can do from that stage on, today or from then on: an agreement under which nobody could give a role for that reason is refused. A new version of the agreement starts its own stages.",
           "items": {
             "type": "object",
             "required": [
