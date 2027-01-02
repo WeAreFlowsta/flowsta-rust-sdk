@@ -2,7 +2,7 @@
 //! who is a member once they are all applied.
 
 use crate::change::{ask_text, head_text, join_text, place_text, yes_text, Act, Entry, Kind, Signature};
-use crate::cut::Cuts;
+use crate::cut::{Cuts, Hand};
 use crate::keys::{keys_named, InTeam, KnownKeys};
 use crate::rules::{TermLength, is_app_power, is_tool, rules, under, AskRule, How, IfSomeoneCannotAct, Later, May, Objection, Path, Rules, StageWords, Step, StepOf, ThoseWhoAnswer, When, WhoMayPause, COUNTED, MAX_LATER, MAX_MEMBERS};
 use sha2::{Digest, Sha256};
@@ -525,14 +525,11 @@ impl State {
             return Err(NOT_A_PERSON.into());
         }
         let hash = proposal.hash();
-        let named = self.signed_on(proposal, &hash, signature)?;
-        // A change that is not placed yet is none its owner stood behind, or
-        // that anyone vouched for.
-        let keys = named.as_ref().or(self.keys_of(&signature.signer)).ok_or(NOT_KNOWN_BY_KEYS)?;
-        if !self.taken_on(signature, &signature.agreed_text(&self.team, &hash), keys, "") {
-            return Err(OFF_SINCE.into());
+        match self.signed_on(proposal, &hash, signature)? {
+            // By what stands in any line: the change is not placed yet.
+            None => self.why_not_by_person(signature, &signature.agreed_text(&self.team, &hash)),
+            Some(_) => Ok(()),
         }
-        Ok(())
     }
 
     /// Whether a signature counts in this team, over `payload`. Everything
@@ -549,16 +546,10 @@ impl State {
         }
         let person = self.member(&signature.signer).is_some_and(|member| matches!(member.kind, Kind::Person | Kind::ByLink));
         match self.keys_of(&signature.signer) {
-            Some(_) if person || self.member(&signature.signer).is_none() => if self.by_person(signature, payload) { Ok(()) } else { self.why_not(signature, payload) },
+            Some(_) if person || self.member(&signature.signer).is_none() => self.why_not_by_person(signature, payload),
             _ if person => Err(NOT_KNOWN_BY_KEYS.into()),
             _ => signature.holds(payload, records),
         }
-    }
-
-    /// Why a person's signature does not count.
-    fn why_not(&self, signature: &Signature, payload: &str) -> Result<(), String> {
-        signature.by_device_of(payload, self.keys_of(&signature.signer).ok_or(NOT_KNOWN_BY_KEYS)?)?;
-        Err(OFF_SINCE.into())
     }
 
     /// How many people are in the team as a person, away or not: not
@@ -2098,7 +2089,6 @@ pub const REMOVAL_KEEPS_DAYS: u64 = 30;
 const SUSPENDED: &str = "The team suspended you, so you take no part in it until the team lifts that. You can still leave.";
 const NO_KEYS: &str = "Whoever joins a team, or signs in it from outside because its agreement names them, names the key from their recovery phrase with their signature. This signature names none.";
 const NOT_AS_NAMED: &str = "This is not the recovery phrase's key the team's agreement names for this person.";
-pub(crate) const OFF_SINCE: &str = "a signature does not hold: the person took the device that made it off with their recovery phrase";
 const NOT_A_PERSON: &str = "Someone who is not a person in the team signed this change. Only the people it takes sign one.";
 const KEYS_NOT_HERE: &str = "Someone names their keys in what they sign to join the team, or from outside because its agreement names them, and nowhere else.";
 const NOT_KNOWN_BY_KEYS: &str = "a signature does not hold: the team does not know the signer's keys";
@@ -2272,7 +2262,6 @@ pub fn apply(state: &State, entry: &Entry, _records: &impl Records, sealed: &dyn
 
     // Who agreed: every signature must hold, each person once, none dated
     // after the proposal stopped being open.
-    let placed_hash = entry.hash();
     let mut agreed: Vec<String> = Vec::new();
     let mut stranger = false;
     let mut keys = state.keys.clone();
@@ -2283,19 +2272,10 @@ pub fn apply(state: &State, entry: &Entry, _records: &impl Records, sealed: &dyn
             // change. It is not checked: what it takes to check it lies
             // outside the team's history, and readers could differ on it.
             stranger = true;
-        } else {
-            let known = state.signed_on(proposal, &hash, signature)?;
-            let theirs = known.as_ref().or(state.keys_of(who)).ok_or(NOT_KNOWN_BY_KEYS)?;
-            // Made by a device its owner has taken off since, and nobody
-            // else saw it: as if they had not signed.
-            if !state.taken_on(signature, &signature.agreed_text(&state.team, &hash), theirs, &placed_hash) {
-                continue;
-            }
-            if let Some(known) = known {
-                match keys.iter().position(|(did, _)| did == who) {
-                    Some(at) => keys[at].1 = known,
-                    None => keys.push((who.to_string(), known)),
-                }
+        } else if let Some(known) = state.signed_on(proposal, &hash, signature)? {
+            match keys.iter().position(|(did, _)| did == who) {
+                Some(at) => keys[at].1 = known,
+                None => keys.push((who.to_string(), known)),
             }
         }
         if agreed.contains(&signature.signer) {
@@ -2384,11 +2364,9 @@ pub fn apply(state: &State, entry: &Entry, _records: &impl Records, sealed: &dyn
     if entry.placed.keys.is_some() {
         return Err(KEYS_NOT_HERE.into());
     }
-    let (place, theirs) = (place_text(&state.team, &entry.placed_as(), &entry.previous, entry.number, placer, entry.placed.at), state.keys_of(placer).ok_or(NOT_KNOWN_BY_KEYS)?);
-    entry.placed.by_device_of(&place, theirs)?;
-    if !state.taken_on(&entry.placed, &place, theirs, &placed_hash) {
-        return Err(OFF_SINCE.into());
-    }
+    // By what the team knows at this point. Where a device was taken off
+    // since, [`read`] decides between this change and another.
+    entry.placed.by_device_of(&place_text(&state.team, &entry.placed_as(), &entry.previous, entry.number, placer, entry.placed.at), state.keys_of(placer).ok_or(NOT_KNOWN_BY_KEYS)?)?;
     if proposal.open_until.is_some_and(|until| entry.placed.at > until) {
         return Err("This change was placed after it stopped being open.".into());
     }
@@ -3689,8 +3667,9 @@ pub struct Record {
 /// behind it than behind that history.
 ///
 /// What people said of devices of theirs that are off ([`Act::DevicesOff`])
-/// is read before any change, and between two changes as well vouched for,
-/// one that rests on such a device goes last.
+/// is read before any change. Notes by such a device vouch for nothing, and
+/// between two changes as well vouched for, one that it signed or placed goes
+/// last, unless its owner stands behind it.
 ///
 /// The same changes and notes give every reader the same history.
 pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head], records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<Record, String> {
@@ -3744,7 +3723,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
     }
     // What people said of devices of theirs that are off, before any change
     // is read: also what stands in a line that loses.
-    state.cuts = std::sync::Arc::new(Cuts::of(&state.team, &left, &vouchers));
+    state.cuts = std::sync::Arc::new(Cuts::of(&state.team, &left));
     let start = state.clone();
     let mut applied = Vec::new();
     let mut set_aside = Vec::new();
@@ -3752,9 +3731,11 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         let (mut here, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(_, entry)| entry.previous == state.head && Some(entry.number) == state.number.checked_add(1));
         left = rest;
         // Of several copies that hold, every reader takes the same one,
-        // whatever order they came in: copies can differ in who placed them.
+        // whatever order they came in: copies can differ in who signed and
+        // placed them. First one that no device that is off had a hand in:
+        // such a device can put its own name beside anything.
         if here.iter().map(|(hash, _)| hash).collect::<std::collections::HashSet<_>>().len() < here.len() {
-            here.sort_by_cached_key(|(hash, entry)| (hash.clone(), format::canonical_json(&entry.to_value())));
+            here.sort_by_cached_key(|(hash, entry)| (hash.clone(), state.hand_in(entry), format::canonical_json(&entry.to_value())));
         }
         let mut holds: Vec<(String, &Entry, State)> = Vec::new();
         let mut fails: Vec<SetAside> = Vec::new();
@@ -3806,8 +3787,10 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // point where they go.
         // What someone who came in through a link places, their joining
         // or their leaving, goes after anything the team's own people
-        // placed at that point: a link sets nothing of theirs aside.
-        let through_a_link = |entry: &Entry| matches!(entry.proposal.act, Act::Join { .. }) || state.member(&entry.proposal.by).is_some_and(|member| member.kind == Kind::ByLink);
+        // placed at that point: a link sets nothing of theirs aside. So does
+        // the word that devices are off: it is heard from anywhere, and
+        // whoever holds it can place it again.
+        let through_a_link = |entry: &Entry| matches!(entry.proposal.act, Act::Join { .. } | Act::DevicesOff { .. }) || state.member(&entry.proposal.by).is_some_and(|member| member.kind == Kind::ByLink);
         // Of changes as well vouched for, what someone proposes goes after
         // one that takes them out (of the team, or of a role; or suspends
         // them), or that such a change follows. So does a change only
@@ -3842,12 +3825,16 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // well vouched for: it is final, and having too few people is
         // true only for a while, so the change that brought the team
         // back above its number wins the point. It can be said again.
-        // Before all of that, a change that holds only because somebody else
-        // vouched for what a device that is off signed goes after one that
-        // does not: where as many people stand on either side, one of them
-        // helping a thief is not enough.
-        let rests: std::collections::BTreeSet<String> = if holds.len() > 1 { level.iter().filter(|(_, entry, _)| state.rests_on_a_device_that_is_off(entry)).map(|(hash, _, _)| hash.clone()).collect() } else { Default::default() };
-        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), rests.contains(hash), through_a_link(entry), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), by_one_going.contains(hash), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. } | Act::Notice { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
+        // Before all of that, a change that a device that is off signed or
+        // placed, and that its owner does not stand behind, goes after one
+        // without such a hand in it: where as many people stand on either
+        // side, one of them helping a thief is not enough. But whoever was
+        // put out casts no doubt on that by what they say of a device of
+        // their own: where others vouched for it, a change by somebody it
+        // takes out is not enough to put it last.
+        let doubted: std::collections::BTreeSet<String> = if level.len() > 1 { level.iter().filter(|(_, entry, _)| state.hand_in(entry) == Hand::Doubted).map(|(hash, _, _)| hash.clone()).collect() } else { Default::default() };
+        let doubts = most == 0 || level.iter().any(|(hash, _, _)| !doubted.contains(hash) && !by_one_going.contains(hash));
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), doubts && doubted.contains(hash), through_a_link(entry), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), by_one_going.contains(hash), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. } | Act::Notice { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
         holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };
@@ -3867,8 +3854,12 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
 type Follows<'a> = std::collections::BTreeMap<&'a str, Vec<(&'a str, &'a Entry)>>;
 
 /// Who a change takes out of the team or of a role, or suspends, when it
-/// is not their own.
+/// is not their own. Not by a change that a device that is off had a hand in
+/// without its owner standing behind it.
 fn takes_out(state: &State, entry: &Entry) -> Option<String> {
+    if state.hand_in(entry) == Hand::Doubted {
+        return None;
+    }
     let who = match &entry.proposal.act {
         Act::Remove { member } | Act::Suspend { member, .. } | Act::EndMember { member, .. } | Act::TakeRole { member, .. } => member.clone(),
         Act::ReplaceFinish { start } => state.replacing.iter().find(|wait| wait.start == *start)?.who.clone(),

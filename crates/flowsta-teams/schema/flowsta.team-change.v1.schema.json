@@ -831,7 +831,7 @@
         },
         {
           "type": "object",
-          "description": "A person's devices are off: lost, stolen, or no longer theirs. It is signed with the key from their recovery phrase, which no device holds, and carries no other signature, no note and no open_until. Any person in the team places it. What such a device signed counts only as far as its owner stood behind it, or somebody else in the team vouched for it.",
+          "description": "A person's devices are off: lost, stolen, or no longer theirs. It is signed with the key from their recovery phrase, which no device holds, and carries no other signature, no note and no open_until. Any person in the team places it. From its place on nothing such a device signs counts. What is in the history stays; where two changes compete at one point, notes by such a device vouch for nothing, and a change it had a hand in after the one its owner stands behind goes last.",
           "required": [
             "act",
             "devices_off",

@@ -1177,7 +1177,8 @@ fn days_that_began_do_not_move_when_a_device_that_saw_it_is_taken_off() {
         let history = History { founding: &shown.founding, founding_signed: &shown.founding_signed, entries: &shown.entries, heads: &shown.heads, proposals: &[], timed: &shown.timed, holders: Some(&list) };
         history.read(&team_of(&shown), &NoRecords).unwrap().1.get(&notice.hash()).copied()
     };
-    assert_eq!(began(Some(5)), Some(T0 + 4 * DAY), "noted before the device was off");
-    assert_eq!(began(None), Some(T0 + 4 * DAY));
-    assert_eq!(began(Some(3)), None, "noted only after it was");
+    // Whenever that was said, and whenever its time turns up.
+    for said in [None, Some(5), Some(3)] {
+        assert_eq!(began(said), Some(T0 + 4 * DAY), "{said:?}");
+    }
 }

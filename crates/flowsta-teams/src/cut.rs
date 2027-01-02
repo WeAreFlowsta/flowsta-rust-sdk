@@ -9,23 +9,34 @@
 //!
 //! **Every such statement is read before any change is**, wherever it stands,
 //! also in a line that loses: a thief gains nothing by copying it into a line
-//! of their own, or by leaving it out of one. From then on, what a device
-//! that is off signed counts in a change only
+//! of their own, or by leaving it out of one.
 //!
-//! - where the change is on the way to the one its owner stood behind when
-//!   they signed the statement (`after`), or
-//! - where somebody else who was in the team then vouched for it: nobody
-//!   takes back by a statement of their own what others saw.
+//! **It takes nothing out of the history by itself.** Its owner may be the
+//! dishonest one: somebody who was put out must not undo that by saying that
+//! the device they used back then was stolen. It decides where there is a
+//! choice:
 //!
-//! Between two changes at one point that as many people vouched for, one that
-//! rests only on the second of those goes last. Once the statement is placed
-//! in the history, nothing such a device signs after it counts at all.
+//! - Notes by such a device vouch for nothing ([`crate::read`]).
+//! - Between changes at one point that as many people vouched for, one that a
+//!   device signed or placed after the change its owner stands behind
+//!   (`after`) goes last.
+//! - Of several copies of one change, the one no such device had a hand in is
+//!   the one that is read.
+//!
+//! A limit: where its owner was the only person in the team, as at the start
+//! of most teams, no one else's note counts there. With the phrase and a
+//! device of theirs they can begin the team again from that point, also after
+//! they were put out, if they can still write where the team keeps its
+//! history. The history alone does not tell that from a thief who did it.
+//!
+//! Once the statement is placed in the history, nothing such a device signs
+//! after it counts at all.
 
-use crate::change::{place_text, Act, Entry, Kind, Proposal, Signature};
+use crate::change::{place_text, Act, Entry, Proposal, Signature};
 use crate::keys::KnownKeys;
-use crate::record::{Head, State};
+use crate::record::State;
 use flowsta_agreements as format;
-use flowsta_certificates::{signed_by, DevicesOff};
+use flowsta_certificates::{device_hash, signed_by, DevicesOff};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,23 +74,17 @@ impl Proposal {
     }
 }
 
-/// What one statement says, wherever copies of it were placed.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Cut {
-    off: Vec<[u8; 32]>,
-    /// The change its owner stood behind: every one on the way to it, and it.
-    after: (String, u64),
-    /// The placed changes it is in.
-    placed: BTreeSet<String>,
-}
-
 /// Every statement signed with one person's phrase key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Said {
     phrase_key: [u8; 32],
     /// Every device any of them names.
     off: Vec<[u8; 32]>,
-    cuts: Vec<Cut>,
+    /// For each that is a change of its own ([`Act::DevicesOff`]): the
+    /// devices it names, and the number and hash of the last change its
+    /// owner stood behind. A list somebody names on joining says nothing of
+    /// that, so it is not among these.
+    stands: BTreeSet<(Vec<[u8; 32]>, u64, String)>,
 }
 
 /// Every statement in what was placed in a team, in whatever line.
@@ -91,9 +96,6 @@ pub(crate) struct Cuts {
     /// Where each placed change stands among the others: one is on the way
     /// to another when its two numbers lie around the other's.
     places: BTreeMap<String, (u64, usize, usize)>,
-    /// The notes behind each change that someone with devices off signed or placed.
-    vouchers: BTreeMap<String, Vec<usize>>,
-    heads: Vec<Head>,
 }
 
 fn places(entries: &[(String, &Entry)]) -> BTreeMap<String, (u64, usize, usize)> {
@@ -125,174 +127,143 @@ fn places(entries: &[(String, &Entry)]) -> BTreeMap<String, (u64, usize, usize)>
 
 impl Cuts {
     /// Collects them from everything placed.
-    pub(crate) fn of(team: &str, entries: &[(String, &Entry)], vouchers: &BTreeMap<String, Vec<&Head>>) -> Cuts {
-        let mut found: BTreeMap<(&str, [u8; 32]), Vec<Cut>> = BTreeMap::new();
-        let mut add = |who, phrase_key, off: &[[u8; 32]], after: (String, u64), hash: &String| {
-            let cuts = found.entry((who, phrase_key)).or_default();
-            match cuts.iter_mut().find(|cut| cut.off == off && cut.after == after) {
-                Some(cut) => {
-                    cut.placed.insert(hash.clone());
-                }
-                None => cuts.push(Cut { off: off.to_vec(), after, placed: BTreeSet::from([hash.clone()]) }),
-            }
-        };
-        for (hash, entry) in entries.iter().filter(|(_, entry)| entry.proposal.team == team) {
+    pub(crate) fn of(team: &str, entries: &[(String, &Entry)]) -> Cuts {
+        let mut all = Cuts::default();
+        for (_, entry) in entries.iter().filter(|(_, entry)| entry.proposal.team == team) {
             let proposal = &entry.proposal;
             if let Act::DevicesOff { off, phrase_key, after_number, after, .. } = &proposal.act {
                 if proposal.holds_by_phrase().is_ok() {
-                    add(proposal.by.as_str(), *phrase_key, &off.off, (after.clone(), *after_number), hash);
+                    let said = all.said_by(&proposal.by, phrase_key);
+                    said.off.extend(&off.off);
+                    said.stands.insert((off.off.clone(), *after_number, after.clone()));
                 }
             }
-            // The list someone names when they join or come back: with a
-            // device that leads to the phrase, they stand behind the change
-            // that brings them in.
             for signature in &entry.signatures {
                 let Some(named) = signature.keys.as_ref().filter(|keys| keys.devices_off.is_some()) else { continue };
                 let Ok(known) = KnownKeys::named(named, &signature.signer, None) else { continue };
                 if signature.by_device_of(&signature.agreed_text(team, &proposal.hash()), &known).is_ok() {
-                    add(signature.signer.as_str(), known.phrase_key, &known.off, (hash.clone(), entry.number), hash);
+                    all.said_by(&signature.signer, &known.phrase_key).off.extend(&known.off);
                 }
             }
         }
-        if found.is_empty() {
-            return Cuts::default();
+        if all.said.is_empty() {
+            return all;
         }
-        let mut all = Cuts { places: places(entries), ..Cuts::default() };
-        for ((who, phrase_key), mut cuts) in found {
-            cuts.sort();
-            let mut off: Vec<[u8; 32]> = cuts.iter().flat_map(|cut| cut.off.iter().copied()).collect();
-            off.sort_unstable();
-            off.dedup();
-            all.said.entry(who.to_string()).or_default().push(Said { phrase_key, off, cuts });
+        for said in all.said.values_mut() {
+            said.sort_by_key(|said| said.phrase_key);
+            for said in said {
+                said.off.sort_unstable();
+                said.off.dedup();
+            }
         }
-        // One note stands behind many changes: it is kept once.
-        let of_them: BTreeSet<&str> = entries
-            .iter()
-            .filter(|(_, entry)| std::iter::once(&entry.placed).chain(&entry.signatures).any(|signature| all.said.contains_key(&signature.signer)))
-            .map(|(hash, _)| hash.as_str())
-            .collect();
-        let mut kept: std::collections::HashMap<*const Head, usize> = Default::default();
-        for hash in of_them {
-            let behind = vouchers.get(hash).into_iter().flatten().map(|head| {
-                *kept.entry(*head as *const Head).or_insert_with(|| {
-                    all.heads.push((*head).clone());
-                    all.heads.len() - 1
-                })
-            });
-            all.vouchers.insert(hash.to_string(), behind.collect());
-        }
+        all.places = places(entries);
         all
     }
 
-    fn of_person(&self, who: &str, keys: &KnownKeys) -> Option<&Said> {
-        self.said.get(who)?.iter().find(|said| said.phrase_key == keys.phrase_key)
+    fn said_by(&mut self, who: &str, phrase_key: &[u8; 32]) -> &mut Said {
+        let all = self.said.entry(who.to_string()).or_default();
+        let at = all.iter().position(|said| said.phrase_key == *phrase_key).unwrap_or(all.len());
+        if at == all.len() {
+            all.push(Said { phrase_key: *phrase_key, ..Said::default() });
+        }
+        &mut all[at]
     }
 
-    /// Whether whoever said this stood behind the change `entry`.
-    fn stood_behind(&self, cut: &Cut, entry: &str) -> bool {
-        let (Some((number, from, to)), Some((_, came, left))) = (self.places.get(&cut.after.0), self.places.get(entry)) else { return false };
-        *number == cut.after.1 && came <= from && to <= left
+    pub(crate) fn is_empty(&self) -> bool {
+        self.said.is_empty()
+    }
+
+    fn of_person(&self, who: &str, phrase_key: &[u8; 32]) -> Option<&Said> {
+        self.said.get(who)?.iter().find(|said| said.phrase_key == *phrase_key)
+    }
+
+    /// Whether the change `entry` is `after`, or on the way to it.
+    fn on_the_way(&self, entry: &str, number: u64, after: &str) -> bool {
+        let (Some((have, from, to)), Some((_, came, left))) = (self.places.get(after), self.places.get(entry)) else { return false };
+        *have == number && came <= from && to <= left
+    }
+
+    /// What the device behind a signature on the change `entry` is. The
+    /// signature holds: that is checked before.
+    fn device_on(&self, signature: &Signature, phrase_key: &[u8; 32], entry: &str) -> Hand {
+        let Some(said) = self.of_person(&signature.signer, phrase_key) else { return Hand::Good };
+        let devices = leads_through(signature, phrase_key);
+        let names = |off: &[[u8; 32]]| devices.iter().any(|device| off.binary_search(device).is_ok());
+        if !names(&said.off) {
+            return Hand::Good;
+        }
+        // Where several statements name it, each of them has to stand behind
+        // the change: a later one does not bring back what an earlier one
+        // left out.
+        let mut named = said.stands.iter().filter(|(off, _, _)| names(off)).peekable();
+        if named.peek().is_some() && named.all(|(_, number, after)| self.on_the_way(entry, *number, after)) { Hand::StoodBehind } else { Hand::Doubted }
     }
 }
 
-/// What a signature on a placed change is worth, where the device that made
-/// it may have been taken off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Worth {
-    /// The device is not off by anything in the history, or its owner stood
-    /// behind this change.
-    Full,
-    /// It is off, and somebody else vouched for this change.
-    Vouched,
-    Nothing,
+/// The devices a signature rests on, by hash: the one that made it, and each
+/// that approved the one before, up to the first with the phrase typed on it.
+fn leads_through(signature: &Signature, phrase_key: &[u8; 32]) -> Vec<[u8; 32]> {
+    let mut devices = Vec::new();
+    let mut next = signature.certificate.as_ref();
+    while let Some(certificate) = next {
+        devices.push(device_hash(&certificate.device_key));
+        if certificate.enrollment_signature.as_ref().is_some_and(|signature| signed_by(phrase_key, signature, certificate.statement().as_bytes())) {
+            break;
+        }
+        next = certificate.approval.as_ref().map(|approval| &approval.certificate);
+    }
+    devices
+}
+
+/// Whether a device that is off had a hand in a placed change, the worst last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Hand {
+    /// None had.
+    Good,
+    /// One signed or placed it, and its owner stands behind it.
+    StoodBehind,
+    /// One did, and its owner does not say that they stand behind it.
+    Doubted,
 }
 
 impl State {
-    /// The statements by which the device that made a signature is off, of
-    /// those the team does not know of at this point. None where the
-    /// signature does not hold by what it does know.
-    fn off_by(&self, signature: &Signature, payload: &str, keys: &KnownKeys) -> Option<Vec<&Cut>> {
-        signature.by_device_of(payload, keys).ok()?;
-        let with = |off: &[[u8; 32]]| KnownKeys { off: off.to_vec(), ..keys.clone() };
-        let Some(said) = self.cuts.of_person(&signature.signer, keys) else { return Some(Vec::new()) };
-        if signature.by_device_of(payload, &with(&said.off)).is_ok() {
-            return Some(Vec::new());
-        }
-        Some(said.cuts.iter().filter(|cut| signature.by_device_of(payload, &with(&cut.off)).is_err()).collect())
-    }
-
     /// Whether a person the team knows made this signature, in the team or
     /// out of it: with a device of theirs that is not off by anything in the
     /// history, also by what was placed after this point.
     pub fn by_person(&self, signature: &Signature, payload: &str) -> bool {
-        self.off_later(signature, payload).is_some_and(|off| off.is_empty())
+        self.why_not_by_person(signature, payload).is_ok()
     }
 
-    /// The placed changes after which a person's signature stopped counting,
-    /// as the device that made it was taken off: none where it still counts,
-    /// and `None` where it did not at this point either. For a reader who
-    /// knows by the network's time that something was signed before those.
-    pub fn off_later(&self, signature: &Signature, payload: &str) -> Option<Vec<&str>> {
-        let off = self.off_by(signature, payload, self.keys_of(&signature.signer)?)?;
-        Some(off.into_iter().flat_map(|cut| cut.placed.iter().map(String::as_str)).collect())
+    pub(crate) fn why_not_by_person(&self, signature: &Signature, payload: &str) -> Result<(), String> {
+        let known = self.keys_of(&signature.signer).ok_or("the team does not know this person by their keys")?;
+        let Some(said) = self.cuts.of_person(&signature.signer, &known.phrase_key) else { return signature.by_device_of(payload, known) };
+        let off = [said.off.as_slice(), &known.off].concat();
+        signature.by_device_of(payload, &KnownKeys { off, ..known.clone() })
     }
 
-    /// What a signature on the change `entry` is worth, by someone with
-    /// these keys, which it holds by: that is checked before. Where several
-    /// statements take the device off, its owner stood behind a change only
-    /// if each of them says so: a later one does not bring back what an
-    /// earlier one left out.
-    fn worth(&self, signature: &Signature, payload: &str, keys: &KnownKeys, entry: &str) -> Worth {
-        if self.cuts.of_person(&signature.signer, keys).is_none() {
-            return Worth::Full;
+    /// The same by what the team knew at this point, whatever was said of
+    /// the device since. For what somebody saw: a device taken off later
+    /// still saw it.
+    pub fn by_person_then(&self, signature: &Signature, payload: &str) -> bool {
+        signature.keys.is_none() && self.keys_of(&signature.signer).is_some_and(|known| signature.by_device_of(payload, known).is_ok())
+    }
+
+    /// Whether a device that is off had a hand in a placed change that holds
+    /// at this point.
+    pub(crate) fn hand_in(&self, entry: &Entry) -> Hand {
+        if self.cuts.is_empty() {
+            return Hand::Good;
         }
-        match self.off_by(signature, payload, keys) {
-            None => Worth::Nothing,
-            Some(off) if off.iter().all(|cut| self.cuts.stood_behind(cut, entry)) => Worth::Full,
-            Some(_) if self.vouched_by_another(entry, &signature.signer) => Worth::Vouched,
-            Some(_) => Worth::Nothing,
-        }
-    }
-
-    /// Whether someone in the team at this point, other than `who`, wrote a
-    /// note that stands behind this change.
-    fn vouched_by_another(&self, entry: &str, who: &str) -> bool {
-        self.cuts.vouchers.get(entry).into_iter().flatten().filter_map(|at| self.cuts.heads.get(*at)).any(|head| {
-            let did = head.signed.signer.as_str();
-            did != who && self.person(did).is_some() && !self.is_suspended(did) && head.signed.keys.is_none() && self.by_person(&head.signed, &head.text())
-        })
-    }
-
-    /// Whether a signature on the change `entry`, by someone with these
-    /// keys, counts.
-    pub(crate) fn taken_on(&self, signature: &Signature, payload: &str, keys: &KnownKeys, entry: &str) -> bool {
-        self.worth(signature, payload, keys, entry) != Worth::Nothing
-    }
-
-    fn worth_on(&self, entry: &Entry, hash: &str, proposal: &str, signature: &Signature) -> Worth {
-        let named = signature.keys.as_ref().and_then(|keys| KnownKeys::named(keys, &signature.signer, self.keys_of(&signature.signer)).ok());
-        let Some(keys) = named.as_ref().or(self.keys_of(&signature.signer)) else { return Worth::Nothing };
-        self.worth(signature, &signature.agreed_text(&entry.proposal.team, proposal), keys, hash)
-    }
-
-    /// Who signed a placed change, of those whose signature counts on it. A
-    /// signature made by a device its owner took off can be on a change that
-    /// holds without it.
-    pub fn signers(&self, entry: &Entry) -> Vec<String> {
-        let (hash, proposal) = (entry.hash(), entry.proposal.hash());
-        entry.signatures.iter().filter(|signature| self.worth_on(entry, &hash, &proposal, signature) != Worth::Nothing).map(|signature| signature.signer.clone()).collect()
-    }
-
-    /// Whether a change holds only because somebody else vouched for what a
-    /// device that is off signed.
-    pub(crate) fn rests_on_a_device_that_is_off(&self, entry: &Entry) -> bool {
-        if self.cuts.said.is_empty() {
-            return false;
-        }
-        let (hash, proposal) = (entry.hash(), entry.proposal.hash());
-        let place = place_text(&self.team, &entry.placed_as(), &entry.previous, entry.number, &entry.placed.signer, entry.placed.at);
-        entry.signatures.iter().any(|signature| self.worth_on(entry, &hash, &proposal, signature) == Worth::Vouched)
-            || self.keys_of(&entry.placed.signer).is_some_and(|keys| self.worth(&entry.placed, &place, keys, &hash) == Worth::Vouched)
+        let hash = entry.hash();
+        let of = |signature: &Signature| {
+            let phrase_key = signature.keys.as_ref().map(|keys| keys.phrase_key).or(self.keys_of(&signature.signer).map(|known| known.phrase_key));
+            phrase_key.map_or(Hand::Good, |phrase_key| self.cuts.device_on(signature, &phrase_key, &hash))
+        };
+        // Whoever joins names their keys with their signature, and can place
+        // the change themselves.
+        let placer = entry.signatures.iter().filter(|signature| signature.signer == entry.placed.signer).find_map(|signature| signature.keys.as_ref()).map(|keys| keys.phrase_key);
+        let placed = placer.map_or_else(|| of(&entry.placed), |phrase_key| self.cuts.device_on(&entry.placed, &phrase_key, &hash));
+        entry.signatures.iter().map(of).max().unwrap_or(Hand::Good).max(placed)
     }
 
     /// The team once devices of someone are off ([`Act::DevicesOff`]).
@@ -316,7 +287,9 @@ impl State {
             return Err("A change that takes devices off is signed with the recovery phrase's key alone.".into());
         }
         let now = known.with_off(&off.identity, Some(*mail_key), off)?;
-        if now == *known {
+        // A word that names no new device changes nothing that counts, and
+        // anyone could place it over and over.
+        if now.off.len() == known.off.len() {
             return Err("The team knows already that these devices are off.".into());
         }
         let placer = entry.placed.signer.as_str();
@@ -330,27 +303,19 @@ impl State {
             return Err("Whoever places a change names no keys with it.".into());
         }
         entry.placed.by_device_of(&text, keys)?;
-        if !self.taken_on(&entry.placed, &text, keys, &entry.hash()) {
-            return Err(crate::record::OFF_SINCE.into());
-        }
 
         let mut next = self.clone();
         if let Some(have) = next.keys.iter_mut().find(|(did, _)| did == by) {
             have.1 = now;
         }
-        if let Some(member) = next.members.iter_mut().find(|member| own && member.did == by) {
+        if let Some(member) = next.members.iter_mut().find(|member| member.did == placer) {
             member.last = entry.number;
         }
         // The device knows the secrets of the links it opened as them, and
-        // may have said yes as them.
+        // may have said yes as them. What was asked goes on: an ask or a yes
+        // from it counts for nothing already ([`State::counts`]).
         next.links.retain(|link| link.by != by);
         next.standing.retain(|yes| !yes.by.iter().any(|did| did == by));
-        // What was asked is asked again, so that no yes it gave meanwhile
-        // counts. Not for someone who came in through a link: they say yes to
-        // nothing, and a stranger would put everybody's asks again.
-        if self.member(by).is_some_and(|member| member.kind == Kind::Person) {
-            next.asks_from = entry.hash();
-        }
         next.tie = None;
         next.number = entry.number;
         next.head = entry.hash();

@@ -514,7 +514,7 @@ impl Line {
             let Ok(next) = teams::apply(&state, &applied.entry, records, sealed) else { break };
             meet(&next);
             let after = holds_at(&next, ours);
-            let (number, signers) = (applied.entry.number, state.signers(&applied.entry));
+            let (number, signers) = (applied.entry.number, applied.entry.signatures.iter().map(|signature| signature.signer.clone()).collect::<Vec<_>>());
             // Another agreement can call roles by other names.
             let same_rules = state.rules.hash == next.rules.hash;
             for (who, had) in &before {

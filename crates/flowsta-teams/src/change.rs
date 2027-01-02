@@ -249,8 +249,8 @@ pub enum Act {
     /// Devices of whoever proposes it are off: lost, stolen, or no longer
     /// theirs. Signed with the key from their recovery phrase alone
     /// ([`crate::devices_off_text`]), which no device holds, and placed by
-    /// anyone in the team. What such a device signed counts only as far as
-    /// its owner stood behind it or somebody else vouched for it.
+    /// anyone in the team. It takes back nothing that is in the history: it
+    /// decides between two lines of it, and from its place on.
     DevicesOff {
         /// The statement, the same one everywhere they use their identity.
         off: DevicesOff,
@@ -326,7 +326,7 @@ impl Act {
     /// at the same point of the history, one of these goes first: so an
     /// invite taken back at the moment it is accepted is taken back.
     pub fn reduces_trust(&self) -> bool {
-        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::Suspend { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. } | Act::DevicesOff { .. })
+        matches!(self, Act::Remove { .. } | Act::Leave | Act::TakeRole { .. } | Act::EndTerm { .. } | Act::EndMember { .. } | Act::Suspend { .. } | Act::PauseAi { .. } | Act::PauseTool { .. } | Act::EndStandingYes { .. } | Act::ReplaceCancel { .. } | Act::TakeBack { .. } | Act::Object { .. } | Act::EndLink { .. })
     }
 }
 
