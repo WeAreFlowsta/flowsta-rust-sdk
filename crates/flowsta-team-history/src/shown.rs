@@ -202,7 +202,7 @@ impl ShownTeam {
             let ask = of_app(&is.app_ask).union(&by_yes).cloned().collect();
             may.insert(mark(&state.team, &member.did), May { can, ask, yes, until: is.until, away: is.away, by_link: is.by_link });
         }
-        let line = Line::of(&history, founded, &record, &sealed, records, &ours, may, question.known, question.now);
+        let line = Line::of(&history, &record, &sealed, records, &ours, may, question.known, question.now);
         let (known, stands) = line.after(question.known, &mark(&state.team, question.by));
         let known = known.within(KNOWN_MAX).ok_or(Refused::TooMuch)?;
         // Answers are read from what was shown itself: then a person the

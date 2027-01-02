@@ -31,7 +31,8 @@ pub struct PersonKeys {
     /// changes: whoever comes back to a team names the same.
     pub phrase_key: [u8; 32],
     /// The key that what is meant for them alone is sealed to, where it is
-    /// not their identity's: the team's own secrets.
+    /// not their identity's: the team's own secrets. Needed beside
+    /// `devices_off`, as those devices hold the identity's.
     pub mail_key: Option<[u8; 32]>,
     /// Their latest statement that devices of theirs are off, where there is one.
     pub devices_off: Option<DevicesOff>,
@@ -103,20 +104,29 @@ impl KnownKeys {
         if before.is_some_and(|before| before.phrase_key != keys.phrase_key) {
             return Err("This is not the recovery phrase's key the team knows this person by.".into());
         }
-        let none: &[[u8; 32]] = &[];
-        let (number, off) = before.map_or((0, none), |before| (before.number, before.off.as_slice()));
-        let (number, off) = match &keys.devices_off {
-            None if number == 0 => (0, Vec::new()),
-            None => return Err("The team knows of devices this person took off, and what they name leaves that out.".into()),
-            Some(said) => {
-                if said.identity != key {
-                    return Err("The statement that devices are off is another identity's.".into());
-                }
-                said.holds(&keys.phrase_key).map_err(|why| format!("The statement that devices are off does not hold: {why}."))?;
-                (said.number, said.after(number, off).map_err(|why| format!("The statement that devices are off does not hold: {why}."))?)
-            }
-        };
-        Ok(KnownKeys { phrase_key: keys.phrase_key, mail_key: keys.mail_key, number, off })
+        let fresh = KnownKeys { phrase_key: keys.phrase_key, mail_key: None, number: 0, off: Vec::new() };
+        match &keys.devices_off {
+            None if before.is_none_or(|before| before.number == 0) => Ok(KnownKeys { mail_key: keys.mail_key, ..fresh }),
+            None => Err("The team knows of devices this person took off, and what they name leaves that out.".into()),
+            Some(said) => before.unwrap_or(&fresh).with_off(&key, keys.mail_key, said),
+        }
+    }
+
+    /// What is known once a statement of theirs that devices are off is read.
+    /// With it comes a new key for what is meant for them alone: a device that
+    /// is off holds the identity's, and the one before.
+    pub(crate) fn with_off(&self, identity: &[u8; 32], mail_key: Option<[u8; 32]>, said: &DevicesOff) -> Result<KnownKeys, String> {
+        if said.identity != *identity {
+            return Err("The statement that devices are off is another identity's.".into());
+        }
+        let not = |why: &str| format!("The statement that devices are off does not hold: {why}.");
+        said.holds(&self.phrase_key).map_err(not)?;
+        let off = said.after(self.number, &self.off).map_err(not)?;
+        let mail_key = mail_key.filter(|key| key != identity).ok_or("Whoever took devices off names a new mail_key too: what is meant for them alone would reach those devices by the old one.")?;
+        if off.len() > self.off.len() && self.mail_key == Some(mail_key) {
+            return Err("The mail_key is the one from before these devices were off, and they hold it.".into());
+        }
+        Ok(KnownKeys { phrase_key: self.phrase_key, mail_key: Some(mail_key), number: said.number, off })
     }
 }
 

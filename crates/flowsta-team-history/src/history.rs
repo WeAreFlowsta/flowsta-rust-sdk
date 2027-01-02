@@ -106,6 +106,23 @@ impl History<'_> {
         self.entries.iter().map(|entry| (entry.hash(), (entry.previous.clone(), entry.number))).collect()
     }
 
+    /// Whether a note shows that its writer had seen what it follows. A
+    /// device taken off later still saw what it saw: its note counts when the
+    /// network held it no later than the word that the device is off, so days
+    /// that began do not move. While the time of that word is not known the
+    /// note counts too, as it did before the word came.
+    fn saw(&self, state: &teams::State, head: &teams::Head, times: &BTreeMap<String, Times>, records: &impl Records) -> bool {
+        if state.counts(&head.signed, &head.text(), records).is_ok() {
+            return true;
+        }
+        if head.signed.keys.is_some() {
+            return false;
+        }
+        let Some(off) = state.off_later(&head.signed, &head.text()) else { return false };
+        let said = off.iter().filter_map(|placed| times.get(*placed)).map(|times| times.from).min();
+        said.is_none_or(|said| times.get(&head_about(head)).is_some_and(|note| note.from <= said))
+    }
+
     /// When the wait to replace an owner began, for the change that began
     /// it, with the team as it stood then.
     ///
@@ -145,7 +162,7 @@ impl History<'_> {
             .heads
             .iter()
             .filter(|head| head.team == state.team && others.contains(&head.signed.signer.as_str()) && self.follows(chain, head, &hash, start.number))
-            .filter(|head| state.counts(&head.signed, &head.text(), records).is_ok())
+            .filter(|head| self.saw(state, head, times, records))
             .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
             .min()?;
         Some(held.max(seen))
@@ -188,7 +205,7 @@ impl History<'_> {
                 self.heads
                     .iter()
                     .filter(|head| head.team == state.team && head.signed.signer == *person && self.follows(chain, head, &hash, start.number))
-                    .filter(|head| state.counts(&head.signed, &head.text(), records).is_ok())
+                    .filter(|head| self.saw(state, head, times, records))
                     .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
                     .min()
             })
@@ -228,7 +245,7 @@ impl History<'_> {
             // may let the change that ends it in: read again until nothing
             // new is found.
             let mut found: BTreeMap<String, u64> = BTreeMap::new();
-            let mut state = teams::found(document, self.founding_signed, records)?;
+            let mut state = record.start.clone();
             for applied in &record.applied {
                 let Ok(next) = teams::apply(&state, &applied.entry, records, &sealed) else { break };
                 state = next;
