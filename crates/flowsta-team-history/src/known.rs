@@ -1,5 +1,5 @@
 use crate::history::History;
-use flowsta_certificates::Records;
+use flowsta_certificates::{Records, MAX_OFF};
 use flowsta_teams as teams;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const KEPT_MAX: usize = 4;
 /// How far ahead of the server's clock a note may be dated.
 const AHEAD_MS: u64 = 10 * 60 * 1000;
+/// Which form [`Known::to_value`] writes, so that a later one can be told apart.
+const VERSION: u64 = 1;
 /// What ends a line that stands for several put together: no change has it.
 const TOGETHER: &str = "together";
 
@@ -74,12 +76,45 @@ const TOGETHER: &str = "together";
 /// - A team of two does not settle which of two lines goes on while they
 ///   disagree.
 ///
+/// **Devices that are off.** Which devices were taken off with a recovery
+/// phrase is kept too, out of every line shown, for each phrase that someone
+/// is known by in a line that is kept, and holds for all lines. A stolen
+/// device does not speak in one that leaves that out. Nor is a line taken on
+/// for what such a device changed in it since, before someone has gone on from
+/// there, or noted it, with a device that is not off, who was in the team
+/// where the line parts from the first. Whoever is known by one phrase in one
+/// line and by another in the next says nothing about which of the two goes
+/// on: one of them may be a thief's. What is left:
+///
+/// - What such a device said before the server knew holds until its owner's
+///   next note, and for good where they write no more. It can date a note ten
+///   minutes ahead, so it can take the note after that.
+/// - What it changed before the server knew stays until it is outvoted.
+/// - Somebody who signs a change on a device and then calls that off holds up
+///   what came after it, a removal too, until somebody else notes it.
+/// - Somebody who was put out by someone who joined after a server last heard
+///   of the team can hold that up for good in the same way, where nobody else
+///   who was in the team then still writes notes: it looks as a thief's
+///   friend does. Showing the team when someone joins leaves no room for it.
+/// - It can still sign in to the server as its owner, if the server lets an
+///   identity's key alone do that.
+///
 /// Whoever runs the server can forget what was known of a team (`None` in
 /// the next question), once they know by other means who is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Known {
     /// The line answers are read from, then the others.
     pub kept: Vec<Kept>,
+    /// The devices taken off with each recovery phrase that someone is known
+    /// by in a line here ([`Kept::phrases`]), all as marks. At most
+    /// [`MAX_OFF`] for each: only whoever has the phrase can add to them, and
+    /// whoever adds more harms nobody else.
+    pub off: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// A key or a device as [`Known`] has it.
+fn key_mark(team: &str, key: &[u8; 32]) -> String {
+    mark(team, &hex::encode(key))
 }
 
 /// One line of a team's changes, as a server was told of it.
@@ -96,6 +131,9 @@ pub struct Kept {
     /// Who stood behind it: the number of the newest change each person
     /// signed, placed or noted, and when they last did, by their clock.
     pub stood: BTreeMap<String, (u64, u64)>,
+    /// The recovery phrase each person is known by in it, whoever was ever
+    /// one: a mark of its key.
+    pub phrases: BTreeMap<String, String>,
     /// What it took from each person, and the newest change that did:
     /// [`OUT`] for being in the team, a power, or a power with [`FREELY`]
     /// or [`YES`] before it; [`PUT_OUT`], [`CHOSEN`], [`ROLE`] and
@@ -260,6 +298,15 @@ impl Kept {
         }
     }
 
+    /// Whether this person is not known by one phrase here and by another
+    /// there.
+    fn one_phrase(&self, other: &Kept, who: &str) -> bool {
+        match (self.phrases.get(who), other.phrases.get(who)) {
+            (Some(here), Some(there)) => here == there,
+            _ => true,
+        }
+    }
+
     /// When the server was first told of the change `number`. Where that is
     /// not known, nothing is newer.
     fn told_of(&self, number: u64) -> u64 {
@@ -287,10 +334,19 @@ impl Kept {
                 }
             }
         }
+        // Where the two differ, the phrase that is not the first line's: then
+        // they say nothing between this and that.
+        let mut phrases = self.phrases.clone();
+        for (who, phrase) in &other.phrases {
+            let have = phrases.entry(who.clone()).or_insert_with(|| phrase.clone());
+            if first.phrases.get(who) == Some(&*have) {
+                have.clone_from(phrase);
+            }
+        }
         let mut times: Vec<u64> = (1..=split as u64).map(|number| self.told_of(number).min(other.told_of(number))).collect();
         times.push(told);
         // What a line gives is read from the first alone, and this never becomes it.
-        Kept { line, told: runs(&times), stood, took, gave: BTreeMap::new(), may: BTreeMap::new() }
+        Kept { line, told: runs(&times), stood, phrases, took, gave: BTreeMap::new(), may: BTreeMap::new() }
     }
 
     fn to_value(&self) -> Value {
@@ -298,6 +354,7 @@ impl Kept {
             "line": self.line,
             "told": self.told,
             "stood": self.stood.iter().map(|(who, (number, at))| (who.clone(), json!([number, at]))).collect::<serde_json::Map<_, _>>(),
+            "phrases": self.phrases,
             "took": self.took,
             "gave": self.gave,
             "may": self.may.iter().map(|(who, may)| (who.clone(), json!({ "can": may.can, "ask": may.ask, "yes": may.yes, "until": may.until, "away": may.away, "by_link": may.by_link }))).collect::<serde_json::Map<_, _>>(),
@@ -314,6 +371,7 @@ impl Kept {
         let words = |value: Option<&Value>| -> Option<BTreeSet<String>> { value?.as_array()?.iter().map(|one| one.as_str().map(str::to_string)).collect() };
         let numbers = |value: Option<&Value>| -> Option<BTreeMap<String, u64>> { value?.as_object()?.iter().map(|(what, number)| Some((what.clone(), number.as_u64()?))).collect() };
         let stood = object("stood")?.iter().map(|(who, both)| Some((who.clone(), (both.get(0)?.as_u64()?, both.get(1)?.as_u64()?)))).collect::<Option<_>>()?;
+        let phrases = object("phrases")?.iter().map(|(who, phrase)| Some((who.clone(), phrase.as_str().filter(|phrase| half(phrase))?.to_string()))).collect::<Option<_>>()?;
         let things = |key: &str| -> Option<BTreeMap<String, BTreeMap<String, u64>>> { object(key)?.iter().map(|(who, things)| Some((who.clone(), numbers(Some(things))?))).collect() };
         let told: Vec<(u64, u64)> = value.get("told")?.as_array()?.iter().map(|both| Some((both.get(0)?.as_u64()?, both.get(1)?.as_u64()?))).collect::<Option<_>>()?;
         if told.first().map(|(from, _)| *from) != (!line.is_empty()).then_some(1) || told.windows(2).any(|two| two[0].0 >= two[1].0) {
@@ -330,42 +388,80 @@ impl Kept {
                 Some((who.clone(), May { can: words(may.get("can"))?, ask: words(may.get("ask"))?, yes: numbers(may.get("yes"))?, until, away: is("away")?, by_link: is("by_link")? }))
             })
             .collect::<Option<_>>()?;
-        Some(Kept { line, told, stood, took: things("took")?, gave: things("gave")?, may })
+        Some(Kept { line, told, stood, phrases, took: things("took")?, gave: things("gave")?, may })
     }
 }
 
 impl Known {
     pub fn to_value(&self) -> Value {
-        json!({ "kept": self.kept.iter().map(Kept::to_value).collect::<Vec<_>>() })
+        json!({
+            "version": VERSION,
+            "kept": self.kept.iter().map(Kept::to_value).collect::<Vec<_>>(),
+            "off": self.off,
+        })
     }
 
     /// Reads what [`Known::to_value`] wrote. `None` for anything else: a
     /// server then has lost what it knew, which is not the same as never
     /// having been told.
     pub fn from_value(value: &Value) -> Option<Known> {
+        if value.get("version")?.as_u64() != Some(VERSION) {
+            return None;
+        }
         let kept: Vec<Kept> = value.get("kept")?.as_array()?.iter().map(Kept::from_value).collect::<Option<_>>()?;
-        (!kept.is_empty()).then_some(Known { kept })
+        let half = |text: &str| text.len() == 32 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        let marked = |value: &Value| value.as_str().filter(|text| half(text)).map(str::to_string);
+        let off = value.get("off")?.as_object()?.iter().map(|(phrase, devices)| Some((phrase.clone(), devices.as_array()?.iter().map(marked).collect::<Option<_>>()?))).collect::<Option<BTreeMap<_, _>>>()?;
+        (!kept.is_empty() && off.keys().all(|phrase| half(phrase))).then_some(Known { kept, off })
+    }
+
+    /// With the devices that are off by either, of those who are known by
+    /// their phrase in a line that is kept.
+    fn with_off(kept: Vec<Kept>, known: &BTreeMap<String, BTreeSet<String>>, heard: &BTreeMap<String, BTreeSet<String>>) -> Known {
+        let named: BTreeSet<&String> = kept.iter().flat_map(|have| have.phrases.values()).collect();
+        let mut off: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (phrase, devices) in known.iter().chain(heard).filter(|(phrase, devices)| named.contains(phrase) && !devices.is_empty()) {
+            let have = off.entry(phrase.clone()).or_default();
+            for device in devices {
+                if have.len() < MAX_OFF {
+                    have.insert(device.clone());
+                }
+            }
+        }
+        Known { kept, off }
     }
 
     /// This in at most `most` bytes as text. What is beside the first line
-    /// gives way first, then whoever is in that alone, and then how much is
-    /// known of when each thing in the first was given. `None` where the
-    /// team itself has more in it.
+    /// gives way first, then whoever is in that alone, then how much is
+    /// known of when each thing in the first was given, and last the keys of
+    /// whoever is not in the team now. `None` where the team itself has more
+    /// in it.
     pub(crate) fn within(mut self, most: usize) -> Option<Known> {
-        for step in 0..=3 {
+        for step in 0..=4 {
             if self.to_value().to_string().len() <= most {
                 return Some(self);
             }
             let (first, others) = self.kept.split_first_mut()?;
             match step {
-                0 => others.iter_mut().for_each(Kept::leaner),
+                0 => {
+                    for other in others {
+                        other.leaner();
+                        other.phrases.retain(|who, phrase| first.phrases.get(who) != Some(&*phrase));
+                    }
+                }
                 1 => {
                     for other in others {
                         other.took.retain(|who, _| first.may.contains_key(who) || first.took.contains_key(who));
                         other.stood.retain(|who, _| first.may.contains_key(who) || first.took.contains_key(who));
+                        other.phrases.retain(|who, _| first.may.contains_key(who) || first.took.contains_key(who));
                     }
                 }
                 2 => first.leaner(),
+                3 => {
+                    first.phrases.retain(|who, _| first.may.contains_key(who));
+                    let named: BTreeSet<&String> = first.phrases.values().collect();
+                    self.off.retain(|phrase, _| named.contains(phrase));
+                }
                 _ => {}
             }
         }
@@ -410,9 +506,11 @@ pub enum Stands {
     /// again and shows it again.
     Older,
     /// The server was told of another change at a point where this has one
-    /// of its own. Until it is settled nobody has what either took, or what
-    /// only the one told of later gave. A Vault helps by writing a new note on where its team stands, and
-    /// showing the team again once others have too.
+    /// of its own, or this goes on by what a device that is off changed and
+    /// nobody has noted since: then nothing new in it is taken on yet, a
+    /// removal neither. Until it is settled nobody has what either took, or what
+    /// only the one told of later gave. A Vault helps by writing a new note on
+    /// where its team stands, and showing the team again once others have too.
     Parted,
 }
 
@@ -483,6 +581,12 @@ pub(crate) struct Line {
     /// The change that last put each person out by someone else, and who signed it.
     put_out: BTreeMap<String, (teams::Act, Vec<String>)>,
     team: String,
+    /// The devices taken off with each person's phrase, by what was shown.
+    off: BTreeMap<String, BTreeSet<String>>,
+    /// The changes that a person's device signed or placed which is off by
+    /// now, by what was shown or by what the server knew; or that someone did
+    /// who is known by another recovery phrase in the first line it keeps.
+    by_one_off: Vec<u64>,
     kept: Kept,
 }
 
@@ -507,11 +611,29 @@ impl Line {
         let parts: BTreeSet<usize> = known.iter().flat_map(|known| &known.kept).map(|kept| shared(&kept.line, &all)).collect();
         let mut at = BTreeMap::new();
         let mut state = founded;
+        // Whether a device had a hand in a signature that is off by now: also
+        // by a word that stands in another line only, one the server was shown
+        // before included.
+        let by_one_off_now = |state: &teams::State, signature: &teams::Signature| {
+            let Some(keys) = state.keys_of(&signature.signer) else { return false };
+            let (here, before) = (state.off_of(&signature.signer), known.and_then(|known| known.off.get(&key_mark(&team, &keys.phrase_key))));
+            (!here.is_empty() || before.is_some()) && signature.leads_through(&keys.phrase_key).iter().any(|device| here.contains(device) || before.is_some_and(|off| off.contains(&key_mark(&team, device))))
+        };
+        let mut by_one_off = Vec::new();
         for applied in &record.applied {
             if parts.contains(&line.len()) {
                 at.insert(line.len(), state.clone());
             }
             let Ok(next) = teams::apply(&state, &applied.entry, records, sealed) else { break };
+            // By the keys each person had then: whoever comes back later can
+            // be known by another phrase. And whoever holds an identity's key
+            // can join as them with a phrase of their own, by the same invite:
+            // no device of theirs is off by that one. Not what someone does
+            // who came by a link: that gives and takes nothing of others.
+            let other_phrase = |did: &str| known.and_then(|known| known.kept.first()?.phrases.get(&mark(&team, did))).is_some_and(|phrase| state.keys_of(did).is_some_and(|keys| *phrase != key_mark(&team, &keys.phrase_key)));
+            if applied.entry.signatures.iter().chain([&applied.entry.placed]).any(|signature| state.member(&signature.signer).is_none_or(|member| member.kind == teams::Kind::Person) && (by_one_off_now(&state, signature) || other_phrase(&signature.signer))) {
+                by_one_off.push(applied.entry.number);
+            }
             meet(&next);
             let after = holds_at(&next, ours);
             let (number, signers) = (applied.entry.number, applied.entry.signatures.iter().map(|signature| signature.signer.clone()).collect::<Vec<_>>());
@@ -564,9 +686,14 @@ impl Line {
         }
         // Whose word something is, by what the team knows of each person's
         // keys at the end of this line, those who left too: not their
-        // identity's key alone, and no device that is off by now, also by a
-        // word that stands in another line only.
-        let by_them = |signature: &teams::Signature, text: &str| state.by_person(signature, text);
+        // identity's key alone, and no device that is off by now.
+        let by_them = |signature: &teams::Signature, text: &str| state.by_person(signature, text) && !by_one_off_now(&state, signature);
+        let phrases: BTreeMap<String, String> = ever.iter().filter_map(|(did, who)| Some((who.clone(), key_mark(&team, &state.keys_of(did)?.phrase_key)))).collect();
+        // Two identities of one person can have one phrase.
+        let mut off: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (did, phrase) in ever.iter().filter_map(|(did, who)| Some((did, phrases.get(who)?))) {
+            off.entry(phrase.clone()).or_default().extend(state.off_of(did).iter().take(MAX_OFF).map(|device| key_mark(&team, device)));
+        }
         if parts.contains(&line.len()) {
             at.insert(line.len(), state.clone());
         }
@@ -608,7 +735,7 @@ impl Line {
                 *time = (*time).min(have.told_of(n as u64 + 1));
             }
         }
-        Line { people, noted, at, put_out, team, kept: Kept { line, told: runs(&times), stood, took, gave, may } }
+        Line { people, noted, at, put_out, team, off, by_one_off, kept: Kept { line, told: runs(&times), stood, phrases, took, gave, may } }
     }
 
     /// Whether the change that put this person out had the signatures it
@@ -634,6 +761,9 @@ impl Line {
     /// it put someone out, that is everyone, whenever they joined. Where it
     /// did not and this one did, whoever this one put out is not counted,
     /// if those who signed that could have at that point.
+    ///
+    /// Whoever is known by one phrase here and by another there is counted for
+    /// neither.
     fn outvotes(&self, other: &Kept, split: usize) -> bool {
         let at = split as u64;
         let told = other.told_of(at + 1);
@@ -643,11 +773,25 @@ impl Line {
             .filter(|(who, (number, when))| *number > at && *when > told && other.stood.get(*who).is_none_or(|(_, stood)| when > stood))
             .map(|(who, _)| who)
             .collect();
-        let counted = moved.iter().filter(|who| self.people[split].contains(**who) && !other.took_after(who, OUT, at) && !other.took_after(who, ROLE, at)).count();
+        let counted = moved.iter().filter(|who| self.people[split].contains(**who) && self.kept.one_phrase(other, who) && !other.took_after(who, OUT, at) && !other.took_after(who, ROLE, at)).count();
         let puts_out = other.put_out_after(at).next().is_some();
         let has_a_say = |who: &str| puts_out || (self.people[split].contains(who) && !(self.kept.took_after(who, PUT_OUT, at) && self.could_put_out(who, split)));
-        let against = other.stood.iter().filter(|(who, (number, _))| *number > at && !moved.contains(who) && has_a_say(who)).count();
+        let against = other.stood.iter().filter(|(who, (number, _))| *number > at && !moved.contains(who) && self.kept.one_phrase(other, who) && has_a_say(who)).count();
         counted > against
+    }
+
+    /// Whether it goes on from everything the server knew with a change by a
+    /// device that is off ([`Line::by_one_off`]), which nobody has gone on
+    /// from or noted who was in the team where this parts from the first line,
+    /// with a device that is not off. A thief can show a server such a change
+    /// again and again, and the team's own people never see it. Nor does the
+    /// note of somebody count who has stood behind the first line since.
+    fn goes_on_by_one_off(&self, known: &Known, first: &Kept) -> bool {
+        let told = known.kept.iter().map(|have| shared(&have.line, &self.kept.line)).max().unwrap_or(0) as u64;
+        let Some(last) = self.by_one_off.iter().filter(|number| **number > told).max() else { return false };
+        let split = shared(&first.line, &self.kept.line);
+        let moved_on = |who: &str, at: u64| first.stood.get(who).is_some_and(|(number, stood)| *number > split as u64 && *stood > at);
+        !self.noted.iter().any(|(who, (number, at))| number >= last && self.people[split].contains(who) && self.kept.one_phrase(first, who) && !moved_on(who, *at))
     }
 
     /// What to keep now that this line was shown by `by` (a mark), and how
@@ -662,9 +806,13 @@ impl Line {
     /// While what the first gives waits, only they go on with the first too.
     /// A removal is heard from anyone, if those who signed it are in by all
     /// that is known, could have made it where the lines part, and one of
-    /// them stands behind it in this line.
+    /// them stands behind it in this line. Nothing is taken on that goes on by
+    /// the hand of a device that is off alone; only which devices are off is.
     pub(crate) fn after(self, known: Option<&Known>, by: &str) -> (Known, Stands) {
-        let Some((known, (first, others))) = known.and_then(|known| Some((known, known.kept.split_first()?))) else { return (Known { kept: vec![self.kept] }, Stands::Newest) };
+        let Some((known, (first, others))) = known.and_then(|known| Some((known, known.kept.split_first()?))) else { return (Known::with_off(vec![self.kept], &self.off, &BTreeMap::new()), Stands::Newest) };
+        if self.goes_on_by_one_off(known, first) {
+            return (Known::with_off(known.kept.clone(), &known.off, &self.off), Stands::Parted);
+        }
         let may_say = known.gives(by).is_some();
         let mut own = self.kept.clone();
         let length = own.line.len();
@@ -693,7 +841,7 @@ impl Line {
                 let number = self.kept.took.get(who).and_then(|took| took.get(PUT_OUT)).copied().unwrap_or(u64::MAX);
                 self.put_out.get(who).is_some_and(|(_, signers)| {
                     let signers: Vec<String> = signers.iter().map(|signer| mark(&self.team, signer)).collect();
-                    signers.iter().all(|signer| in_still(signer)) && signers.iter().any(|signer| self.noted.get(signer).is_some_and(|(noted, _)| *noted >= number))
+                    signers.iter().all(|signer| in_still(signer) && self.kept.one_phrase(first, signer)) && signers.iter().any(|signer| self.noted.get(signer).is_some_and(|(noted, _)| *noted >= number))
                 })
             };
             self.kept.put_out_after(split as u64).filter(|who| in_still(who) && !self.kept.may.contains_key(*who) && signed(who) && self.could_put_out(who, split)).cloned().collect()
@@ -753,6 +901,7 @@ impl Line {
         } else {
             Stands::Newest
         };
-        (Known { kept }, stands)
+        // A device that is off is so by its owner's phrase, whoever shows it.
+        (Known::with_off(kept, &known.off, &self.off), stands)
     }
 }

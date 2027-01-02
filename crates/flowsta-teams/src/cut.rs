@@ -44,7 +44,7 @@
 //! Once the statement is placed in the history, nothing such a device signs
 //! after it counts at all.
 
-use crate::change::{place_text, Act, Entry, Proposal, Signature};
+use crate::change::{place_text, Act, Entry, Kind, Proposal, Signature};
 use crate::keys::KnownKeys;
 use crate::record::State;
 use flowsta_agreements as format;
@@ -62,6 +62,12 @@ pub const DEVICES_OFF_LABEL: &str = "flowsta-team-devices-off:v1:";
 pub fn devices_off_text(team: &str, by: &str, at: u64, off: &DevicesOff, mail_key: &[u8; 32], after_number: u64, after: &str) -> String {
     format!("{DEVICES_OFF_LABEL}{team}:{by}:{at}:{}:{}:{after_number}:{after}", hex::encode(Sha256::digest(off.statement().as_bytes())), hex::encode(mail_key))
 }
+
+/// The most devices someone who comes in through a link has off. Anyone can
+/// come in that way, and everyone in the team keeps what they bring: whoever
+/// has more is added by someone in the team.
+pub const MAX_OFF_BY_LINK: usize = 50;
+pub(crate) const TOO_MANY_BY_LINK: &str = "Someone who comes in through a link can have 50 devices taken off at most. Ask someone in the team to add you.";
 
 impl Proposal {
     /// Checks that the key from a recovery phrase signed this change that
@@ -199,7 +205,7 @@ impl Cuts {
     /// signature holds: that is checked before.
     fn device_on(&self, signature: &Signature, phrase_key: &[u8; 32], entry: &str) -> Hand {
         let Some(said) = self.of_person(&signature.signer, phrase_key) else { return Hand::Good };
-        let devices = leads_through(signature, phrase_key);
+        let devices = signature.leads_through(phrase_key);
         let names = |off: &[[u8; 32]]| devices.iter().any(|device| off.binary_search(device).is_ok());
         if !names(&said.off) {
             return Hand::Good;
@@ -212,19 +218,23 @@ impl Cuts {
     }
 }
 
-/// The devices a signature rests on, by hash: the one that made it, and each
-/// that approved the one before, up to the first with the phrase typed on it.
-fn leads_through(signature: &Signature, phrase_key: &[u8; 32]) -> Vec<[u8; 32]> {
-    let mut devices = Vec::new();
-    let mut next = signature.certificate.as_ref();
-    while let Some(certificate) = next {
-        devices.push(device_hash(&certificate.device_key));
-        if certificate.enrollment_signature.as_ref().is_some_and(|signature| signed_by(phrase_key, signature, certificate.statement().as_bytes())) {
-            break;
+impl Signature {
+    /// The devices a signature rests on, by hash: the one that made it, and
+    /// each that approved the one before, up to the first with the recovery
+    /// phrase typed on it. Empty for one by an identity's key alone. It does
+    /// not say that the signature holds.
+    pub fn leads_through(&self, phrase_key: &[u8; 32]) -> Vec<[u8; 32]> {
+        let mut devices = Vec::new();
+        let mut next = self.certificate.as_ref();
+        while let Some(certificate) = next {
+            devices.push(device_hash(&certificate.device_key));
+            if certificate.enrollment_signature.as_ref().is_some_and(|signature| signed_by(phrase_key, signature, certificate.statement().as_bytes())) {
+                break;
+            }
+            next = certificate.approval.as_ref().map(|approval| &approval.certificate);
         }
-        next = certificate.approval.as_ref().map(|approval| &approval.certificate);
+        devices
     }
-    devices
 }
 
 /// Whether a device that is off had a hand in a placed change, the worst last.
@@ -251,6 +261,18 @@ impl State {
         let Some(said) = self.cuts.of_person(&signature.signer, &known.phrase_key) else { return signature.by_device_of(payload, known) };
         let off = [said.off.as_slice(), &known.off].concat();
         signature.by_device_of(payload, &KnownKeys { off, ..known.clone() })
+    }
+
+    /// Every device of someone's that is off, by hash, by anything in the
+    /// history: also what was placed after this point, or stands in a line
+    /// that lost.
+    pub fn off_of(&self, did: &str) -> Vec<[u8; 32]> {
+        let Some(known) = self.keys_of(did) else { return Vec::new() };
+        let mut off = known.off.clone();
+        off.extend(self.cuts.of_person(did, &known.phrase_key).into_iter().flat_map(|said| &said.off));
+        off.sort_unstable();
+        off.dedup();
+        off
     }
 
     /// The same by what the team knew at this point, whatever was said of
@@ -320,6 +342,9 @@ impl State {
         // anyone could place it over and over.
         if now.off.len() == known.off.len() {
             return Err("The team knows already that these devices are off.".into());
+        }
+        if self.member(by).is_some_and(|member| member.kind == Kind::ByLink) && now.off.len() > MAX_OFF_BY_LINK {
+            return Err(TOO_MANY_BY_LINK.into());
         }
         let placer = entry.placed.signer.as_str();
         let own = placer == by && self.member(by).is_some();

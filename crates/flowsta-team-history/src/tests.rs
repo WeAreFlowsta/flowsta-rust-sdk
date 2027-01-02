@@ -1145,8 +1145,13 @@ fn days_begin_by_no_note_an_identitys_key_made_alone() {
 /// The change that takes this person's only device off, standing behind the
 /// team up to this point, placed by another after it.
 fn device_off(shown: &ShownTeam, after: (&str, u64), who: u8, placer: u8) -> teams::Entry {
+    devices_off(shown, after, who, placer, vec![flowsta_certificates::device_hash(&device(who).verifying_key().to_bytes())])
+}
+
+/// The same with these devices, by hash.
+fn devices_off(shown: &ShownTeam, after: (&str, u64), who: u8, placer: u8, devices: Vec<[u8; 32]>) -> teams::Entry {
     let (team, at) = (team_of(shown), T0 + 10_000 + after.1 * 1000);
-    let off = flowsta_certificates::DevicesOff::sign(&phrase(who), key(who).verifying_key().to_bytes(), 1, vec![flowsta_certificates::device_hash(&device(who).verifying_key().to_bytes())]);
+    let off = flowsta_certificates::DevicesOff::sign(&phrase(who), key(who).verifying_key().to_bytes(), 1, devices);
     let text = teams::devices_off_text(&team, &did(who), at, &off, &[9; 32], after.1, after.0);
     let signed = hex::encode(SigningKey::from_bytes(&phrase(who)).sign(text.as_bytes()).to_bytes());
     let act = teams::Act::DevicesOff { off, phrase_key: keys(who).phrase_key, mail_key: [9; 32], after_number: after.1, after: after.0.to_string(), signed };
@@ -1181,4 +1186,193 @@ fn days_that_began_do_not_move_when_a_device_that_saw_it_is_taken_off() {
     for said in [None, Some(5), Some(3)] {
         assert_eq!(began(said), Some(T0 + 4 * DAY), "{said:?}");
     }
+}
+
+#[test]
+fn a_device_that_is_off_in_one_line_does_not_speak_in_another() {
+    let team = group(&[1, 2, 3]);
+    let id = team_of(&team);
+    // 1 makes a change, and the word that 2's device is off follows it.
+    let first = change_after(&team, (&id, 0), nothing(1), &[1]);
+    let real = with(&team, &first, &[1], 1);
+    let off = device_off(&real, (&first.hash(), 1), 2, 1);
+    let known_off = with(&real, &off, &[1], 1);
+    // That device and 3 go on with a line that leaves the word out.
+    let theirs = change_after(&team, (&id, 0), nothing(2), &[3]);
+    let other = with(&team, &theirs, &[2, 3], 3);
+    let leads = |before: &ShownTeam| {
+        let told = ask(before, 1, &[1], None, 1).known;
+        ask(&other, 3, &[1], Some(&told), 3).known.kept[0].line[0] == theirs.hash()[..32]
+    };
+    assert!(leads(&real), "two people have moved on, against one");
+    assert!(!leads(&known_off), "one of them by a device that is off");
+    // What is kept says so without a name or a device in it.
+    let known = ask(&known_off, 1, &[1], None, 1).known;
+    let text = known.to_value().to_string();
+    let hash = flowsta_certificates::device_hash(&device(2).verifying_key().to_bytes());
+    let off_of = |known: &Known, who: u8| known.off.get(&known.kept[0].phrases[&mark(&id, &did(who))]).map_or(0, |off| off.len());
+    assert_eq!((off_of(&known, 2), off_of(&known, 1)), (1, 0));
+    assert!(!text.contains(&did(2)) && !text.contains(&hex::encode(hash)) && !text.contains(&hex::encode(keys(2).phrase_key)));
+    // It stays known whatever is shown next.
+    let after = ask(&real, 1, &[1], Some(&known), 4).known;
+    assert_eq!(off_of(&after, 2), 1);
+}
+
+#[test]
+fn a_device_that_leads_to_another_phrase_does_not_speak_for_someone_known_by_theirs() {
+    let team = group(&[1, 2, 3]);
+    let id = team_of(&team);
+    let first = change_after(&team, (&id, 0), nothing(1), &[1]);
+    let told = ask(&with(&team, &first, &[1], 1), 1, &[1], None, 1).known;
+    let theirs = change_after(&team, (&id, 0), nothing(2), &[3]);
+    let other = with(&team, &theirs, &[2, 3], 3);
+    let leads = |known: &Known| ask(&other, 3, &[1], Some(known), 3).known.kept[0].line[0] == theirs.hash()[..32];
+    let mut elsewhere = told.clone();
+    elsewhere.kept[0].phrases.insert(mark(&id, &did(2)), mark(&id, "another"));
+    assert!(leads(&told) && !leads(&elsewhere));
+}
+
+/// This change signed again as `who` on this device, whose certificate has
+/// the phrase `seed` typed on it, and placed by `placer`: on that device too
+/// where that is `who`.
+fn on_device(entry: &teams::Entry, who: u8, device: &SigningKey, seed: &[u8; 32], placer: u8) -> teams::Entry {
+    use flowsta_certificates::{Capability, DeviceCertificate};
+    let certificate = DeviceCertificate::issue(&key(who).to_bytes(), device.verifying_key().to_bytes(), "install", &[Capability::Sign, Capability::Approve], T0 - 30 * DAY).with_enrollment(seed);
+    let signs = |text: &str| (Some(device.verifying_key().to_bytes()), Some(certificate.clone()), device.sign(text.as_bytes()).to_bytes().to_vec());
+    let mut entry = entry.clone();
+    let signed = entry.signatures.iter_mut().find(|signature| signature.signer == did(who)).unwrap();
+    if let Some(keys) = &mut signed.keys {
+        keys.phrase_key = flowsta_certificates::public_key(seed);
+    }
+    (signed.device_key, signed.certificate, signed.signature) = signs(&signed.agreed_text(&entry.proposal.team, &entry.proposal.hash()));
+    let at = entry.placed.at;
+    let text = teams::place_text(&entry.proposal.team, &entry.placed_as(), &entry.previous, entry.number, &did(placer), at);
+    entry.placed = sign(placer, &text, at);
+    if placer == who {
+        (entry.placed.device_key, entry.placed.certificate, entry.placed.signature) = signs(&text);
+    }
+    entry
+}
+
+/// The same by someone who has only the key of `who`'s identity: with a
+/// device, and a recovery phrase, of their own.
+fn by_a_thief(entry: &teams::Entry, who: u8, placer: u8) -> teams::Entry {
+    on_device(entry, who, &SigningKey::from_bytes(&[77; 32]), &[78; 32], placer)
+}
+
+#[test]
+fn someone_known_by_two_phrases_says_nothing_between_the_lines_that_differ_in_it() {
+    let team = team_removing_with(&[1, 3], 1);
+    let id = team_of(&team);
+    let real = change_after(&team, (&id, 0), add(&team, 2), &[1, 2]);
+    let made_up = by_a_thief(&real, 2, 1);
+    assert_ne!(real.hash(), made_up.hash(), "whose keys it names is part of a change");
+    // The server hears first of a line where 2 is known by a thief's phrase, and 3 is put out.
+    let out = change_after(&team, (&made_up.hash(), 1), remove(3), &[1]);
+    let theirs = with(&with(&team, &made_up, &[], 1), &out, &[], 1);
+    let told = ask(&theirs, 1, &[1, 2, 3], None, 1);
+    assert_eq!(in_team(&told), [true, true, false]);
+    // 1 and the real 2 go on with the other. Whoever "2" is in the first does not hold that up.
+    for noted in [&[1][..], &[1, 2]] {
+        let answer = ask(&with(&team, &real, noted, 2), 1, &[1, 2, 3], Some(&told.known), 2);
+        assert_eq!((in_team(&answer), answer.known.kept[0].line[0] == real.hash()[..32]), (vec![true; 3], true), "{noted:?}");
+    }
+}
+
+#[test]
+fn what_a_device_that_is_off_changes_is_not_taken_on_until_someone_else_goes_on_from_it() {
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let first = change_after(&team, (&id, 0), nothing(1), &[1]);
+    let real = with(&team, &first, &[], 1);
+    let known_off = with(&real, &device_off(&real, (&first.hash(), 1), 2, 1), &[], 1);
+    let (before, after) = (ask(&real, 1, &[], None, 1).known, ask(&known_off, 1, &[], None, 1).known);
+    // That device puts 3 out in a line of its own, and the thief shows it as 2.
+    let out = change_after(&team, (&id, 0), remove(3), &[2]);
+    let theirs = with(&team, &out, &[2], 2);
+    assert_eq!(in_team(&ask(&theirs, 2, &[3], Some(&before), 2)), [false], "not known to be off");
+    let answer = ask(&theirs, 2, &[3], Some(&after), 2);
+    assert_eq!((in_team(&answer), answer.stands, &answer.known), (vec![true], Stands::Parted, &after));
+    // Nor where that device only placed what somebody else had signed.
+    let mut placed = change_after(&team, (&id, 0), remove(3), &[1]);
+    let at = placed.placed.at;
+    placed.placed = sign(2, &teams::place_text(&id, &placed.placed_as(), &id, 1, &did(2), at), at);
+    let answer = ask(&with(&team, &placed, &[], 2), 2, &[3], Some(&after), 2);
+    assert_eq!((in_team(&answer), &answer.known), (vec![true], &after));
+    // Once somebody else has noted it, it counts as any other line does.
+    assert_eq!(in_team(&ask(&with(&team, &out, &[1, 2], 2), 2, &[3], Some(&after), 2)), [false]);
+
+    // The server was told of the thief's line first, and then hears that the device is off.
+    let own = change_after(&team, (&id, 0), nothing(2), &[2]);
+    let begun = with(&team, &own, &[], 1);
+    let told = ask(&begun, 2, &[], None, 1).known;
+    let brings = with(&begun, &change_after(&team, (&own.hash(), 1), add(&team, 8), &[2, 8]), &[2, 8], 2);
+    assert_eq!(in_team(&ask(&brings, 2, &[8], Some(&told), 2)), [true]);
+    let heard = ask(&known_off, 1, &[], Some(&told), 1).known;
+    assert_eq!((heard.kept[0].line[0] == own.hash()[..32], heard.off.len()), (true, 1));
+    let answer = ask(&brings, 2, &[8], Some(&heard), 2);
+    assert_eq!((in_team(&answer), answer.stands, &answer.known), (vec![false], Stands::Parted, &heard));
+}
+
+#[test]
+fn a_thief_who_joins_again_as_someone_by_the_same_invite_changes_nothing() {
+    let team = team_removing_with(&[1, 3], 1);
+    let id = team_of(&team);
+    let real = change_after(&team, (&id, 0), add(&team, 2), &[1, 2]);
+    let told = ask(&with(&team, &real, &[1, 2], 1), 1, &[], None, 1).known;
+    // The invite 1 signed, with the thief's phrase named on it. As 2 they put 1 out.
+    let again = by_a_thief(&real, 2, 2);
+    let out = by_a_thief(&change_after(&team, (&again.hash(), 1), remove(1), &[2]), 2, 2);
+    let theirs = with(&with(&team, &again, &[], 1), &out, &[], 1);
+    assert_eq!(in_team(&ask(&theirs, 2, &[1, 2, 3], None, 2)), [false, true, true], "it holds, read by itself");
+    let answer = ask(&theirs, 2, &[1, 2, 3], Some(&told), 2);
+    assert_eq!((in_team(&answer), answer.stands, &answer.known), (vec![true; 3], Stands::Parted, &told));
+}
+
+#[test]
+fn a_note_from_before_someone_moved_on_does_not_speak_for_a_device_that_is_off() {
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let first = change_after(&team, (&id, 0), nothing(1), &[1]);
+    let real = with(&team, &first, &[], 1);
+    let known_off = with(&real, &device_off(&real, (&first.hash(), 1), 2, 1), &[1], 2);
+    let told = ask(&known_off, 1, &[], None, 2).known;
+    // 1 noted what that device did before anyone knew, and the team's own line since.
+    let theirs = with(&team, &change_after(&team, (&id, 0), remove(3), &[2]), &[1], 1);
+    let answer = ask(&theirs, 2, &[3], Some(&told), 3);
+    assert_eq!((in_team(&answer), answer.stands, &answer.known), (vec![true], Stands::Parted, &told));
+}
+
+#[test]
+fn someone_alone_in_a_team_goes_on_after_taking_a_device_off() {
+    let team = team_removing_with(&[1], 1);
+    let id = team_of(&team);
+    let told = ask(&team, 1, &[], None, 1).known;
+    let laptop = SigningKey::from_bytes(&[79; 32]);
+    let early = on_device(&change_after(&team, (&id, 0), nothing(1), &[1]), 1, &laptop, &phrase(1), 1);
+    let word = devices_off(&team, (&early.hash(), 1), 1, 1, vec![flowsta_certificates::device_hash(&laptop.verifying_key().to_bytes())]);
+    let now = with(&with(&team, &early, &[], 1), &word, &[], 1);
+    let answer = ask(&now, 1, &[1], Some(&told), 2);
+    assert_eq!((in_team(&answer), answer.stands, answer.known.kept[0].line.len()), (vec![true], Stands::Newest, 2));
+}
+
+#[test]
+fn nobody_makes_a_team_too_large_by_taking_devices_off() {
+    let team = team_removing_with(&[1, 2, 3], 1);
+    let id = team_of(&team);
+    let removal = change_after(&team, (&id, 0), remove(3), &[1]);
+    let after = with(&team, &removal, &[], 1);
+    let mut told = ask(&after, 1, &[], None, 1).known;
+    let size = told.to_value().to_string().len();
+    // 3 was put out, and shows words with more and more devices in them.
+    for turn in 1..=3u8 {
+        let devices: Vec<[u8; 32]> = (0..600u32).map(|n| flowsta_certificates::device_hash(&[&[turn; 28][..], &n.to_be_bytes()].concat().try_into().unwrap())).collect();
+        let word = devices_off(&team, (&"ab".repeat(32), 8), 3, 3, devices);
+        told = ask(&with(&after, &word, &[], 1), 3, &[], Some(&told), 1).known;
+    }
+    let phrase = &told.kept[0].phrases[&mark(&id, &did(3))];
+    assert_eq!(told.off[phrase].len(), flowsta_certificates::MAX_OFF);
+    // Where there is no room, those of whoever is not in the team go.
+    let less = told.within(size).unwrap();
+    assert_eq!((less.off.len(), less.gives(&mark(&id, &did(3))), less.gives(&mark(&id, &did(2))).is_some()), (0, None, true));
 }

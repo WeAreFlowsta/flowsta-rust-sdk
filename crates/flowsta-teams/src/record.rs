@@ -2523,6 +2523,9 @@ pub fn apply(state: &State, entry: &Entry, _records: &impl Records, sealed: &dyn
             if state.turned_away.iter().any(|did| did == by) {
                 return Err("The team removed this person. Someone in the team adds them again; a link does not.".into());
             }
+            if state.keys_of(by).is_some_and(|known| known.off.len() > crate::cut::MAX_OFF_BY_LINK) {
+                return Err(crate::cut::TOO_MANY_BY_LINK.into());
+            }
             // Ended in the team's history, or past its time as the joining itself is dated.
             let Some(link) = state.links.iter().find(|link| link.key == *key) else { return Err(LINK_ENDED.into()) };
             // Its time is read from the network's time for the joining, never from a date the person wrote.
