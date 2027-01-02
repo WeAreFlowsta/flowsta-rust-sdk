@@ -1402,6 +1402,8 @@ fn other_of(document: &Value) -> String {
             if block.get("block").and_then(Value::as_str) == Some("roles") {
                 if let Some(custom) = block.get_mut("custom").and_then(Value::as_object_mut) {
                     custom.remove("is");
+                    // Named once, in the agreement the team starts with.
+                    custom.remove("keys");
                     // What a role was called is said once, of the version before.
                     custom.remove("was");
                 }
@@ -1750,7 +1752,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 let at = format!("{at}.custom");
                 match kind {
                     "roles" => {
-                        only(custom, &at, &["roles", "was", "open_to_ais", "says", "is", "terms", "holders", "page", "about"], &mut problems);
+                        only(custom, &at, &["roles", "was", "open_to_ais", "says", "is", "terms", "holders", "page", "about", "keys"], &mut problems);
                         match custom.get("was") {
                             None => {}
                             Some(stated) => {
@@ -2542,6 +2544,20 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
             }
         }
     }
+    // The keys of the people who start the team. That everyone's are there
+    // is asked where the team is made ([`crate::found`]): an agreement still
+    // being written may wait for some.
+    match crate::keys::keys_named(document) {
+        Err((of, why)) => say(&mut problems, place("roles", &format!("keys{of}")), why),
+        Ok(named) => {
+            if !named.is_empty() && agreement.replaces.is_some() {
+                say(&mut problems, place("roles", "keys"), "is for the agreement a team starts with. A later version does not hold them: whoever joins names theirs with their own signature.");
+            }
+            for (did, _) in named.iter().filter(|(did, _)| !founders.iter().any(|(have, _)| have == did)) {
+                say(&mut problems, place("roles", &format!("keys.{did}")), "are the keys of someone who does not start the team.");
+            }
+        }
+    }
     // A role called by another name is one of this agreement's, was called
     // what no role of it is called now, and there was a version before.
     for (now, before) in &was {
@@ -2749,8 +2765,8 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     if blocks.iter().any(|block| block.get("custom").and_then(|custom| custom.get("later")).is_some()) {
         return Err("has later stages of its own. The agreement's stages are all listed in one place.".into());
     }
-    if blocks.iter().any(|block| block.get("custom").is_some_and(|custom| ["page", "about"].iter().any(|key| custom.get(key).is_some()))) {
-        return Err("states the order of the page, or what a role is there for. Those are said once, for the whole agreement.".into());
+    if blocks.iter().any(|block| block.get("custom").is_some_and(|custom| ["page", "about", "keys"].iter().any(|key| custom.get(key).is_some()))) {
+        return Err("states the order of the page, what a role is there for, or people's keys. Those are said once, for the whole agreement.".into());
     }
     let mut then = document.clone();
     for block in then.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -2813,6 +2829,9 @@ const NOT_REMOVABLE: &str = "asks every person to sign a new version of the agre
 /// wants "these people, together" and nothing more. `app_powers` are the
 /// app's own, given to every member: each with what it lets someone do,
 /// in words.
+///
+/// Before anyone signs it, each person's keys go in with
+/// [`crate::name_keys`].
 ///
 /// `made_at` and `open_until` are moments as an agreement writes them
 /// (`2027-01-05T09:00:00Z`).

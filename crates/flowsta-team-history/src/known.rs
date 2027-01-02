@@ -570,14 +570,14 @@ impl Line {
             let (entry, number) = (&applied.entry, applied.entry.number);
             let proposal = entry.proposal.hash();
             if let Some(who) = ever.get(&entry.placed.signer) {
-                if entry.placed.at <= now.saturating_add(AHEAD_MS) && entry.placed.holds(&teams::place_text(&entry.proposal.team, &proposal, &entry.previous, number, &entry.placed.signer, entry.placed.at), records).is_ok() {
+                if entry.placed.at <= now.saturating_add(AHEAD_MS) && entry.placed.holds(&teams::place_text(&entry.proposal.team, &entry.placed_as(), &entry.previous, number, &entry.placed.signer, entry.placed.at), records).is_ok() {
                     newest(&mut noted, who, (number, entry.placed.at));
                     stands(&mut stood, who.clone(), (number, entry.placed.at));
                 }
             }
             for signature in &entry.signatures {
                 let Some(who) = ever.get(&signature.signer) else { continue };
-                if signature.holds(&teams::sign_text(&entry.proposal.team, &proposal, &signature.signer, signature.at), records).is_ok() {
+                if signature.holds(&signature.agreed_text(&entry.proposal.team, &proposal), records).is_ok() {
                     stands(&mut stood, who.clone(), (number, signature.at.min(now)));
                 }
             }

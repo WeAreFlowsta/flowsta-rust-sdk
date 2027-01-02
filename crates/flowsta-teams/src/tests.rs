@@ -51,6 +51,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
         }
     }
     let who_may = stated;
+    let keys: serde_json::Map<String, Value> = owners.iter().chain(members).map(|seed| (did(seed), keys_of(seed).to_value())).collect();
     json!({
         "format": "flowsta.agreement.v1",
         "title": "Acme",
@@ -60,7 +61,7 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
         "blocks": [
             { "block": "parties", "roles": parties },
             { "block": "roles", "text": "Owners run the team. Editors can invite. Members take part.",
-              "custom": { "roles": { "owner": OWNER, "editor": ["add_member", "read", "contribute"], "member": ["read", "contribute"] } } },
+              "custom": { "roles": { "owner": OWNER, "editor": ["add_member", "read", "contribute"], "member": ["read", "contribute"] }, "keys": keys } },
             { "block": "who_may", "text": "As set out here.", "custom": who_may },
             { "block": "keeping", "text": "What someone added stays with the team and they may keep a copy. They keep what they had received.",
               "custom": { "added": "team_keeps_and_copy", "received": "keep", "when_ended": "keep", "keep_days": "no_limit" } }
@@ -68,8 +69,56 @@ fn agreement(owners: &[&[u8; 32]], members: &[&[u8; 32]], who_may: Value) -> Val
     })
 }
 
+/// The key of a person's device, and the one from their recovery phrase.
+fn key_of(seed: &[u8; 32], what: &str) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest([seed.as_slice(), what.as_bytes()].concat()).into()
+}
+
+fn device_of(seed: &[u8; 32]) -> [u8; 32] {
+    key_of(seed, "device")
+}
+
+fn phrase_of(seed: &[u8; 32]) -> [u8; 32] {
+    key_of(seed, "phrase")
+}
+
+/// A certificate for another key of this person's, with the phrase typed.
+fn certified(seed: &[u8; 32], device: &[u8; 32]) -> DeviceCertificate {
+    DeviceCertificate::issue(seed, public_key(device), "install", &[Capability::Login, Capability::Sign, Capability::Approve, Capability::Read], T0 - 30 * DAY_MS).with_enrollment(&phrase_of(seed))
+}
+
+thread_local! {
+    static CERTIFICATES: std::cell::RefCell<std::collections::HashMap<[u8; 32], DeviceCertificate>> = Default::default();
+}
+
+/// The certificate of a person's device. Made once: a test signs a lot.
+fn certificate_of(seed: &[u8; 32]) -> DeviceCertificate {
+    CERTIFICATES.with(|made| made.borrow_mut().entry(*seed).or_insert_with(|| certified(seed, &device_of(seed))).clone())
+}
+
+/// What a person names when they start a team or join one.
+fn keys_of(seed: &[u8; 32]) -> PersonKeys {
+    PersonKeys { phrase_key: public_key(&phrase_of(seed)), mail_key: None, devices_off: None }
+}
+
 fn sign(seed: &[u8; 32], text: &str, at: u64) -> Signature {
-    Signature { signer: did(seed), at, device_key: None, certificate: None, signature: SigningKey::from_bytes(seed).sign(text.as_bytes()).to_bytes().to_vec() }
+    Signature { signer: did(seed), at, device_key: Some(public_key(&device_of(seed))), certificate: Some(certificate_of(seed)), keys: None, signature: SigningKey::from_bytes(&device_of(seed)).sign(text.as_bytes()).to_bytes().to_vec() }
+}
+
+/// Someone's signature on a proposed change, with their keys where it
+/// brings them into the team.
+fn agree(state: &State, proposal: &Proposal, seed: &[u8; 32], at: u64) -> Signature {
+    let mut signed = Signature { keys: state.names_keys(proposal, &did(seed)).then(|| keys_of(seed)), ..sign(seed, "", at) };
+    signed.signature = SigningKey::from_bytes(&device_of(seed)).sign(signed.agreed_text(&proposal.team, &proposal.hash()).as_bytes()).to_bytes().to_vec();
+    signed
+}
+
+/// A document's rule blocks, for a later stage: without what is said once.
+fn stage_blocks(document: &Value) -> Vec<Value> {
+    let mut document = document.clone();
+    without_keys(&mut document);
+    document["blocks"].as_array().unwrap()[1..4].to_vec()
 }
 
 /// The founding agreement signed by these people, with its maker's own
@@ -78,17 +127,37 @@ fn signed(document: &Value, seeds: &[&[u8; 32]]) -> Vec<Value> {
     let hash = format::check(document).expect("the agreement reads").hash;
     let record = |seed: &[u8; 32], act: format::Act, at: u64| {
         let signer = did(seed);
-        let mut record = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
-        record.signature = SigningKey::from_bytes(seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
+        let mut record = format::Signed { act, party: signer.clone(), signer, at, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: Some(public_key(&device_of(seed))), certificate: Some(certificate_of(seed)), signature: Vec::new() };
+        record.signature = SigningKey::from_bytes(&device_of(seed)).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
         record.to_value()
     };
     let maker = seeds.iter().find(|seed| document["made_by"].as_str() == Some(did(seed).as_str()));
     maker.into_iter().map(|seed| record(seed, format::Act::Made, T0 + 500)).chain(seeds.iter().map(|seed| record(seed, format::Act::Sign, T0 + 1000))).collect()
 }
 
+thread_local! {
+    static PEOPLE: std::collections::HashMap<String, [u8; 32]> = (1..=120u8).map(|n| (did(&[n; 32]), [n; 32])).collect();
+}
+
+/// Names the keys of everyone who starts the team, and of nobody else. A
+/// later version names none.
+fn with_keys(document: &mut Value) {
+    without_keys(document);
+    if document.get("replaces").is_some() {
+        return;
+    }
+    let people: Vec<String> = document["blocks"][0]["roles"].as_object().into_iter().flat_map(|roles| roles.values()).flat_map(|held| held.as_array().into_iter().flatten()).filter_map(Value::as_str).map(str::to_string).collect();
+    for who in people {
+        if let Some(seed) = PEOPLE.with(|all| all.get(&who).copied()) {
+            name_keys(document, &who, &keys_of(&seed));
+        }
+    }
+}
+
 /// Writes the words for every power of an app's own that a role of the
 /// document holds, as an agreement must.
 fn with_says(document: &mut Value) {
+    with_keys(document);
     let powers: Vec<String> = document["blocks"][1]["custom"]["roles"].as_object().into_iter().flat_map(|roles| roles.values()).flat_map(|may| may.as_array().into_iter().flatten()).filter_map(Value::as_str).filter(|may| may.starts_with("app:")).map(str::to_string).collect();
     let says: serde_json::Map<String, Value> = powers.into_iter().map(|power| (power.clone(), json!(format!("Use {power}")))).collect();
     if !says.is_empty() {
@@ -132,8 +201,8 @@ fn change(state: &State, act: Act, by: &[u8; 32], signers: &[&[u8; 32]], placer:
     let at = T0 + 10_000 + state.number * 1000;
     let proposal = Proposal { team: state.team.clone(), act: named(state, act), by: did(by), at, open_until: None, note: None, using: None, rests_on: None };
     let hash = proposal.hash();
-    let signatures = signers.iter().map(|seed| sign(seed, &sign_text(&state.team, &hash, &did(seed), at + 1), at + 1)).collect();
-    let placed = sign(placer, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(placer), at + 2), at + 2);
+    let signatures: Vec<Signature> = signers.iter().map(|seed| agree(state, &proposal, seed, at + 1)).collect();
+    let placed = sign(placer, &place_text(&state.team, &placed_as(&hash, &signatures), &state.head, state.number + 1, &did(placer), at + 2), at + 2);
     Entry { proposal, signatures, previous: state.head.clone(), number: state.number + 1, placed }
 }
 
@@ -417,7 +486,7 @@ fn a_person_joins_by_signing_and_nobody_gives_more_than_they_hold() {
     let hash = again.proposal.hash();
     again.previous = joined.head.clone();
     again.number = 2;
-    again.placed = sign(&NED, &place_text(&start.team, &hash, &joined.head, 2, &did(&NED), again.placed.at), again.placed.at);
+    again.placed = sign(&NED, &place_text(&start.team, &placed_as(&hash, &again.signatures), &joined.head, 2, &did(&NED), again.placed.at), again.placed.at);
     assert!(go(&joined, &again).unwrap_err().contains("already"));
 }
 
@@ -430,13 +499,14 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     // Before it is placed, the owner changes the agreement: a member may now invite people.
     let mut next = document.clone();
     next["replaces"] = json!(start.rules.hash);
+    without_keys(&mut next);
     next["made_by"] = json!(did(&SAM));
     next["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
     with_says(&mut next);
     let changed = go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM)).expect("the owner may change it");
     assert_ne!(changed.rules.hash, start.rules.hash);
     // The same invite, with the signatures Ned and Sam gave, does not add Ned under the new version.
-    let late = Entry { previous: changed.head.clone(), number: changed.number + 1, placed: sign(&NED, &place_text(&changed.team, &invite.proposal.hash(), &changed.head, changed.number + 1, &did(&NED), T0 + 20_000), T0 + 20_000), ..invite.clone() };
+    let late = Entry { previous: changed.head.clone(), number: changed.number + 1, placed: sign(&NED, &place_text(&changed.team, &invite.placed_as(), &changed.head, changed.number + 1, &did(&NED), T0 + 20_000), T0 + 20_000), ..invite.clone() };
     assert!(go(&changed, &late).unwrap_err().contains("The team's agreement changed since this invite was made"));
     // Made again under the new version, it does.
     assert!(go(&changed, &change(&changed, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED)).is_ok());
@@ -457,6 +527,7 @@ fn a_person_is_added_only_under_the_version_of_the_agreement_they_accepted() {
     assert_eq!(waiting.replacing.len(), 1);
     let mut next = document.clone();
     next["replaces"] = json!(waiting.rules.hash);
+    without_keys(&mut next);
     next["made_by"] = json!(did(&DANA));
     next["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
     with_says(&mut next);
@@ -499,8 +570,7 @@ fn a_change_holds_only_with_signatures_that_hold() {
     // Signed after it stopped being open.
     let mut late = good.clone();
     late.proposal.open_until = Some(late.proposal.at);
-    let hash = late.proposal.hash();
-    late.signatures = [&SAM, &NED].iter().map(|seed| sign(seed, &sign_text(&start.team, &hash, &did(seed), late.proposal.at + 1), late.proposal.at + 1)).collect();
+    late.signatures = [&SAM, &NED].iter().map(|seed| agree(&start, &late.proposal, seed, late.proposal.at + 1)).collect();
     assert!(go(&start, &late).unwrap_err().contains("stopped being open"));
 
     // A device signs with its certificate, and not without one.
@@ -508,13 +578,15 @@ fn a_change_holds_only_with_signatures_that_hold() {
     let hash = good.proposal.hash();
     let by_device = |certificate: Option<DeviceCertificate>| {
         let mut entry = good.clone();
-        entry.signatures[0] = Signature { signer: did(&SAM), at, device_key: Some(public_key(&DEVICE)), certificate, signature: SigningKey::from_bytes(&DEVICE).sign(sign_text(&start.team, &hash, &did(&SAM), at).as_bytes()).to_bytes().to_vec() };
+        entry.signatures[0] = Signature { signer: did(&SAM), at, device_key: Some(public_key(&DEVICE)), certificate, keys: None, signature: SigningKey::from_bytes(&DEVICE).sign(sign_text(&start.team, &hash, &did(&SAM), at).as_bytes()).to_bytes().to_vec() };
         entry
     };
     let certificate = DeviceCertificate::issue(&SAM, public_key(&DEVICE), "install-1", &[Capability::Login, Capability::Sign], at - DAY_MS);
-    assert!(go(&start, &by_device(Some(certificate))).is_ok());
+    assert!(go(&start, &by_device(Some(certificate.clone().with_enrollment(&phrase_of(&SAM))))).is_ok());
+    // Nor with one that only the identity's key stands behind: a stolen device holds that key too.
+    assert!(go(&start, &by_device(Some(certificate))).unwrap_err().contains("does not hold"));
     assert!(go(&start, &by_device(None)).unwrap_err().contains("does not hold"));
-    let cannot_sign = DeviceCertificate::issue(&SAM, public_key(&DEVICE), "install-1", &[Capability::Login], at - DAY_MS);
+    let cannot_sign = DeviceCertificate::issue(&SAM, public_key(&DEVICE), "install-1", &[Capability::Login], at - DAY_MS).with_enrollment(&phrase_of(&SAM));
     assert!(go(&start, &by_device(Some(cannot_sign))).unwrap_err().contains("does not hold"));
 }
 
@@ -572,7 +644,7 @@ fn two_changes_at_the_same_moment_have_one_outcome() {
     let hash = again.proposal.hash();
     again.previous = record.state.head.clone();
     again.number = 2;
-    again.placed = sign(&SAM, &place_text(&start.team, &hash, &again.previous, 2, &did(&SAM), invite.placed.at + 60_000), invite.placed.at + 60_000);
+    again.placed = sign(&SAM, &place_text(&start.team, &placed_as(&hash, &again.signatures), &again.previous, 2, &did(&SAM), invite.placed.at + 60_000), invite.placed.at + 60_000);
     let record = read_all(&[invite.clone(), removal.clone(), again.clone(), again.clone()]);
     assert_eq!(record.applied.len(), 2);
     assert!(record.state.member(&did(&NED)).is_some());
@@ -758,6 +830,7 @@ fn there_are_things_no_ai_holds() {
     // No agreement can give an AI's role a power from the list.
     let mut wider = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
     wider["replaces"] = json!(start.rules.hash);
+    without_keys(&mut wider);
     wider["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "delete"]);
     let refused = go(&with_ai, &change(&with_ai, Act::ChangeAgreement { stage: None, document: wider }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err();
     assert!(refused.contains("An AI cannot hold this"), "{refused}");
@@ -802,6 +875,7 @@ fn someone_can_always_change_a_teams_agreement() {
     // A new agreement under which nobody would be an owner is refused.
     let mut ownerless = document.clone();
     ownerless["replaces"] = json!(start.rules.hash);
+    without_keys(&mut ownerless);
     ownerless["blocks"][1]["custom"]["roles"]["owner"] = json!(["add_member", "remove_member", "give_role", "end_team", "sign", "read", "contribute", "pool"]);
     ownerless["blocks"][2]["custom"]["needed"].as_object_mut().unwrap().retain(|kind, _| kind != "change_agreement" && kind != "tighten");
     let why = go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: ownerless.clone() }, &SAM, &[&SAM], &SAM)).unwrap_err();
@@ -963,6 +1037,7 @@ fn the_teams_own_ai_answers_to_a_role() {
     wider["blocks"][1]["custom"]["roles"]["support"] = json!(["read"]);
     wider["blocks"][1]["custom"]["roles"]["reader"] = json!(["read", "contribute"]);
     wider["replaces"] = json!(start.rules.hash);
+    without_keys(&mut wider);
     let refused = go(&with_ai, &change(&with_ai, Act::ChangeAgreement { stage: None, document: wider }, &SAM, &[&SAM], &SAM)).unwrap_err();
     assert!(refused.contains("could do more than the person or the role it answers to"), "{refused}");
 
@@ -1006,6 +1081,7 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
     let renamed = {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
+        without_keys(&mut next);
         next["title"] = json!("Acme Ltd");
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -1017,6 +1093,7 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
         let (document, _, two) = team(&[&SAM, &NED], &[&DANA, &ERIN], json!({ "a_new_agreement_needs": "every_person" }));
         let mut next = document.clone();
         next["replaces"] = json!(two.rules.hash);
+        without_keys(&mut next);
         next["title"] = json!("Acme Ltd");
         let refused = go(&two, &change(&two, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err();
         assert!(refused.contains("1 of 2 signed"), "{refused}");
@@ -1029,6 +1106,7 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
     let tighter = {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
+        without_keys(&mut next);
         next["blocks"][1]["custom"]["roles"]["member"] = json!(["read"]);
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -1041,6 +1119,7 @@ fn an_agreement_can_ask_every_person_to_sign_a_new_version_without_making_them_o
         let (document, _, three) = team(&[&SAM, &NED], &[&DANA], json!({ "needed": { "tighten": 1 } }));
         let mut next = document.clone();
         next["replaces"] = json!(three.rules.hash);
+        without_keys(&mut next);
         next["blocks"][2]["custom"]["a_new_agreement_needs"] = json!("every_person");
         assert!(go(&three, &change(&three, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"));
     }
@@ -1066,6 +1145,7 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
     let version = |edit: &dyn Fn(&mut Value)| {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
+        without_keys(&mut next);
         edit(&mut next);
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -1106,6 +1186,7 @@ fn the_agreement_changes_by_its_own_rule_and_tightening_can_take_fewer() {
     let next = |edit: &dyn Fn(&mut Value)| {
         let mut next = with_words.clone();
         next["replaces"] = json!(worded.rules.hash);
+        without_keys(&mut next);
         edit(&mut next);
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -1221,6 +1302,7 @@ fn a_role_can_carry_an_apps_own_powers() {
     let version = |edit: &dyn Fn(&mut Value)| {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
+        without_keys(&mut next);
         edit(&mut next);
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -1241,8 +1323,13 @@ fn a_role_can_carry_an_apps_own_powers() {
 #[test]
 fn a_group_needs_no_setup() {
     let people = dids(&[&SAM, &DANA, &ERIN]);
-    let document = group_agreement("Friday football", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[("app:notes:pin".to_string(), "Pin a note for the group".to_string())]);
+    let mut document = group_agreement("Friday football", &people, "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[("app:notes:pin".to_string(), "Pin a note for the group".to_string())]);
     assert_eq!(rules(&document).unwrap().0.says("app:notes:pin"), Some("Pin a note for the group"));
+    // Each of them names their keys before anyone signs; until then it reads, and starts no team.
+    assert!(found(&document, &signed(&document, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap_err().contains("does not name the keys of everyone"));
+    for seed in [&SAM, &DANA, &ERIN] {
+        name_keys(&mut document, &did(seed), &keys_of(seed));
+    }
     let start = found(&document, &signed(&document, &[&SAM, &DANA, &ERIN]), &NoRecords).unwrap();
     assert_eq!((&start.rules.pause.ais, start.rules.pause.tools.as_ref()), (&WhoMayPause::EveryPerson, Some(&WhoMayPause::EveryPerson)));
     assert_eq!(start.rules.title, "Friday football");
@@ -1258,7 +1345,8 @@ fn a_group_needs_no_setup() {
     assert!(go(&grown, &change(&grown, Act::Remove { member: did(&NED) }, &SAM, &[&SAM, &DANA], &DANA)).is_ok());
     assert!(go(&grown, &change(&grown, Act::EndTeam, &SAM, &[&SAM, &DANA, &ERIN], &SAM)).unwrap_err().contains("3 of 4 signed"));
     // Anyone leaves by their own word; a group of one is still a group.
-    let alone = group_agreement("Just me", &dids(&[&SAM]), "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[]);
+    let mut alone = group_agreement("Just me", &dids(&[&SAM]), "2027-01-05T09:00:00Z", "2027-02-04T09:00:00Z", &[]);
+    name_keys(&mut alone, &did(&SAM), &keys_of(&SAM));
     assert!(found(&alone, &signed(&alone, &[&SAM]), &NoRecords).is_ok());
 }
 
@@ -1273,8 +1361,9 @@ fn what_someone_places_themselves_goes_after_their_own_removal() {
                 let at = T0 + 20_000 + n;
                 let proposal = Proposal { team: start.team.clone(), act: named(&start, act.clone()), by: did(by), at, open_until: None, note: None, using: None, rests_on: None };
                 let hash = proposal.hash();
-                let signatures = signers.iter().map(|seed| sign(seed, &sign_text(&start.team, &hash, &did(seed), at + 1), at + 1)).collect();
-                Entry { proposal, signatures, previous: start.head.clone(), number: 1, placed: sign(by, &place_text(&start.team, &hash, &start.head, 1, &did(by), at + 2), at + 2) }
+                let signatures: Vec<Signature> = signers.iter().map(|seed| agree(&start, &proposal, seed, at + 1)).collect();
+                let placed = placed_as(&hash, &signatures);
+                Entry { proposal, signatures, previous: start.head.clone(), number: 1, placed: sign(by, &place_text(&start.team, &placed, &start.head, 1, &did(by), at + 2), at + 2) }
             })
             .find(|entry| entry.hash() < other.hash())
             .unwrap()
@@ -1599,7 +1688,7 @@ fn a_change_can_be_taken_back_until_it_is_in_the_history() {
     let mut accepted = invite.clone();
     accepted.previous = taken.head.clone();
     accepted.number = 2;
-    accepted.placed = sign(&NED, &place_text(&start.team, &invite.proposal.hash(), &taken.head, 2, &did(&NED), accepted.placed.at), accepted.placed.at);
+    accepted.placed = sign(&NED, &place_text(&start.team, &invite.placed_as(), &taken.head, 2, &did(&NED), accepted.placed.at), accepted.placed.at);
     assert!(go(&taken, &accepted).unwrap_err().contains("took it back"));
     // A fresh invite to the same person is another proposal, and works.
     assert!(go(&taken, &change(&taken, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED)).is_ok());
@@ -1609,7 +1698,7 @@ fn a_change_can_be_taken_back_until_it_is_in_the_history() {
     let mut still = invite.clone();
     still.previous = by_dana.head.clone();
     still.number = 2;
-    still.placed = sign(&NED, &place_text(&start.team, &invite.proposal.hash(), &by_dana.head, 2, &did(&NED), still.placed.at), still.placed.at);
+    still.placed = sign(&NED, &place_text(&start.team, &invite.placed_as(), &by_dana.head, 2, &did(&NED), still.placed.at), still.placed.at);
     assert!(go(&by_dana, &still).is_ok());
 
     // Once a change is in the history it is undone by a new change, not taken back.
@@ -1835,6 +1924,7 @@ fn a_role_can_be_held_for_a_time() {
         let (document, start) = with_terms(&[&SAM], &[&DANA], json!({ "needed": { "change_agreement": 1 } }), json!({ "member": { "days": 365 } }));
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
+        without_keys(&mut next);
         next["blocks"][1]["custom"]["terms"] = json!({ "member": { "days": 30 } });
         let changing = change(&start, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM);
         let changed = go(&start, &changing).unwrap();
@@ -1847,6 +1937,7 @@ fn a_role_can_be_held_for_a_time() {
         for terms in [json!({ "editor": { "days": 30 } }), json!({ "editor": { "days": 3000 } }), json!({ "editor": { "days": 365, "at_end": "lapses" } }), json!({ "editor": { "days": 365 }, "member": { "days": 10 } }), json!({})] {
             let mut next = document.clone();
             next["replaces"] = json!(loose.rules.hash);
+            without_keys(&mut next);
             next["blocks"][1]["custom"]["terms"] = terms.clone();
             assert!(go(&loose, &change(&loose, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM], &SAM)).unwrap_err().contains("1 of 2 signed"), "{terms}");
         }
@@ -1919,6 +2010,7 @@ fn a_team_can_count_a_change_of_its_name_by_a_number_of_its_own() {
     let next = |document: &Value, state: &State, by: &[u8; 32], edit: &dyn Fn(&mut Value)| {
         let mut next = document.clone();
         next["replaces"] = json!(state.rules.hash);
+        without_keys(&mut next);
         next["made_by"] = json!(did(by));
         next["made_at"] = json!("2027-03-01T09:00:00Z");
         next.as_object_mut().unwrap().remove("open_until");
@@ -2150,14 +2242,14 @@ fn by_invite(state: &State, member: &[u8; 32], role: &str, grant: &dyn Fn(&Propo
     let proposal = Proposal { team: state.team.clone(), act: named(state, add(member, role)), by: did(&SAM), at, open_until: Some(at + 30 * DAY_MS), note: None, using: None, rests_on: None };
     let hash = proposal.hash();
     let for_sam = with_key(&SAM, &DEVICE, grant(&proposal), &state.team, &hash, signed_at);
-    let theirs = sign(member, &sign_text(&state.team, &hash, &did(member), signed_at + 1), signed_at + 1);
-    let placed = sign(member, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(member), signed_at + 2), signed_at + 2);
+    let theirs = agree(state, &proposal, member, signed_at + 1);
+    let placed = sign(member, &place_text(&state.team, &placed_as(&hash, std::slice::from_ref(&theirs)), &state.head, state.number + 1, &did(member), signed_at + 2), signed_at + 2);
     Entry { proposal, signatures: vec![for_sam, theirs], previous: state.head.clone(), number: state.number + 1, placed }
 }
 
 /// A signature on a change for `signer`, made with `key` under `certificate`.
 fn with_key(signer: &[u8; 32], key: &[u8; 32], certificate: DeviceCertificate, team: &str, hash: &str, at: u64) -> Signature {
-    Signature { signer: did(signer), at, device_key: Some(public_key(key)), certificate: Some(certificate), signature: SigningKey::from_bytes(key).sign(sign_text(team, hash, &did(signer), at).as_bytes()).to_bytes().to_vec() }
+    Signature { signer: did(signer), at, device_key: Some(public_key(key)), certificate: Some(certificate), keys: None, signature: SigningKey::from_bytes(key).sign(sign_text(team, hash, &did(signer), at).as_bytes()).to_bytes().to_vec() }
 }
 
 fn invite_grant(proposal: &Proposal) -> DeviceCertificate {
@@ -2276,12 +2368,13 @@ fn an_invites_key_signs_nothing_else_and_nothing_in_the_history() {
     let mut placed = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
     placed.proposal.open_until = good.proposal.open_until;
     let hash = placed.proposal.hash();
-    placed.signatures = [&SAM, &NED].iter().map(|seed| sign(seed, &sign_text(&start.team, &hash, &did(seed), at), at)).collect();
+    placed.signatures = [&SAM, &NED].iter().map(|seed| agree(&start, &placed.proposal, seed, at)).collect();
+    let as_placed = placed.placed_as();
     let by_sam = placed.clone();
-    placed.placed = Signature { signature: SigningKey::from_bytes(&DEVICE).sign(place_text(&start.team, &hash, &start.head, 1, &did(&SAM), at).as_bytes()).to_bytes().to_vec(), ..with_key(&SAM, &DEVICE, invite_grant(&placed.proposal), &start.team, &hash, at) };
+    placed.placed = Signature { signature: SigningKey::from_bytes(&DEVICE).sign(place_text(&start.team, &as_placed, &start.head, 1, &did(&SAM), at).as_bytes()).to_bytes().to_vec(), ..with_key(&SAM, &DEVICE, invite_grant(&placed.proposal), &start.team, &hash, at) };
     assert!(go(&start, &placed).unwrap_err().contains("does not hold"));
     let mut by_sam = by_sam;
-    by_sam.placed = sign(&SAM, &place_text(&start.team, &hash, &start.head, 1, &did(&SAM), at), at);
+    by_sam.placed = sign(&SAM, &place_text(&start.team, &as_placed, &start.head, 1, &did(&SAM), at), at);
     assert!(go(&start, &by_sam).is_ok(), "the same change, signed and placed by Sam himself");
 
     // A key certified for one invite does not show another: other roles,
@@ -2317,7 +2410,7 @@ fn an_invites_key_signs_nothing_else_and_nothing_in_the_history() {
 #[test]
 fn a_copy_of_a_change_with_its_signatures_taken_out_does_not_stand_in_its_place() {
     let (document, signed, start) = team(&[&SAM], &[&ERIN], json!({}));
-    let good = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    let good = change(&start, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM);
     let mut stripped = good.clone();
     stripped.signatures.clear();
     let mut unplaced = good.clone();
@@ -2326,14 +2419,23 @@ fn a_copy_of_a_change_with_its_signatures_taken_out_does_not_stand_in_its_place(
     // Wherever the copies come in the list, the change is in the history once.
     for entries in [vec![stripped.clone(), good.clone()], vec![good.clone(), stripped.clone()], vec![unplaced.clone(), stripped.clone(), good.clone(), good.clone()]] {
         let record = read(&document, &signed, &entries, &[], &NoRecords, &|_| None).unwrap();
-        assert!(record.state.member(&did(&NED)).is_some());
+        assert!(record.state.member(&did(&ERIN)).unwrap().roles.contains(&"editor".to_string()));
         assert_eq!((record.applied.len(), record.set_aside.len()), (1, 0));
         assert_eq!(record.applied[0].entry, good);
     }
     // With no copy that holds, it is set aside once, and says why.
     let record = read(&document, &signed, &[stripped.clone(), unplaced, stripped], &[], &NoRecords, &|_| None).unwrap();
     assert_eq!((record.applied.len(), record.set_aside.len()), (0, 1));
-    assert!(record.state.member(&did(&NED)).is_none());
+    assert!(!record.state.member(&did(&ERIN)).unwrap().roles.contains(&"editor".to_string()));
+
+    // Where someone joins, the keys they name are in the change's hash: a copy
+    // without them is another change, which does not hold.
+    let joins = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    let mut nameless = joins.clone();
+    nameless.signatures[1] = sign(&NED, &sign_text(&start.team, &joins.proposal.hash(), &did(&NED), joins.signatures[1].at), joins.signatures[1].at);
+    assert_ne!(nameless.hash(), joins.hash());
+    let record = read(&document, &signed, &[nameless, joins.clone()], &[], &NoRecords, &|_| None).unwrap();
+    assert_eq!((record.applied[0].entry.clone(), record.set_aside.len()), (joins, 1));
 }
 
 /// A team with a tool in two parts and a poll app, and what `pause` says.
@@ -2482,6 +2584,7 @@ fn the_agreement_says_who_may_pause_an_ai_or_a_tool() {
         document["blocks"][0]["roles"]["ops"] = json!([did(&DANA)]);
         document["blocks"][0]["roles"]["editor"] = json!([did(&MIA)]);
         document["replaces"] = json!(state.rules.hash);
+        without_keys(&mut document);
         edit(&mut document);
         with_says(&mut document);
         go(state, &change(state, Act::ChangeAgreement { stage: None, document }, &SAM, &[&SAM], &SAM))
@@ -2788,6 +2891,7 @@ fn a_power_is_held_to_act_on_or_by_asking() {
     // A yes stood under the agreement it was given under: a new agreement ends it.
     let mut next = agreement_that_asks("may_not", &|_| ());
     next["replaces"] = json!(allowed.rules.hash);
+    without_keys(&mut next);
     assert!(by(&allowed, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM]).unwrap().standing.is_empty());
     // The count is never made smaller. With Dana and Ned gone, Erin, who
     // answers for the AI, is the only one left who can say yes: one of
@@ -3415,6 +3519,7 @@ fn a_stage_that_asks_is_due_and_changes_nothing_by_itself() {
     let version = |edit: &dyn Fn(&mut Value)| {
         let mut next = document.clone();
         next["replaces"] = json!(three.rules.hash);
+        without_keys(&mut next);
         edit(&mut next);
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -3547,6 +3652,7 @@ fn a_version_written_before_a_stage_came_does_not_put_the_rules_before_it_back()
     assert_eq!(grown.happened.len(), 1);
     let mut next = document.clone();
     next["replaces"] = json!(state.rules.hash);
+    without_keys(&mut next);
     next["title"] = json!("Another name");
     let version = |stage: Option<&str>| Act::ChangeAgreement { stage: stage.map(String::from), document: next.clone() };
     let all: &[&[u8; 32]] = &[&SAM, &DANA, &ERIN];
@@ -3597,6 +3703,7 @@ fn what_is_said_to_have_happened_is_said_of_one_version_of_the_agreement() {
     let version = |from: &State, edit: &dyn Fn(&mut Value)| {
         let mut next = document.clone();
         next["replaces"] = json!(from.rules.hash);
+        without_keys(&mut next);
         edit(&mut next);
         Act::ChangeAgreement { stage: from.happened.last().map(|(id, _)| id.clone()), document: next }
     };
@@ -3672,6 +3779,7 @@ fn a_count_can_be_a_share_of_the_people_who_may_as_they_are_on_the_day() {
     let renamed = || {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
+        without_keys(&mut next);
         next["title"] = json!("Acme Ltd");
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -3705,6 +3813,7 @@ fn a_count_can_be_a_share_of_the_people_who_may_as_they_are_on_the_day() {
     let again = {
         let mut next = document.clone();
         next["replaces"] = json!(four.rules.hash);
+        without_keys(&mut next);
         next["title"] = json!("Acme Ltd");
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -3956,8 +4065,8 @@ fn a_count_is_set_and_taken_out_before_the_rules_are_written_again() {
 fn placed(state: &State, proposal: &Proposal, signers: &[&[u8; 32]], placer: &[u8; 32]) -> Entry {
     let hash = proposal.hash();
     let at = proposal.at + 1;
-    let signatures = signers.iter().map(|seed| sign(seed, &sign_text(&state.team, &hash, &did(seed), at), at)).collect();
-    let placed = sign(placer, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(placer), at + 1), at + 1);
+    let signatures: Vec<Signature> = signers.iter().map(|seed| agree(state, proposal, seed, at)).collect();
+    let placed = sign(placer, &place_text(&state.team, &placed_as(&hash, &signatures), &state.head, state.number + 1, &did(placer), at + 1), at + 1);
     Entry { proposal: proposal.clone(), signatures, previous: state.head.clone(), number: state.number + 1, placed }
 }
 
@@ -4180,6 +4289,7 @@ fn the_rule_for_showing_a_change_is_read_strictly_and_is_not_loosened_as_a_tight
     let start = found(&document, &records, &NoRecords).unwrap();
     let mut tighter = document.clone();
     tighter["replaces"] = json!(start.rules.hash);
+    without_keys(&mut tighter);
     tighter["blocks"][1]["custom"]["roles"]["member"] = json!(["read"]);
     let mut wider = tighter.clone();
     wider["blocks"][1]["custom"]["roles"]["member"] = json!(["read", "contribute", "add_member"]);
@@ -4190,6 +4300,7 @@ fn the_rule_for_showing_a_change_is_read_strictly_and_is_not_loosened_as_a_tight
     // Taking a counted power from a role can leave it with fewer people: that is shown like any other change.
     let mut fewer = document.clone();
     fewer["replaces"] = json!(start.rules.hash);
+    without_keys(&mut fewer);
     fewer["blocks"][1]["custom"]["roles"]["editor"] = json!(["read", "contribute"]);
     let takes = change(&start, Act::ChangeAgreement { stage: None, document: fewer }, &SAM, &[&SAM, &DANA], &SAM);
     assert_eq!(start.showing(&takes.proposal.act, &takes.proposal.hash(), &dids(&[&SAM, &DANA])), Showing::NotShown);
@@ -4323,7 +4434,7 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
     // With later stages there is none.
     {
         let mut staged = with(json!({ "objection": { "ends": { "at": day, "then": "said" } } }));
-        let blocks = staged["blocks"].as_array().unwrap()[1..].to_vec();
+        let blocks = stage_blocks(&staged);
         staged["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "when": { "people": 5 }, "says": "Once there are five of us.", "blocks": blocks }]);
         assert!(rules(&staged).unwrap_err().iter().any(|problem| problem.at.ends_with("life") && problem.says.contains("later stages")));
         // Nor does a stage state one.
@@ -4406,6 +4517,7 @@ fn a_rule_holds_until_a_day_and_is_then_what_the_agreement_says() {
     // A new agreement has its own days.
     let mut next = document.clone();
     next["replaces"] = json!(all.rules.hash);
+    without_keys(&mut next);
     next["blocks"][2]["custom"].as_object_mut().unwrap().remove("life");
     let changed = go(&all, &change(&all, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM, &DANA], &SAM)).expect("both owners change it");
     assert!(changed.rules_ended.is_empty() && changed.rules.needed(May::RemoveMember) == Some(format::Needed::All));
@@ -4467,6 +4579,7 @@ fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
     // A new agreement answers what was asked of the old one.
     let mut next = document.clone();
     next["replaces"] = json!(three.rules.hash);
+    without_keys(&mut next);
     next["title"] = json!("Acme Two");
     let changed = go(&three, &change(&three, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM, &DANA], &SAM)).expect("both owners change it");
     assert!(changed.to_look.is_empty() && changed.look_asks.is_empty());
@@ -4512,6 +4625,7 @@ fn people_ask_for_another_look_and_those_who_run_the_team_answer() {
         let asked = go(&named, &change(&named, ask(), &ERIN, &[&ERIN], &ERIN)).unwrap();
         let mut renamed = written.clone();
         renamed["replaces"] = json!(asked.rules.hash);
+        without_keys(&mut renamed);
         renamed["title"] = json!("Acme Two");
         let after = go(&asked, &change(&asked, Act::ChangeAgreement { stage: None, document: renamed }, &SAM, &[&SAM], &SAM)).expect("one owner renames it");
         assert_eq!((after.look_asks.len(), after.to_look.len()), (1, 1));
@@ -4548,6 +4662,7 @@ fn a_change_shown_before_the_showing_rule_changes_is_shown_again_under_the_rule_
 fn next_version(state: &State, document: &Value, edit: &dyn Fn(&mut Value)) -> Act {
     let mut next = document.clone();
     next["replaces"] = json!(state.rules.hash);
+    without_keys(&mut next);
     edit(&mut next);
     Act::ChangeAgreement { stage: None, document: next }
 }
@@ -4995,6 +5110,7 @@ fn a_quiet_person_is_marked_away_and_counted_in_nothing_until_they_are_back() {
     let renamed = |state: &State| {
         let mut next = document.clone();
         next["replaces"] = json!(state.rules.hash);
+        without_keys(&mut next);
         next["title"] = json!("Riverside");
         Act::ChangeAgreement { stage: None, document: next }
     };
@@ -5197,8 +5313,8 @@ fn join(state: &State, link: &[u8; 32], who: &[u8; 32]) -> Entry {
     entry.proposal.open_until = Some(entry.proposal.at + 2 * DAY_MS);
     let hash = entry.proposal.hash();
     let at = entry.proposal.at;
-    entry.signatures = vec![sign(who, &sign_text(&state.team, &hash, &did(who), at + 1), at + 1)];
-    entry.placed = sign(who, &place_text(&state.team, &hash, &state.head, state.number + 1, &did(who), at + 2), at + 2);
+    entry.signatures = vec![agree(state, &entry.proposal, who, at + 1)];
+    entry.placed = sign(who, &place_text(&state.team, &placed_as(&hash, &entry.signatures), &state.head, state.number + 1, &did(who), at + 2), at + 2);
     entry
 }
 
@@ -5249,27 +5365,27 @@ fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_
     let Act::Join { signed, .. } = join(&opened, &LINK, &MIA).proposal.act else { unreachable!() };
     borrowed.proposal.act = Act::Join { key: key.clone(), signed, agreement: opened.rules.hash.clone() };
     let hash = borrowed.proposal.hash();
-    borrowed.signatures = vec![sign(&NED, &sign_text(&opened.team, &hash, &did(&NED), borrowed.proposal.at + 1), borrowed.proposal.at + 1)];
-    borrowed.placed = sign(&NED, &place_text(&opened.team, &hash, &opened.head, 2, &did(&NED), borrowed.proposal.at + 2), borrowed.proposal.at + 2);
+    borrowed.signatures = vec![agree(&opened, &borrowed.proposal, &NED, borrowed.proposal.at + 1)];
+    borrowed.placed = sign(&NED, &place_text(&opened.team, &placed_as(&hash, &borrowed.signatures), &opened.head, 2, &did(&NED), borrowed.proposal.at + 2), borrowed.proposal.at + 2);
     assert!(enter(&opened, &borrowed).unwrap_err().contains("not signed by the team's link"));
     let mut other_key = join(&opened, &BOT, &NED);
     if let Act::Join { key: named, .. } = &mut other_key.proposal.act {
         *named = key.clone();
     }
     let hash = other_key.proposal.hash();
-    other_key.signatures = vec![sign(&NED, &sign_text(&opened.team, &hash, &did(&NED), other_key.proposal.at + 1), other_key.proposal.at + 1)];
-    other_key.placed = sign(&NED, &place_text(&opened.team, &hash, &opened.head, 2, &did(&NED), other_key.proposal.at + 2), other_key.proposal.at + 2);
+    other_key.signatures = vec![agree(&opened, &other_key.proposal, &NED, other_key.proposal.at + 1)];
+    other_key.placed = sign(&NED, &place_text(&opened.team, &placed_as(&hash, &other_key.signatures), &opened.head, 2, &did(&NED), other_key.proposal.at + 2), other_key.proposal.at + 2);
     assert!(enter(&opened, &other_key).unwrap_err().contains("not signed by the team's link"));
     // A person in the team may carry someone's joining into the history.
     let mut carried = join(&opened, &LINK, &NED);
     let hash = carried.proposal.hash();
-    carried.placed = sign(&ERIN, &place_text(&opened.team, &hash, &opened.head, 2, &did(&ERIN), carried.proposal.at + 2), carried.proposal.at + 2);
+    carried.placed = sign(&ERIN, &place_text(&opened.team, &placed_as(&hash, &carried.signatures), &opened.head, 2, &did(&ERIN), carried.proposal.at + 2), carried.proposal.at + 2);
     let carried_in = enter(&opened, &carried).unwrap();
     assert!(carried_in.member(&did(&NED)).is_some_and(|ned| ned.kind == Kind::ByLink && ned.last == 0), "a person in the team carries it in; it is still Ned's own joining");
     // Someone outside the team carries nobody's joining in.
     let mut by_a_stranger = join(&opened, &LINK, &NED);
     let hash = by_a_stranger.proposal.hash();
-    by_a_stranger.placed = sign(&MIA, &place_text(&opened.team, &hash, &opened.head, 2, &did(&MIA), by_a_stranger.proposal.at + 2), by_a_stranger.proposal.at + 2);
+    by_a_stranger.placed = sign(&MIA, &place_text(&opened.team, &placed_as(&hash, &by_a_stranger.signatures), &opened.head, 2, &did(&MIA), by_a_stranger.proposal.at + 2), by_a_stranger.proposal.at + 2);
     assert!(enter(&opened, &by_a_stranger).unwrap_err().contains("not a person in the team"));
     // A joining is good for a short time: carried in after that by the network's time, it lets nobody in.
     assert!(apply(&opened, &join(&opened, &LINK, &NED), &NoRecords, &|_| Some(T0 + 3 * DAY_MS)).unwrap_err().contains("Join again"));
@@ -5335,15 +5451,18 @@ fn anyone_with_a_link_the_team_opened_joins_by_themselves_with_a_role_that_runs_
     // A new agreement without the rule ends every link.
     let mut closed = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "join": { "by_link": true, "let_in": ["owner"] } }));
     closed["replaces"] = json!(joined.rules.hash);
+    without_keys(&mut closed);
     let changed = go(&joined, &change(&joined, Act::ChangeAgreement { stage: None, document: closed }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
     assert!(changed.links.is_empty() && changed.member(&did(&NED)).is_some());
     // A new agreement without their role is not held up by them: they go with it.
     let mut roleless = agreement(&[&SAM, &DANA], &[], json!({}));
     roleless["replaces"] = json!(joined.rules.hash);
+    without_keys(&mut roleless);
     roleless["blocks"][1]["custom"]["roles"].as_object_mut().unwrap().remove("member");
     let erin_out = go(&joined, &change(&joined, Act::Remove { member: did(&ERIN) }, &SAM, &[&SAM], &SAM)).unwrap();
     let mut roleless_now = roleless.clone();
     roleless_now["replaces"] = json!(erin_out.rules.hash);
+    without_keys(&mut roleless_now);
     let without = go(&erin_out, &change(&erin_out, Act::ChangeAgreement { stage: None, document: roleless_now }, &SAM, &[&SAM, &DANA], &SAM)).unwrap();
     assert!(without.member(&did(&NED)).is_none() && without.member(&did(&SAM)).is_some());
     assert!(enter(&changed, &join(&changed, &LINK, &MIA)).unwrap_err().contains("does not let anyone with a link join"));
@@ -5681,6 +5800,7 @@ fn a_removal_is_shown_to_the_team_with_its_reason_where_the_agreement_gives_noti
     // A version that drops the notice takes every person's signature; notice already given stays given under one that keeps it.
     let mut dropped = document.clone();
     dropped["replaces"] = json!(shown.rules.hash);
+    without_keys(&mut dropped);
     dropped["blocks"][2]["custom"].as_object_mut().unwrap().remove("removal_notice_days");
     dropped["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
     with_says(&mut dropped);
@@ -5690,6 +5810,7 @@ fn a_removal_is_shown_to_the_team_with_its_reason_where_the_agreement_gives_noti
     let mut kept = document.clone();
     kept["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
     kept["replaces"] = json!(shown.rules.hash);
+    without_keys(&mut kept);
     with_says(&mut kept);
     let with = go(&shown, &change(&shown, Act::ChangeAgreement { stage: None, document: kept }, &SAM, &[&SAM, &DANA], &SAM)).expect("a version that keeps the notice");
     assert_eq!(with.shown.len(), 1, "the notice given is not begun again");
@@ -5741,12 +5862,13 @@ fn a_tie_is_settled_by_the_person_the_agreement_names() {
     // No new version of the agreement is settled this way, whatever it changes, and not ending the team.
     let mut kept = document.clone();
     kept["replaces"] = json!(start.rules.hash);
+    without_keys(&mut kept);
     kept["blocks"][2]["custom"]["needed"]["add_member"] = json!(2);
     with_says(&mut kept);
     for act in [Act::ChangeAgreement { stage: None, document: kept }, Act::EndTeam, Act::Suspend { member: did(&BOT), agreement: start.rules.hash.clone() }] {
         assert!(!start.at_a_tie(&act, &dids(&[&SAM, &DANA])));
     }
-    let version = change(&start, Act::ChangeAgreement { stage: None, document: { let mut next = document.clone(); next["replaces"] = json!(start.rules.hash); next["blocks"][2]["custom"]["needed"]["add_member"] = json!(2); with_says(&mut next); next } }, &SAM, &[&SAM, &DANA], &SAM);
+    let version = change(&start, Act::ChangeAgreement { stage: None, document: { let mut next = document.clone(); next["replaces"] = json!(start.rules.hash); without_keys(&mut next); next["blocks"][2]["custom"]["needed"]["add_member"] = json!(2); with_says(&mut next); next } }, &SAM, &[&SAM, &DANA], &SAM);
     let shows = open(&start, &version.proposal, &SAM);
     let shown_version = go(&start, &shows).expect("shown");
     let entry = placed(&shown_version, &version.proposal, &[&SAM, &DANA, &MIA], &SAM);
@@ -5843,6 +5965,7 @@ fn a_team_ends_by_itself_on_its_day_or_with_too_few_people() {
     let version = |on: u64| {
         let mut next = document.clone();
         next["replaces"] = json!(start.rules.hash);
+        without_keys(&mut next);
         next["blocks"][2]["custom"]["team_ends"]["on"] = json!(on);
         with_says(&mut next);
         change(&start, Act::ChangeAgreement { stage: None, document: next }, &SAM, &[&SAM, &DANA], &SAM)
@@ -5924,6 +6047,7 @@ fn a_person_gives_notice_before_leaving_where_the_agreement_asks_it() {
     // A version that asks it of everyone takes every person's signature.
     let mut wider = document.clone();
     wider["replaces"] = json!(start.rules.hash);
+    without_keys(&mut wider);
     wider["blocks"][2]["custom"]["leave_notice"] = json!({ "days": 30 });
     with_says(&mut wider);
     assert!(go(&start, &change(&start, Act::ChangeAgreement { stage: None, document: wider.clone() }, &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("every person in the team"));
@@ -5982,7 +6106,7 @@ fn an_agreement_says_how_long_links_asks_ais_reminders_and_a_yes_last() {
 fn a_later_stage_says_the_lengths_again_or_goes_back_to_what_they_are_unstated() {
     let stage = |lengths: Option<Value>| {
         let (mut document, ..) = team(&[&SAM, &DANA], &[&ERIN], json!({ "lengths": { "secret_yes_minutes": 0, "secret_change_months": 3 } }));
-        let mut then: Vec<Value> = document["blocks"].as_array().unwrap()[1..4].to_vec();
+        let mut then = stage_blocks(&document);
         let custom = then[1]["custom"].as_object_mut().unwrap();
         custom.remove("lengths");
         if let Some(lengths) = lengths {
@@ -6042,7 +6166,7 @@ fn who_can_be_a_member_is_said_in_the_teams_own_words_and_refuses_nothing() {
     // A later stage says it again, or it no longer holds from then on.
     for again in [None, Some(json!({ "says": "Anyone who asks" }))] {
         let mut staged = document.clone();
-        let mut then: Vec<Value> = staged["blocks"].as_array().unwrap()[1..4].to_vec();
+        let mut then = stage_blocks(&staged);
         let custom = then[1]["custom"].as_object_mut().unwrap();
         custom.remove("who_can_be");
         if let Some(again) = &again {
@@ -6074,6 +6198,7 @@ fn calling(document: &Value, state: &State, names: &[(&str, &str)]) -> Value {
         next["blocks"][at + 1] = block;
     }
     next["replaces"] = json!(state.rules.hash);
+    without_keys(&mut next);
     next
 }
 
@@ -6125,6 +6250,7 @@ fn a_role_called_by_another_name_is_held_still_by_whoever_held_it() {
     let mut later = next.clone();
     later["blocks"][1]["custom"].as_object_mut().unwrap().remove("was");
     later["replaces"] = json!(after.rules.hash);
+    without_keys(&mut later);
     later["title"] = json!("Acme and friends");
     let titled = turn(&after, &later, &[&SAM]).unwrap();
     assert!(after.rules.renamed_by(&titled.rules) && titled.rules.was.is_empty());
@@ -6132,6 +6258,7 @@ fn a_role_called_by_another_name_is_held_still_by_whoever_held_it() {
     // Said again of the version that has the new name already, it is refused.
     let mut again = next.clone();
     again["replaces"] = json!(after.rules.hash);
+    without_keys(&mut again);
     assert!(turn(&after, &again, &[&SAM]).unwrap_err().contains("no role by that name"));
 }
 
@@ -6184,6 +6311,7 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     assert!(merged.rename_role("volunteer", "member") && merged.in_one_order() == start.rules.in_one_order());
     let mut taken_in = document.clone();
     taken_in["replaces"] = json!(start.rules.hash);
+    without_keys(&mut taken_in);
     taken_in["blocks"][0]["roles"] = json!({ "owner": [did(&SAM)], "editor": [did(&DANA)] });
     taken_in["blocks"][1]["custom"]["roles"].as_object_mut().unwrap().remove("member");
     taken_in["blocks"][1]["custom"]["was"] = json!({ "editor": "member" });
@@ -6199,7 +6327,7 @@ fn a_role_is_called_by_another_name_only_where_that_can_be_read_one_way() {
     first.as_object_mut().unwrap().remove("replaces");
     assert!(rules(&first).unwrap_err().iter().any(|problem| problem.to_string().contains("replaces none")));
     let mut staged = good.clone();
-    let then: Vec<Value> = staged["blocks"].as_array().unwrap()[1..4].to_vec();
+    let then = stage_blocks(&staged);
     staged["blocks"][2]["custom"]["later"] = json!([{ "id": "grown", "says": "Once the team has ten people.", "when": { "people": 10 }, "blocks": then }]);
     assert!(rules(&staged).unwrap_err().iter().any(|problem| problem.to_string().contains("A stage keeps the names")));
 }
@@ -6249,7 +6377,7 @@ fn an_agreement_keeps_the_order_of_its_page_and_what_each_role_is_there_for() {
     // A later stage states neither: it has those of the agreement.
     let stage = |custom: Value| {
         let mut document = plain.clone();
-        let mut blocks = document["blocks"].as_array().unwrap()[1..4].to_vec();
+        let mut blocks = stage_blocks(&document);
         for (key, value) in custom.as_object().unwrap() {
             blocks[0]["custom"][key] = value.clone();
         }
@@ -6349,4 +6477,180 @@ fn the_order_an_agreement_is_written_in_changes_no_decision() {
     // And where a rule changed with the name, it is not a change of name alone.
     other["blocks"][2]["custom"]["needed"]["remove_member"] = json!(1);
     assert!(!was.renamed_by(&crate::rules(&other).unwrap().0));
+}
+
+// ── The keys a person names ──────────────────────────────────────────
+
+/// The same person's signature, made with another key and certificate.
+fn sign_with(seed: &[u8; 32], key: &[u8; 32], certificate: Option<DeviceCertificate>, text: &str, at: u64) -> Signature {
+    let device_key = (key != seed).then(|| public_key(key));
+    Signature { signer: did(seed), at, device_key, certificate, keys: None, signature: SigningKey::from_bytes(key).sign(text.as_bytes()).to_bytes().to_vec() }
+}
+
+/// A statement that these devices of theirs are off.
+fn off(seed: &[u8; 32], number: u64, devices: &[&[u8; 32]]) -> flowsta_certificates::DevicesOff {
+    flowsta_certificates::DevicesOff::sign(&phrase_of(seed), public_key(seed), number, devices.iter().map(|device| flowsta_certificates::device_hash(&public_key(device))).collect())
+}
+
+/// The change with this person naming these keys on it, placed by them.
+fn naming(state: &State, entry: &Entry, seed: &[u8; 32], keys: PersonKeys) -> Entry {
+    let mut entry = entry.clone();
+    let own = entry.signatures.iter_mut().find(|signature| signature.signer == did(seed)).unwrap();
+    own.keys = Some(keys);
+    own.signature = SigningKey::from_bytes(&device_of(seed)).sign(own.agreed_text(&state.team, &entry.proposal.hash()).as_bytes()).to_bytes().to_vec();
+    let at = entry.placed.at;
+    entry.placed = sign(seed, &place_text(&state.team, &entry.placed_as(), &entry.previous, entry.number, &did(seed), at), at);
+    entry
+}
+
+#[test]
+fn a_person_signs_in_a_team_with_a_device_that_leads_to_their_phrase() {
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let good = change(&start, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM);
+    let (hash, at) = (good.proposal.hash(), good.signatures[0].at);
+    let text = sign_text(&start.team, &hash, &did(&SAM), at);
+    // A laptop that was stolen holds Sam's identity's key, and makes itself new devices with it.
+    let laptop = [90u8; 32];
+    let bare = DeviceCertificate::issue(&SAM, public_key(&laptop), "laptop", &[Capability::Sign, Capability::Approve], T0 - DAY_MS);
+    let own_phrase = bare.clone().with_enrollment(&[91; 32]);
+    let by_itself = bare.clone().with_approval(&SAM, DeviceCertificate::issue(&SAM, public_key(&SAM), "self", &[Capability::Approve, Capability::Sign], T0 - 2 * DAY_MS).with_enrollment(&phrase_of(&SAM)));
+    for refused in [sign_with(&SAM, &SAM, None, &text, at), sign_with(&SAM, &laptop, Some(bare.clone()), &text, at), sign_with(&SAM, &laptop, Some(own_phrase), &text, at), sign_with(&SAM, &laptop, Some(by_itself), &text, at)] {
+        let mut entry = good.clone();
+        entry.signatures[0] = refused;
+        assert!(go(&start, &entry).unwrap_err().contains("does not hold"));
+        // The same for whoever places it.
+        let mut entry = good.clone();
+        let placing = place_text(&start.team, &entry.placed_as(), &entry.previous, 1, &did(&SAM), at);
+        entry.placed = match entry.placed.certificate.take() {
+            Some(_) => sign_with(&SAM, &SAM, None, &placing, at),
+            None => unreachable!(),
+        };
+        assert!(go(&start, &entry).unwrap_err().contains("does not hold"));
+    }
+    // One of Sam's devices lets in another: that one counts.
+    let added = bare.with_approval(&device_of(&SAM), certificate_of(&SAM));
+    let mut entry = good.clone();
+    entry.signatures[0] = sign_with(&SAM, &laptop, Some(added), &text, at);
+    assert!(go(&start, &entry).is_ok());
+    // Whoever asks gets the same answer for a note, an ask or a signal.
+    let note = |signed: Signature| Head { team: start.team.clone(), number: 0, head: start.head.clone(), signed };
+    let said = head_text(&start.team, 0, &start.head, &did(&DANA), T0);
+    assert!(check_shown(&start, &did(&SAM), &note(sign(&DANA, &said, T0)), T0, &NoRecords).is_ok());
+    assert!(check_shown(&start, &did(&SAM), &note(sign_with(&DANA, &DANA, None, &said, T0)), T0, &NoRecords).unwrap_err().contains("does not hold"));
+    let words = |signed: Signature| [Signal { team: start.team.clone(), proposal: hash.clone(), says: Says::Concern, words: None, signed }];
+    let said = signal_text(&start.team, &hash, Says::Concern, None, &did(&DANA), T0);
+    assert_eq!(signals(&start, &words(sign(&DANA, &said, T0)), T0, &NoRecords).len(), 1);
+    assert!(signals(&start, &words(sign_with(&DANA, &DANA, None, &said, T0)), T0, &NoRecords).is_empty());
+}
+
+#[test]
+fn a_team_starts_with_everyones_keys_and_their_devices_signatures() {
+    let document = agreement(&[&SAM, &DANA], &[], json!({}));
+    let records = signed(&document, &[&SAM, &DANA]);
+    let start = found(&document, &records, &NoRecords).unwrap();
+    assert_eq!(start.keys_of(&did(&SAM)).unwrap().phrase_key, public_key(&phrase_of(&SAM)));
+    // Someone's keys are missing, someone's are there who does not start it, or they do not read.
+    let broken = |edit: &dyn Fn(&mut Value)| {
+        let mut document = document.clone();
+        edit(&mut document["blocks"][1]["custom"]["keys"]);
+        found(&document, &signed_if_read(&document, &[&SAM, &DANA]), &NoRecords).unwrap_err()
+    };
+    assert!(broken(&|keys| drop(keys.as_object_mut().unwrap().remove(&did(&DANA)))).contains("does not name the keys of everyone"));
+    assert!(broken(&|keys| keys[did(&ERIN)] = keys_of(&ERIN).to_value()).contains("does not start the team"));
+    assert!(broken(&|keys| keys[did(&DANA)] = json!({ "phrase_key": "ab" })).contains("not a key"));
+    assert!(broken(&|keys| keys[did(&DANA)]["also"] = json!(1)).contains("not part of them"));
+    assert!(broken(&|keys| keys[did(&DANA)]["phrase_key"] = json!(hex::encode(public_key(&DANA)))).contains("identity's own"));
+    // A later version names none.
+    let mut later = document.clone();
+    later["replaces"] = json!(start.rules.hash);
+    assert!(rules(&later).unwrap_err().iter().any(|problem| problem.at.ends_with("keys") && problem.says.contains("later version")));
+    without_keys(&mut later);
+    assert!(rules(&later).is_ok());
+    // Signed with the identity's key alone, nobody signed.
+    let hash = start.rules.hash.clone();
+    let mut alone = records.clone();
+    let mut record = format::Signed::from_value(&alone[2]).unwrap();
+    (record.device_key, record.certificate) = (None, None);
+    record.signature = SigningKey::from_bytes(&DANA).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
+    alone[2] = record.to_value();
+    assert!(format::check_signed(&format::check(&document).unwrap(), &alone[2], &NoRecords).is_ok());
+    assert!(found(&document, &alone, &NoRecords).unwrap_err().contains("not everyone who starts it has signed"));
+    // A founder who took devices off before: one of those signs nothing here.
+    let mut cut = document.clone();
+    name_keys(&mut cut, &did(&DANA), &PersonKeys { devices_off: Some(off(&DANA, 1, &[&device_of(&DANA)])), ..keys_of(&DANA) });
+    assert!(found(&cut, &signed(&cut, &[&SAM, &DANA]), &NoRecords).unwrap_err().contains("not everyone who starts it has signed"));
+    name_keys(&mut cut, &did(&DANA), &PersonKeys { devices_off: Some(off(&DANA, 1, &[&[90; 32]])), ..keys_of(&DANA) });
+    let with_cut = found(&cut, &signed(&cut, &[&SAM, &DANA]), &NoRecords).unwrap();
+    assert_eq!((with_cut.keys_of(&did(&DANA)).unwrap().number, with_cut.keys_of(&did(&DANA)).unwrap().off.len()), (1, 1));
+}
+
+/// The records of these people, where the document reads as an agreement.
+fn signed_if_read(document: &Value, seeds: &[&[u8; 32]]) -> Vec<Value> {
+    if format::check(document).is_ok() { signed(document, seeds) } else { Vec::new() }
+}
+
+#[test]
+fn whoever_joins_names_their_keys_and_is_held_to_them_when_they_come_back() {
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED);
+    assert_eq!(Entry::from_value(&invite.to_value()).unwrap(), invite);
+    let joined = go(&start, &invite).unwrap();
+    assert_eq!(joined.keys_of(&did(&NED)).unwrap().phrase_key, public_key(&phrase_of(&NED)));
+    // Without them nobody joins, and nobody else names any.
+    let mut nameless = invite.clone();
+    nameless.signatures[1] = sign(&NED, &sign_text(&start.team, &invite.proposal.hash(), &did(&NED), invite.signatures[1].at), invite.signatures[1].at);
+    assert!(go(&start, &nameless).unwrap_err().contains("names none"));
+    let mut others = change(&start, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM);
+    others.signatures[0].keys = Some(keys_of(&SAM));
+    assert!(go(&start, &others).unwrap_err().contains("nowhere else"));
+    // Nobody puts other keys under Ned's signature, or into a change that was placed.
+    let mut other = invite.clone();
+    other.signatures[1].keys = Some(PersonKeys { mail_key: Some([9; 32]), ..keys_of(&NED) });
+    assert_ne!(other.hash(), invite.hash());
+    assert!(go(&start, &other).unwrap_err().contains("does not hold"));
+    let mut swapped = naming(&start, &invite, &NED, PersonKeys { mail_key: Some([9; 32]), ..keys_of(&NED) });
+    assert!(go(&start, &swapped).is_ok());
+    swapped.placed = invite.placed.clone();
+    assert!(go(&start, &swapped).unwrap_err().contains("does not hold"));
+
+    // Ned leaves, loses a device, and comes back: the same phrase, and a statement no older than the one known.
+    let lost = [92u8; 32];
+    let with_cut = |number: u64, devices: &[&[u8; 32]]| PersonKeys { devices_off: Some(off(&NED, number, devices)), ..keys_of(&NED) };
+    let back = |state: &State, keys: PersonKeys| go(state, &naming(state, &change(state, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED), &NED, keys));
+    let leave = |state: &State| go(state, &change(state, Act::Leave, &NED, &[&NED], &NED)).unwrap();
+    let gone = leave(&joined);
+    assert!(gone.keys_of(&did(&NED)).is_some(), "kept after someone left");
+    assert!(back(&gone, PersonKeys { phrase_key: public_key(&[93; 32]), ..keys_of(&NED) }).unwrap_err().contains("not the recovery phrase's key the team knows"));
+    let again = back(&gone, with_cut(2, &[&lost])).unwrap();
+    let gone = leave(&again);
+    assert!(back(&gone, keys_of(&NED)).unwrap_err().contains("leaves that out"));
+    assert!(back(&gone, with_cut(1, &[&lost])).unwrap_err().contains("a newer one is known"));
+    assert!(back(&gone, with_cut(3, &[&[94; 32]])).unwrap_err().contains("leaves out a device"));
+    assert_eq!(back(&gone, with_cut(2, &[&[94; 32]])).unwrap().keys_of(&did(&NED)).unwrap().off.len(), 2, "two of one number add up");
+    assert!(back(&gone, with_cut(3, &[&lost, &device_of(&NED)])).unwrap_err().contains("removed"));
+    // What the lost device signs counts for nothing, whatever day it writes on it.
+    let note = |key: &[u8; 32], at: u64| {
+        let text = head_text(&again.team, again.number, &again.head, &did(&NED), at);
+        Head { team: again.team.clone(), number: again.number, head: again.head.clone(), signed: sign_with(&NED, key, Some(if *key == lost { certified(&NED, &lost) } else { certificate_of(&NED) }), &text, at) }
+    };
+    assert!(check_shown(&again, &did(&SAM), &note(&device_of(&NED), T0), T0, &NoRecords).is_ok());
+    assert!(check_shown(&again, &did(&SAM), &note(&lost, T0), T0, &NoRecords).unwrap_err().contains("removed"));
+}
+
+#[test]
+fn a_note_from_a_device_that_does_not_count_vouches_for_nothing() {
+    let (document, records, start) = team(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let first = change(&start, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM);
+    let second = change(&start, Act::Remove { member: did(&ERIN) }, &DANA, &[&DANA], &DANA);
+    let wins = |heads: &[Head]| read(&document, &records, &[first.clone(), second.clone()], heads, &NoRecords, &|_| None).unwrap().applied[0].hash.clone();
+    assert_eq!(wins(&[]), second.hash(), "taking trust away goes first");
+    let note = |by: &[u8; 32], key: &[u8; 32], certificate: Option<DeviceCertificate>| {
+        let at = T0 + 60_000;
+        Head { team: start.team.clone(), number: 1, head: first.hash(), signed: sign_with(by, key, certificate, &head_text(&start.team, 1, &first.hash(), &did(by), at), at) }
+    };
+    assert_eq!(wins(&[note(&SAM, &device_of(&SAM), Some(certificate_of(&SAM)))]), first.hash());
+    let bare = DeviceCertificate::issue(&SAM, public_key(&[90; 32]), "laptop", &[Capability::Sign], T0 - DAY_MS);
+    assert_eq!(wins(&[note(&SAM, &SAM, None), note(&SAM, &[90; 32], Some(bare.clone()))]), second.hash());
+    // One that does not count takes nothing from one that does, whichever is read first.
+    assert_eq!(wins(&[note(&SAM, &[90; 32], Some(bare)), note(&SAM, &device_of(&SAM), Some(certificate_of(&SAM)))]), first.hash());
 }

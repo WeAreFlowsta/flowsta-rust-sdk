@@ -277,8 +277,16 @@
 //! Every signature is over a short labeled text, so a signature made for
 //! one purpose can never be read as another: [`sign_text`] to agree to a
 //! change, [`place_text`] to place it in the history, [`head_text`] for a
-//! device to say where the history stands. A signature is the identity's
-//! own, or a device's with its certificate (`flowsta-certificates`).
+//! device to say where the history stands.
+//!
+//! **A person signs with a device, never with the identity's key alone.**
+//! Every device of a person holds that key, also one that was stolen. So
+//! whoever starts a team or joins it names the key from their recovery phrase
+//! ([`PersonKeys`]): those who start it in the founding agreement, everyone
+//! else beside the signature they join with ([`accept_text`]). From then on a
+//! signature of theirs counts only with a certificate (`flowsta-certificates`)
+//! that leads to that key, through no device they took off with the phrase
+//! ([`State::counts`]). An AI's signature is its identity's own.
 //!
 //! # Membership, shown
 //!
@@ -295,12 +303,14 @@
 //! [`rules`] and [`apply`] also check what a schema cannot say.
 
 mod change;
+mod keys;
 mod record;
 mod rules;
 #[cfg(test)]
 mod tests;
 
 pub use change::*;
+pub use keys::*;
 pub use record::*;
 pub use rules::*;
 
