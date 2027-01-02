@@ -438,7 +438,7 @@ fn nobody_who_started_a_team_ends_it_with_a_record_dated_back() {
     for (seed, act) in [(&SAM, format::Act::Withdraw), (&ERIN, format::Act::Decline), (&DANA, format::Act::End)] {
         let mut record = format::Signed::from_value(&signed(&document, &[seed])[usize::from(*seed == SAM)]).unwrap();
         (record.act, record.at) = (act, T0 + 600);
-        record.signature = SigningKey::from_bytes(seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
+        record.signature = SigningKey::from_bytes(&device_of(seed)).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
         assert!(format::check_signed(&format::check(&document).unwrap(), &record.to_value(), &NoRecords).is_ok(), "{act:?}: the record itself holds");
         for with in [[whole.clone(), vec![record.to_value()]].concat(), [vec![record.to_value()], whole.clone()].concat()] {
             assert_eq!(found(&document, &with, &NoRecords).unwrap(), start, "{act:?}");
@@ -882,6 +882,7 @@ fn someone_can_always_change_a_teams_agreement() {
     assert!(why.contains("nobody in the team could change it"), "{why}");
     // And no team is founded without one.
     ownerless.as_object_mut().unwrap().remove("replaces");
+    with_keys(&mut ownerless);
     let why = found(&ownerless, &signed(&ownerless, &[&SAM, &ERIN]), &NoRecords).unwrap_err();
     assert!(why.contains("Someone always can"), "{why}");
 
@@ -3387,6 +3388,7 @@ fn a_stage_says_what_it_waits_for_and_takes_no_power_out_of_the_teams_hands() {
     document["blocks"][0]["roles"]["chief"] = json!([did(&ERIN)]);
     by_editors["blocks"][0]["custom"]["roles"]["chief"] = json!(OWNER);
     document["blocks"][2]["custom"]["later"] = json!([by_editors]);
+    with_keys(&mut document);
     let state = found(&document, &signed(&document, &[&SAM, &NED, &DANA, &ERIN]), &NoRecords).expect("the team is founded");
     assert_eq!(state.happened.len(), 1, "a chief can remove people under it, and there is one");
     document["blocks"][2]["custom"]["later"][0]["blocks"][0]["custom"]["roles"]["chief"] = json!(["read", "contribute"]);
@@ -4891,6 +4893,7 @@ fn a_lower_body_alone_never_seats_or_removes_a_higher_one() {
     let mut document = agreement(&[&SAM], &[&ERIN, &NED], json!({ "needed": { "remove_member": steps.clone(), "give_role": steps, "change_agreement": 1, "tighten": 1 } }));
     document["blocks"][0]["roles"]["editor"] = json!([did(&DANA)]);
     document["blocks"][1]["custom"]["roles"]["editor"] = json!(["add_member", "change_agreement", "read", "contribute"]);
+    with_keys(&mut document);
     let start = found(&document, &signed(&document, &[&SAM, &ERIN, &NED, &DANA]), &NoRecords).expect("the team is founded");
     // The owner's step would be passed over, as its only person is the one it is about.
     // The members' step alone does not hold what an owner holds: nobody can.
@@ -5237,6 +5240,7 @@ fn someone_who_runs_little_of_a_team_does_not_keep_the_rest_from_naming_who_take
         let mut document = agreement(&[&SAM], &[&DANA, &ERIN, &NED], who_may);
         document["blocks"][0]["roles"][role] = json!([did(&MIA)]);
         document["blocks"][1]["custom"]["roles"][role] = may;
+        with_keys(&mut document);
         found(&document, &signed(&document, &[&SAM, &DANA, &ERIN, &NED, &MIA]), &NoRecords).expect("the team is founded")
     };
     let begin = |state: &State, takes: &[u8; 32], signers: &[&[u8; 32]]| change(state, Act::ReplaceStart { who: did(&SAM), takes: Some(did(takes)), agreement: String::new() }, signers[0], signers, signers[0]);
