@@ -6998,17 +6998,18 @@ fn a_copy_placed_later_in_a_line_hides_no_removal_in_it() {
 #[test]
 fn a_friend_the_laptop_brought_in_helps_it_only_against_its_owner() {
     let (start, read_with) = three_owners();
-    let honest = change(&start, give(&ERIN, "editor"), &DANA, &[&DANA], &DANA);
-    let after = go(&start, &honest).unwrap();
-    let said = placing(&after, &cut(&after, &SAM, 1, &[&LAPTOP], &after), &DANA);
     let mut theirs = change(&start, add(&NED, "owner"), &SAM, &[&SAM, &NED], &SAM);
     let (hash, at) = (theirs.proposal.hash(), theirs.signatures[0].at);
     theirs.signatures[0] = sign_on_laptop(&SAM, &sign_text(&start.team, &hash, &did(&SAM), at), at);
     let theirs = placed_on_laptop(&start, theirs, &SAM);
     let a_friend = go(&start, &theirs).unwrap();
-    // Mia's device noted the laptop's line, and Dana's the other. The friend puts Dana out, or Sam.
-    let even = [vouch(&a_friend, &MIA), vouch(&after, &DANA)];
-    for who in [&DANA, &SAM] {
+    // Mia's device noted the laptop's line, and Dana's the other, which Dana
+    // made, or Sam. The friend puts Dana out, or Sam.
+    for (maker, who) in [(&DANA, &DANA), (&DANA, &SAM), (&SAM, &DANA), (&SAM, &SAM)] {
+        let honest = change(&start, give(&ERIN, "editor"), maker, &[maker], maker);
+        let after = go(&start, &honest).unwrap();
+        let said = placing(&after, &cut(&after, &SAM, 1, &[&LAPTOP], &after), &DANA);
+        let even = [vouch(&a_friend, &MIA), vouch(&after, &DANA)];
         let put_out = change(&a_friend, Act::Remove { member: did(who) }, &NED, &[&NED], &NED);
         assert_eq!(hashes(&read_with(&[&theirs, &put_out, &honest, &said], &even)), [honest.hash(), said.hash()]);
     }
