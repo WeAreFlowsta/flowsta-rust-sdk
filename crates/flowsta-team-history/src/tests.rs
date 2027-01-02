@@ -146,7 +146,39 @@ fn did(seed: u8) -> String {
 }
 
 fn sign(seed: u8, text: &str, at: u64) -> teams::Signature {
-    teams::Signature { signer: did(seed), at, device_key: None, certificate: None, signature: key(seed).sign(text.as_bytes()).to_bytes().to_vec() }
+    teams::Signature { signer: did(seed), at, device_key: Some(device(seed).verifying_key().to_bytes()), certificate: Some(certificate(seed)), keys: None, signature: device(seed).sign(text.as_bytes()).to_bytes().to_vec() }
+}
+
+/// The key of a person's device, and the seed of the one from their phrase.
+fn device(seed: u8) -> SigningKey {
+    SigningKey::from_bytes(&[[seed; 16], [101; 16]].concat().try_into().unwrap())
+}
+
+fn phrase(seed: u8) -> [u8; 32] {
+    [[seed; 16], [102; 16]].concat().try_into().unwrap()
+}
+
+thread_local! {
+    static CERTIFICATES: std::cell::RefCell<std::collections::HashMap<u8, flowsta_certificates::DeviceCertificate>> = Default::default();
+}
+
+/// The certificate of a person's device, with the phrase typed on it.
+fn certificate(seed: u8) -> flowsta_certificates::DeviceCertificate {
+    use flowsta_certificates::{Capability, DeviceCertificate};
+    let made = || DeviceCertificate::issue(&key(seed).to_bytes(), device(seed).verifying_key().to_bytes(), "install", &[Capability::Sign, Capability::Approve], T0 - 30 * DAY).with_enrollment(&phrase(seed));
+    CERTIFICATES.with(|all| all.borrow_mut().entry(seed).or_insert_with(made).clone())
+}
+
+fn keys(seed: u8) -> teams::PersonKeys {
+    teams::PersonKeys { phrase_key: flowsta_certificates::public_key(&phrase(seed)), mail_key: None, devices_off: None }
+}
+
+/// Someone's signature on a proposed change, with their keys where it
+/// brings them into the team.
+fn agree(state: &teams::State, proposal: &teams::Proposal, seed: u8, at: u64) -> teams::Signature {
+    let mut signed = teams::Signature { keys: state.names_keys(proposal, &did(seed)).then(|| keys(seed)), ..sign(seed, "", at) };
+    signed.signature = device(seed).sign(signed.agreed_text(&proposal.team, &proposal.hash()).as_bytes()).to_bytes().to_vec();
+    signed
 }
 
 /// A group of these people whose members may see and replace an app's keys.
@@ -179,6 +211,9 @@ fn team_with(seeds: &[u8], counts: &[(&str, u32)], edit: impl Fn(&str, &mut Valu
         let name = block["block"].as_str().unwrap().to_string();
         edit(&name, block);
     }
+    for seed in seeds {
+        teams::name_keys(&mut founding, &did(*seed), &keys(*seed));
+    }
     let hash = flowsta_agreements::check(&founding).expect("the agreement reads").hash;
     let founding_signed = seeds[..1]
         .iter()
@@ -186,8 +221,8 @@ fn team_with(seeds: &[u8], counts: &[(&str, u32)], edit: impl Fn(&str, &mut Valu
         .chain(seeds.iter().map(|seed| (seed, flowsta_agreements::Act::Sign)))
         .map(|(seed, act)| {
             let signer = did(*seed);
-            let mut record = flowsta_agreements::Signed { act, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: None, certificate: None, signature: Vec::new() };
-            record.signature = key(*seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
+            let mut record = flowsta_agreements::Signed { act, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: Some(device(*seed).verifying_key().to_bytes()), certificate: Some(certificate(*seed)), signature: Vec::new() };
+            record.signature = device(*seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
             record.to_value()
         })
         .collect();
@@ -209,8 +244,9 @@ fn change_after(shown: &ShownTeam, after: (&str, u64), act: teams::Act, signers:
     let at = T0 + 10_000 + after.1 * 1000;
     let proposal = teams::Proposal { team: team.clone(), act, by: did(signers[0]), at, open_until: None, note: None, using: None, rests_on: None };
     let hash = proposal.hash();
-    let signatures = signers.iter().map(|seed| sign(*seed, &teams::sign_text(&team, &hash, &did(*seed), at + 1), at + 1)).collect();
-    let placed = sign(signers[0], &teams::place_text(&team, &hash, after.0, after.1 + 1, &did(signers[0]), at + 2), at + 2);
+    let state = state_of(&ShownTeam { entries: Vec::new(), ..shown.clone() });
+    let signatures: Vec<teams::Signature> = signers.iter().map(|seed| agree(&state, &proposal, *seed, at + 1)).collect();
+    let placed = sign(signers[0], &teams::place_text(&team, &teams::placed_as(&hash, &signatures), after.0, after.1 + 1, &did(signers[0]), at + 2), at + 2);
     teams::Entry { proposal, signatures, previous: after.0.to_string(), number: after.1 + 1, placed }
 }
 
@@ -589,6 +625,7 @@ fn whoever_lost_a_power_by_a_new_agreement_does_not_settle_that_either() {
     let id = team_of(&team);
     let mut document = team.founding.clone();
     document["replaces"] = id.clone().into();
+    teams::without_keys(&mut document);
     document["made_at"] = "2027-01-06T09:00:00Z".into();
     for block in document["blocks"].as_array_mut().unwrap() {
         if block["block"] == "roles" {
@@ -955,8 +992,8 @@ fn someone_who_came_by_a_link_counts_once_the_team_gives_them_a_role() {
     let mut join = change_after(&shown, (&opened.hash(), 1), teams::Act::Join { key: link, signed, agreement: rules.clone() }, &[5]);
     join.proposal.open_until = Some(join.proposal.at + 2 * DAY);
     let (about, at) = (join.proposal.hash(), join.proposal.at);
-    join.signatures = vec![sign(5, &teams::sign_text(&team, &about, &did(5), at + 1), at + 1)];
-    join.placed = sign(5, &teams::place_text(&team, &about, &opened.hash(), 2, &did(5), at + 2), at + 2);
+    join.signatures = vec![agree(&state_of(&shown), &join.proposal, 5, at + 1)];
+    join.placed = sign(5, &teams::place_text(&team, &join.placed_as(), &opened.hash(), 2, &did(5), at + 2), at + 2);
     shown.entries.push(join.clone());
     shown.timed.push(timed(&proposal_about(&about), &[(1, (T0 + DAY) as i64), (2, (T0 + DAY) as i64 + 9)]));
     let given = change_after(&shown, (&join.hash(), 2), teams::Act::GiveRole { member: did(5), role: "member".into(), agreement: rules }, &[1, 5]);
@@ -990,6 +1027,7 @@ fn a_new_agreement_takes_a_power_from_then_on() {
     let id = team_of(&shown);
     let mut document = shown.founding.clone();
     document["replaces"] = id.clone().into();
+    teams::without_keys(&mut document);
     document["made_at"] = "2027-01-06T09:00:00Z".into();
     for block in document["blocks"].as_array_mut().unwrap() {
         if block["block"] == "roles" {

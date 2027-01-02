@@ -334,6 +334,9 @@ pub const TEAM_ENDS_BELOW: &str = "team.below";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TieBreaker {
     pub who: String,
+    /// The public key from their recovery phrase, where the team does not
+    /// know them yet ([`IfSomeoneCannotAct::Named`]).
+    pub phrase_key: Option<[u8; 32]>,
     pub after_days: u32,
 }
 
@@ -437,12 +440,27 @@ pub enum IfSomeoneCannotAct {
     /// remove a member and hold everything the person holds, as many as
     /// the agreement asks for a removal.
     TheOthers { days: u32 },
-    /// A named person takes over after a wait.
-    Named { who: String, days: u32 },
+    /// A named person takes over after a wait. Where the team does not
+    /// know them yet, `phrase_key` is the public key from their recovery
+    /// phrase: who acts for them from outside is then settled by the
+    /// people who sign the agreement, and not by whoever comes first
+    /// with their identity's key.
+    Named { who: String, phrase_key: Option<[u8; 32]>, days: u32 },
     /// Nobody, yet. Written out, and an answer only while one person
     /// may change the agreement: a second is not given that until the
     /// agreement says who takes over.
     NobodyYet,
+}
+
+impl IfSomeoneCannotAct {
+    /// Whether a wait begun under one goes on under the other: the same way,
+    /// person and days, whether or not their phrase key is written again.
+    pub(crate) fn same_wait(&self, other: &IfSomeoneCannotAct) -> bool {
+        match (self, other) {
+            (IfSomeoneCannotAct::Named { who, days, .. }, IfSomeoneCannotAct::Named { who: other, days: as_long, .. }) => who == other && days == as_long,
+            _ => self == other,
+        }
+    }
 }
 
 /// What becomes of what a person added to the team when they leave or are
@@ -1402,6 +1420,8 @@ fn other_of(document: &Value) -> String {
             if block.get("block").and_then(Value::as_str) == Some("roles") {
                 if let Some(custom) = block.get_mut("custom").and_then(Value::as_object_mut) {
                     custom.remove("is");
+                    // Named once, in the agreement the team starts with.
+                    custom.remove("keys");
                     // What a role was called is said once, of the version before.
                     custom.remove("was");
                 }
@@ -1444,7 +1464,20 @@ pub const MAX_LET_IN: usize = 8;
 const JOIN_SHAPE: &str = "{\"by_link\": true, \"let_in\": [1 to 8 roles that may add members]}, with \"anyone_as\": a role beside them where anyone who has a link the team opened joins by themselves (a person who has the team's link asks to join, and a holder of one of these roles lets them in; adding them is counted as adding any member is)";
 const TERM_SHAPE: &str = "{\"<a role>\": {\"days\": 1 to 3660} or {\"until\": a moment in milliseconds since 1970}, each optionally with \"at_end\": \"lapses\" (the role is taken from its holder once the time has ended; left out, they keep it, marked as ended, until it is given again)}";
 const OBJECTION_CHOICES: &str = "{\"notice_days\": days, \"holds_days\": days} (a change is shown to the team for the first before it applies; with an objection standing it waits until it has been shown for the second, which is no shorter) or {\"notice_days\": days, \"stops\": true} (it does not apply while an objection stands), each a whole number of days from 1 to 90. Leave it out and a change applies as soon as enough have signed";
-const CANNOT_ACT_CHOICES: &str = "{\"the_others\": \"remove_count\", \"after_days\": days} (the others replace them after that wait, counted as removing someone is), {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it), or \"nobody_yet\" (only while one person may change the agreement)";
+/// The key from a recovery phrase beside the person an agreement names, where one is written.
+fn phrase_key_in(choice: &Map<String, Value>) -> Result<Option<[u8; 32]>, ()> {
+    let Some(written) = choice.get("phrase_key") else { return Ok(None) };
+    crate::keys::key_from(written).map(Some).ok_or(())
+}
+
+fn with_phrase_key(mut choice: Value, phrase_key: &Option<[u8; 32]>) -> Value {
+    if let Some(key) = phrase_key {
+        choice["phrase_key"] = Value::from(hex::encode(key));
+    }
+    choice
+}
+
+const CANNOT_ACT_CHOICES: &str = "{\"the_others\": \"remove_count\", \"after_days\": days} (the others replace them after that wait, counted as removing someone is), {\"named\": \"did:flowsta:...\", \"after_days\": days} (the person named takes over after it; with \"phrase_key\", the public key from their recovery phrase, where the team does not know them yet), or \"nobody_yet\" (only while one person may change the agreement)";
 const REMOVED_CHOICES: &str = "{\"added\": what becomes of what they added, \"received\": \"keep\" or \"no_rights\"}, both stated";
 const ADDED_CHOICES: &str = "\"team_keeps_and_copy\" (the team keeps it and they may keep and use a copy) or \"team_keeps\" (it is the team's alone)";
 const RIGHTS_CHOICES: &str = "\"keep\" or \"no_rights\"";
@@ -1750,7 +1783,7 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                 let at = format!("{at}.custom");
                 match kind {
                     "roles" => {
-                        only(custom, &at, &["roles", "was", "open_to_ais", "says", "is", "terms", "holders", "page", "about"], &mut problems);
+                        only(custom, &at, &["roles", "was", "open_to_ais", "says", "is", "terms", "holders", "page", "about", "keys"], &mut problems);
                         match custom.get("was") {
                             None => {}
                             Some(stated) => {
@@ -2100,16 +2133,16 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                         match custom.get("tie_breaker") {
                             None => {}
                             Some(stated) => {
-                                let read = stated.as_object().filter(|choice| choice.keys().all(|key| ["who", "after_days"].contains(&key.as_str()))).and_then(|choice| {
+                                let read = stated.as_object().filter(|choice| choice.keys().all(|key| ["who", "phrase_key", "after_days"].contains(&key.as_str()))).and_then(|choice| {
                                     let who = choice.get("who").and_then(Value::as_str).filter(|did| format::did_key(did).is_some())?;
                                     let days = choice.get("after_days").and_then(Value::as_u64).filter(|days| (1..=MAX_SHOWN_DAYS).contains(days))?;
-                                    Some(TieBreaker { who: who.to_string(), after_days: days as u32 })
+                                    Some(TieBreaker { who: who.to_string(), phrase_key: phrase_key_in(choice).ok()?, after_days: days as u32 })
                                 });
                                 match read {
                                     Some(read) => tie_breaker = Some(read),
                                     None => {
                                         unread.push("tie_breaker".into());
-                                        say(&mut problems, format!("{at}.tie_breaker"), format!("must say who settles a tie and after how long, as {{\"who\": \"did:flowsta:...\", \"after_days\": 7}}, with a whole number of days from 1 to {MAX_SHOWN_DAYS}: a change that adds or removes a person, gives a role or signs for the team, needs more than half, has been shown to the team for that long and stands at exactly half is then made with that person's signature."))
+                                        say(&mut problems, format!("{at}.tie_breaker"), format!("must say who settles a tie and after how long, as {{\"who\": \"did:flowsta:...\", \"after_days\": 7}}, with a whole number of days from 1 to {MAX_SHOWN_DAYS}: a change that adds or removes a person, gives a role or signs for the team, needs more than half, has been shown to the team for that long and stands at exactly half is then made with that person's signature. For someone the team does not know yet, \"phrase_key\" beside it is the public key from their recovery phrase (64 characters, 0-9 and a-f)."))
                                     }
                                 }
                             }
@@ -2149,10 +2182,14 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
                                 if_someone_cannot_act = Some(IfSomeoneCannotAct::TheOthers { days });
                             }
                             Some(Value::Object(choice)) if choice.contains_key("named") => {
-                                only(choice, &format!("{at}.if_someone_cannot_act"), &["named", "after_days"], &mut problems);
+                                only(choice, &format!("{at}.if_someone_cannot_act"), &["named", "phrase_key", "after_days"], &mut problems);
+                                let phrase_key = phrase_key_in(choice).unwrap_or_else(|()| {
+                                    say(&mut problems, format!("{at}.if_someone_cannot_act.phrase_key"), "must be the public key from that person's recovery phrase (64 characters, 0-9 and a-f).");
+                                    None
+                                });
                                 let days = days_of(choice.get("after_days"), &format!("{at}.if_someone_cannot_act.after_days"), &mut problems);
                                 match choice.get("named").and_then(Value::as_str).filter(|did| format::did_key(did).is_some()) {
-                                    Some(who) => if_someone_cannot_act = Some(IfSomeoneCannotAct::Named { who: who.to_string(), days }),
+                                    Some(who) => if_someone_cannot_act = Some(IfSomeoneCannotAct::Named { who: who.to_string(), phrase_key, days }),
                                     None => {
                                         unread.push("if_someone_cannot_act".into());
                                         say(&mut problems, format!("{at}.if_someone_cannot_act.named"), "must be the identity of the person who takes over (\"did:flowsta:...\").")
@@ -2542,6 +2579,20 @@ pub fn rules(document: &Value) -> Result<(Rules, Founders), Vec<Problem>> {
             }
         }
     }
+    // The keys of the people who start the team. That everyone's are there
+    // is asked where the team is made ([`crate::found`]): an agreement still
+    // being written may wait for some.
+    match crate::keys::keys_named(document) {
+        Err((of, why)) => say(&mut problems, place("roles", &format!("keys{of}")), why),
+        Ok(named) => {
+            if !named.is_empty() && agreement.replaces.is_some() {
+                say(&mut problems, place("roles", "keys"), "is for the agreement a team starts with. A later version does not hold them: whoever joins names theirs with their own signature.");
+            }
+            for (did, _) in named.iter().filter(|(did, _)| !founders.iter().any(|(have, _)| have == did)) {
+                say(&mut problems, place("roles", &format!("keys.{did}")), "are the keys of someone who does not start the team.");
+            }
+        }
+    }
     // A role called by another name is one of this agreement's, was called
     // what no role of it is called now, and there was a version before.
     for (now, before) in &was {
@@ -2749,8 +2800,8 @@ fn later_of(document: &Value, stage: &Value, base: &Rules) -> Result<Later, Stri
     if blocks.iter().any(|block| block.get("custom").and_then(|custom| custom.get("later")).is_some()) {
         return Err("has later stages of its own. The agreement's stages are all listed in one place.".into());
     }
-    if blocks.iter().any(|block| block.get("custom").is_some_and(|custom| ["page", "about"].iter().any(|key| custom.get(key).is_some()))) {
-        return Err("states the order of the page, or what a role is there for. Those are said once, for the whole agreement.".into());
+    if blocks.iter().any(|block| block.get("custom").is_some_and(|custom| ["page", "about", "keys"].iter().any(|key| custom.get(key).is_some()))) {
+        return Err("states the order of the page, what a role is there for, or people's keys. Those are said once, for the whole agreement.".into());
     }
     let mut then = document.clone();
     for block in then.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -2813,6 +2864,9 @@ const NOT_REMOVABLE: &str = "asks every person to sign a new version of the agre
 /// wants "these people, together" and nothing more. `app_powers` are the
 /// app's own, given to every member: each with what it lets someone do,
 /// in words.
+///
+/// Before anyone signs it, each person's keys go in with
+/// [`crate::name_keys`].
 ///
 /// `made_at` and `open_until` are moments as an agreement writes them
 /// (`2027-01-05T09:00:00Z`).
@@ -3016,7 +3070,7 @@ impl Rules {
             "if_someone_cannot_act".into(),
             match &self.if_someone_cannot_act {
                 IfSomeoneCannotAct::TheOthers { days } => serde_json::json!({ "the_others": "remove_count", "after_days": days }),
-                IfSomeoneCannotAct::Named { who, days } => serde_json::json!({ "named": who, "after_days": days }),
+                IfSomeoneCannotAct::Named { who, phrase_key, days } => with_phrase_key(serde_json::json!({ "named": who, "after_days": days }), phrase_key),
                 IfSomeoneCannotAct::NobodyYet => Value::from("nobody_yet"),
             },
         );
@@ -3093,7 +3147,7 @@ impl Rules {
             who_may.insert("team_ends".into(), Value::Object(ends));
         }
         if let Some(tie) = &self.tie_breaker {
-            who_may.insert("tie_breaker".into(), serde_json::json!({ "who": tie.who, "after_days": tie.after_days }));
+            who_may.insert("tie_breaker".into(), with_phrase_key(serde_json::json!({ "who": tie.who, "after_days": tie.after_days }), &tie.phrase_key));
         }
         match self.objection {
             Objection::Said => {}

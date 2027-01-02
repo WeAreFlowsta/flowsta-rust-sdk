@@ -2,7 +2,8 @@
 //! placed in the team's history.
 
 use flowsta_agreements as format;
-use flowsta_certificates::{verify, Capability, Claim, DeviceCertificate, Records, CLOCK_ALLOWANCE_MS};
+use crate::keys::{placed_as, KnownKeys, PersonKeys};
+use flowsta_certificates::{signed_by, verify, verify_device, Capability, Claim, DeviceCertificate, Records, CLOCK_ALLOWANCE_MS};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -10,6 +11,9 @@ use sha2::{Digest, Sha256};
 pub const CHANGE_FORMAT: &str = "flowsta.team-change.v1";
 /// The label on what a person signs to agree to a change.
 pub const SIGN_LABEL: &str = "flowsta-team-change:v1:";
+/// The label on what a person signs to agree to a change that brings them
+/// into the team, where they name their keys with it ([`accept_text`]).
+pub const ACCEPT_LABEL: &str = "flowsta-team-accept:v1:";
 /// The label on what a member signs to place a change in the history.
 pub const PLACE_LABEL: &str = "flowsta-team-place:v1:";
 /// The label on what a member's device signs to say where the history stands.
@@ -740,8 +744,8 @@ impl Proposal {
     }
 }
 
-/// A signature by a person, made with their identity's key or with one of
-/// their devices, which then shows its certificate.
+/// A signature, made with one of a person's devices, which shows its
+/// certificate, or with an AI's own key.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Signature {
     pub signer: String,
@@ -749,6 +753,11 @@ pub struct Signature {
     pub at: u64,
     pub device_key: Option<[u8; 32]>,
     pub certificate: Option<DeviceCertificate>,
+    /// The keys the signer names, on the change that brings them into the
+    /// team, and on each they sign from outside because its agreement names
+    /// them ([`crate::State::names_keys`]); nowhere else. The signature is
+    /// then over [`accept_text`].
+    pub keys: Option<PersonKeys>,
     pub signature: Vec<u8>,
 }
 
@@ -763,21 +772,60 @@ impl Signature {
         if let Some(certificate) = &self.certificate {
             out.insert("certificate".into(), serde_json::to_value(certificate).unwrap_or(Value::Null));
         }
+        if let Some(keys) = &self.keys {
+            out.insert("keys".into(), keys.to_value());
+        }
         out.insert("signature".into(), json!(hex::encode(&self.signature)));
         Value::Object(out)
     }
 
     pub fn from_value(value: &Value) -> Result<Signature, String> {
         let what = "A signature";
-        let map = members(value, what, &["signer", "at", "device_key", "certificate", "signature"])?;
+        let map = members(value, what, &["signer", "at", "device_key", "certificate", "keys", "signature"])?;
         let bytes = |key: &str| hex::decode(text(map, key, what)?).map_err(|_| format!("{what}: {key} is not hex"));
         let device_key = maybe(map, "device_key", || bytes("device_key")?.try_into().map_err(|_| format!("{what}: device_key is not a key")))?;
         let certificate = maybe(map, "certificate", || serde_json::from_value(map["certificate"].clone()).map_err(|_| format!("{what}: its certificate does not read")))?;
-        Ok(Signature { signer: did(map, "signer", what)?, at: whole(map, "at", what)?, device_key, certificate, signature: bytes("signature")? })
+        let keys = maybe(map, "keys", || PersonKeys::from_value(&map["keys"]).map_err(|why| format!("{what}: its keys {why}")))?;
+        Ok(Signature { signer: did(map, "signer", what)?, at: whole(map, "at", what)?, device_key, certificate, keys, signature: bytes("signature")? })
+    }
+
+    /// What this signature is over when it agrees to a change: with keys
+    /// named, [`accept_text`], and without, [`sign_text`].
+    pub fn agreed_text(&self, team: &str, proposal: &str) -> String {
+        match &self.keys {
+            Some(keys) => accept_text(team, proposal, keys, &self.signer, self.at),
+            None => sign_text(team, proposal, &self.signer, self.at),
+        }
+    }
+
+    /// Checks that a device of the person made this signature over
+    /// `payload`, by what a team knows of their keys: not the identity's key
+    /// alone, a certificate that leads to their recovery phrase's key, and no
+    /// device of theirs that is off.
+    pub fn by_device_of(&self, payload: &str, keys: &KnownKeys) -> Result<(), String> {
+        let identity = format::did_key(&self.signer).ok_or("the signer is not a Flowsta identity")?;
+        let signer_key = self.device_key.unwrap_or(identity);
+        let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &self.signature, certificate: self.certificate.as_ref(), needs: Capability::Sign, at_ms: self.at };
+        verify_device(&claim, &keys.phrase_key, &keys.off).map_err(|why| format!("a signature does not hold: {why}"))
+    }
+
+    /// Whether this is a signature on a note that the key it names made, the
+    /// certificate beside it being that key's. Says nothing of whether the
+    /// certificate holds: two that pass here with one certificate are alike
+    /// for [`crate::State::counts`]. So one with keys beside it does not
+    /// pass: on a note nothing covers them, and anyone could add them.
+    pub(crate) fn made_with_its_key(&self, payload: &str) -> bool {
+        if self.keys.is_some() {
+            return false;
+        }
+        let (Some(key), Some(certificate)) = (&self.device_key, &self.certificate) else { return false };
+        certificate.device_key == *key && self.at.saturating_add(CLOCK_ALLOWANCE_MS) >= certificate.issued_at && signed_by(key, &self.signature, payload.as_bytes())
     }
 
     /// Checks that the signature is the signer's over `payload`: made with
-    /// the identity's own key, or with a device whose certificate holds.
+    /// the identity's own key, or with a device whose certificate holds. For
+    /// a reader without the team's history; in a team, a person's signature
+    /// takes more ([`crate::State::counts`]).
     pub fn holds(&self, payload: &str, records: &impl Records) -> Result<(), String> {
         let identity = format::did_key(&self.signer).ok_or("the signer is not a Flowsta identity")?;
         let signer_key = self.device_key.unwrap_or(identity);
@@ -822,7 +870,7 @@ impl Signature {
     /// takes no signature made with an invite's key, so a person joins
     /// only once whoever invited them has signed the change themselves.
     pub fn holds_on(&self, proposal: &Proposal, records: &impl Records) -> Result<(), String> {
-        let payload = sign_text(&proposal.team, &proposal.hash(), &self.signer, self.at);
+        let payload = self.agreed_text(&proposal.team, &proposal.hash());
         let (Some(scope), Some(certificate), Some(key)) = (self.by_invite(), self.certificate.as_ref(), self.device_key) else { return self.holds(&payload, records) };
         let identity = format::did_key(&self.signer).ok_or("the signer is not a Flowsta identity")?;
         let Act::Add { member, .. } = &proposal.act else { return Err("a signature does not hold: an invite's key signs only the change that adds the person invited".into()) };
@@ -845,6 +893,12 @@ pub fn sign_text(team: &str, proposal: &str, signer: &str, at: u64) -> String {
     format!("{SIGN_LABEL}{team}:{proposal}:{signer}:{at}")
 }
 
+/// What a person signs to agree to a change that brings them into the team:
+/// the change, and the keys they name with it.
+pub fn accept_text(team: &str, proposal: &str, keys: &PersonKeys, signer: &str, at: u64) -> String {
+    format!("{ACCEPT_LABEL}{team}:{proposal}:{}:{signer}:{at}", keys.hash())
+}
+
 /// What a team's link signs for one person to join through it: the
 /// team, the link, the person, and the version of the agreement they
 /// read. Whoever has the link makes this signature for themselves.
@@ -852,7 +906,8 @@ pub fn join_text(team: &str, key: &str, member: &str, agreement: &str) -> String
     format!("{JOIN_LABEL}{team}:{key}:{member}:{agreement}")
 }
 
-/// What a member signs to place a change after `previous`, as number `number`.
+/// What a member signs to place a change after `previous`, as number
+/// `number`. `proposal` is what the change is placed as ([`placed_as`]).
 pub fn place_text(team: &str, proposal: &str, previous: &str, number: u64, by: &str, at: u64) -> String {
     format!("{PLACE_LABEL}{team}:{proposal}:{previous}:{number}:{by}:{at}")
 }
@@ -876,6 +931,7 @@ pub fn yes_text(team: &str, ask: &str, emergency: bool, by: &str, at: u64) -> St
 }
 
 /// The hash a change has once it is placed: what the next change names.
+/// `proposal` is what it is placed as ([`placed_as`]).
 pub fn entry_hash(proposal: &str, previous: &str, number: u64) -> String {
     hex::encode(Sha256::digest(format!("flowsta-team-entry:v1:{proposal}:{previous}:{number}").as_bytes()))
 }
@@ -902,7 +958,12 @@ pub struct Entry {
 
 impl Entry {
     pub fn hash(&self) -> String {
-        entry_hash(&self.proposal.hash(), &self.previous, self.number)
+        entry_hash(&self.placed_as(), &self.previous, self.number)
+    }
+
+    /// What it is placed as ([`placed_as`]).
+    pub fn placed_as(&self) -> String {
+        placed_as(&self.proposal.hash(), &self.signatures)
     }
 
     pub fn to_value(&self) -> Value {
@@ -1008,11 +1069,17 @@ impl Signal {
     }
 
     /// Checks that the signal is its signer's, over these words. Whether
-    /// the signer is in the team is [`crate::signals`]' to say.
+    /// the signer is in the team, and the device one that counts there, is
+    /// [`crate::signals`]' to say.
     pub fn holds(&self, records: &impl Records) -> Result<(), String> {
         if self.signed.by_invite().is_some() {
             return Err("A signal is signed by the person, not with an invite's key.".into());
         }
-        self.signed.holds(&signal_text(&self.team, &self.proposal, self.says, self.words.as_deref(), &self.signed.signer, self.signed.at), records)
+        self.signed.holds(&self.text(), records)
+    }
+
+    /// What its signature is over.
+    pub fn text(&self) -> String {
+        signal_text(&self.team, &self.proposal, self.says, self.words.as_deref(), &self.signed.signer, self.signed.at)
     }
 }

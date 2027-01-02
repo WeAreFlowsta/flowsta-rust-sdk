@@ -66,7 +66,8 @@ impl DevicesOff {
     }
 
     /// Checks the statement by itself: its form, and that the enrollment key
-    /// the reader knows for this identity signed it.
+    /// the reader knows for this identity signed it. The reader compares
+    /// `identity` with the one they ask about: that is not done here.
     pub fn holds(&self, enrollment_key: &[u8; 32]) -> Result<(), &'static str> {
         if self.number == 0 || self.number > MAX_OFF_NUMBER {
             return Err("its number is not one a statement can have");
@@ -121,14 +122,15 @@ impl Records for Known<'_> {
 /// reader who knows the identity's enrollment key and the devices that are
 /// off ([`DevicesOff::off`]), and asks nobody else.
 ///
-/// Stricter than [`verify`]: the identity's own key is refused, the
+/// Stricter than [`verify`]: the identity's own key is refused, also as the
+/// enrollment key, the
 /// certificate has to lead to the enrollment key (signed with it, or approved
 /// by a device whose certificate does), and a device that is off counts at no
 /// time, whatever the payload is dated. A reader who takes something a device
 /// signed before it was off decides that by other means than a date, which is
 /// the signer's own word.
 pub fn verify_device(claim: &Claim<'_>, enrollment_key: &[u8; 32], off: &[[u8; 32]]) -> Result<(), Refused> {
-    if claim.signer == claim.identity {
+    if claim.signer == claim.identity || enrollment_key == claim.identity {
         return Err(Refused::IdentityAlone);
     }
     verify(claim, &Known { enrollment_key, off }).map(|_| ())
