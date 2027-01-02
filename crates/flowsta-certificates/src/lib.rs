@@ -35,6 +35,12 @@
 //! decision what that is good enough for. "Could not look" is never treated
 //! as "not removed".
 //!
+//! # A device that was lost or stolen
+//!
+//! It holds the identity's key as well, so only the recovery phrase can take
+//! it off for good: [`DevicesOff`] is that statement, and [`verify_device`]
+//! the check of a reader who knows it.
+//!
 //! # What a certificate tells whoever is shown it
 //!
 //! The identity, the device key, the capabilities, the time of issue and an
@@ -45,6 +51,9 @@ use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+mod off;
+pub use off::*;
 
 /// The label every certificate statement starts with.
 pub const REGISTER_PREFIX: &str = "flowsta-device-register:v1:";
@@ -305,6 +314,9 @@ pub enum Refused {
     NotAllowed,
     /// The payload is dated before the certificate was issued.
     BeforeIssue,
+    /// Signed with the identity's own key, where only a device's counts
+    /// ([`verify_device`]).
+    IdentityAlone,
 }
 
 impl std::fmt::Display for Refused {
@@ -322,6 +334,7 @@ impl std::fmt::Display for Refused {
             Refused::Removed => "the device was removed from the identity",
             Refused::NotAllowed => "the device is not allowed to do this",
             Refused::BeforeIssue => "dated before the device's certificate was issued",
+            Refused::IdentityAlone => "signed with the identity's key alone, and not by one of its devices",
         })
     }
 }
