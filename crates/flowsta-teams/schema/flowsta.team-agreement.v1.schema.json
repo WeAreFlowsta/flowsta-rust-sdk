@@ -625,6 +625,11 @@
               "type": "string",
               "pattern": "^did:flowsta:uhCAk[A-Za-z0-9_-]{48}$"
             },
+            "phrase_key": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "The public key from their recovery phrase. Needed where the team does not know them yet: nobody acts in their place with their identity's key alone. Where it does, only the one it knows them by."
+            },
             "after_days": {
               "type": "integer",
               "minimum": 1,
@@ -731,6 +736,11 @@
                 "named": {
                   "$ref": "#/$defs/identity",
                   "description": "Not one of the people who may change the agreement."
+                },
+                "phrase_key": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "The public key from their recovery phrase. Needed where the team does not know them yet: nobody acts in their place with their identity's key alone. Where it does, only the one it knows them by."
                 },
                 "after_days": {
                   "type": "integer",

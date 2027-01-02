@@ -185,6 +185,10 @@
 //!   not ending the team. Everything else the agreement asks of a
 //!   change is asked the same. A removal shown only for this is not
 //!   notice of a removal.
+//! - Whoever an agreement names to take over or to settle a tie can be
+//!   outside the team. Where the team does not know them yet, the
+//!   agreement writes `phrase_key` beside them, the public key from their
+//!   recovery phrase, and only that person's devices act for them.
 //! - An agreement can ask for notice before leaving (`leave_notice`),
 //!   of every person or of those who hold certain roles. They say they
 //!   will leave ([`Act::Notice`], taken back with [`Act::NoticeBack`])

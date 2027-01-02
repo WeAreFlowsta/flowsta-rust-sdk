@@ -83,6 +83,11 @@ fn phrase_of(seed: &[u8; 32]) -> [u8; 32] {
     key_of(seed, "phrase")
 }
 
+/// The public key from someone's recovery phrase, as an agreement writes it.
+fn phrase_key(seed: &[u8; 32]) -> String {
+    hex::encode(public_key(&phrase_of(seed)))
+}
+
 /// A certificate for another key of this person's, with the phrase typed.
 fn certified(seed: &[u8; 32], device: &[u8; 32]) -> DeviceCertificate {
     DeviceCertificate::issue(seed, public_key(device), "install", &[Capability::Login, Capability::Sign, Capability::Approve, Capability::Read], T0 - 30 * DAY_MS).with_enrollment(&phrase_of(seed))
@@ -611,7 +616,7 @@ fn a_change_can_need_two_of_three() {
     assert!(start.progress(&Act::Leave, &[]).complete());
     // Someone who may not do it adds nothing by signing.
     let padded = change(&start, Act::Remove { member: did(&NED) }, &SAM, &[&SAM, &NED, &MIA], &SAM);
-    assert!(go(&start, &padded).unwrap_err().contains("1 of 2 signed"));
+    assert!(go(&start, &padded).unwrap_err().contains("not a person in the team signed"));
     // The person a removal is about has no say in it: two of the other two.
     let an_owner = change(&start, Act::Remove { member: did(&DANA) }, &SAM, &[&SAM, &DANA], &SAM);
     assert!(go(&start, &an_owner).unwrap_err().contains("1 of 2 signed"));
@@ -700,13 +705,13 @@ fn a_computer_that_keeps_copies_is_in_the_team_and_can_do_nothing_in_it() {
     person_without["change"]["kind"] = json!("person");
     assert!(Proposal::from_value(&person_without).is_err(), "a person holds a role");
 
-    // It proposes nothing, places nothing, and its signature counts for nothing.
+    // It proposes nothing, places nothing, and signs nothing.
     assert!(go(&kept, &change(&kept, add(&NED, "member"), &BOT, &[&BOT, &NED], &SAM)).unwrap_err().contains("keeps copies proposed"));
     assert!(go(&kept, &change(&kept, add(&NED, "member"), &SAM, &[&SAM, &NED], &BOT)).unwrap_err().contains("placed"));
-    assert!(go(&kept, &change(&kept, Act::EndTeam, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    assert!(go(&kept, &change(&kept, Act::EndTeam, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("not a person in the team signed"));
     // An AI does not answer to it, and it takes over for nobody.
     let under_it = Act::Add { member: did(&MIA), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&BOT)), answers_to_role: None, until: Some(T0 + DAY_MS), agreement: String::new() };
-    assert!(go(&kept, &change(&kept, under_it, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("answers for it"));
+    assert!(go(&kept, &change(&kept, under_it, &SAM, &[&SAM], &SAM)).unwrap_err().contains("answers for it"));
 
     assert!(matches!(kept.held(keeper, "read"), Held::No));
     assert!(!kept.membership(&did(&BOT), T0).is_some_and(|m| m.paused || !m.roles.is_empty() || !m.app_may.is_empty()));
@@ -745,7 +750,7 @@ fn only_a_person_takes_over() {
     assert!(go(&start, &change(&start, as_keeper.clone(), &SAM, &[&SAM], &SAM)).is_ok(), "nobody waits on Ned");
 
     // A named person: they are never added as a computer or an AI.
-    let (_, _, named) = team(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 30 } }));
+    let (_, _, named) = team(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "phrase_key": phrase_key(&NED), "after_days": 30 } }));
     assert!(go(&named, &change(&named, as_keeper, &SAM, &[&SAM], &SAM)).unwrap_err().contains("named to take over"));
     let as_ai = Act::Add { member: did(&NED), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&ERIN)), answers_to_role: None, until: Some(T0 + DAY_MS), agreement: String::new() };
     assert!(go(&named, &change(&named, as_ai, &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("named to take over"));
@@ -769,17 +774,18 @@ fn there_are_things_no_ai_holds() {
     assert!(go(&with_ai, &change(&with_ai, give(&BOT, "owner"), &SAM, &[&SAM, &DANA], &SAM)).unwrap_err().contains("An AI cannot hold this"));
     // Not without the person it answers to, not under an outsider, not without an end date.
     assert!(go(&start, &change(&start, add_ai(&ERIN, "member"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("has not signed"));
-    assert!(go(&start, &change(&start, add_ai(&NED, "member"), &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("answers for it"));
+    assert!(go(&start, &change(&start, add_ai(&NED, "member"), &SAM, &[&SAM], &SAM)).unwrap_err().contains("answers for it"));
+    assert!(go(&start, &change(&start, add_ai(&NED, "member"), &SAM, &[&SAM, &NED], &SAM)).unwrap_err().contains("not a person in the team signed"));
     let no_end = Act::Add { member: did(&BOT), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&ERIN)), answers_to_role: None, until: None, agreement: String::new() };
     assert!(go(&start, &change(&start, no_end, &SAM, &[&SAM, &ERIN], &SAM)).unwrap_err().contains("end date"));
     // An AI cannot answer for another AI.
     let second = Act::Add { member: did(&MIA), kind: Kind::Ai, roles: vec!["member".into()], answers_to: Some(did(&BOT)), answers_to_role: None, until: Some(T0 + DAY_MS), agreement: String::new() };
-    assert!(go(&with_ai, &change(&with_ai, second, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("answers for it"));
+    assert!(go(&with_ai, &change(&with_ai, second, &SAM, &[&SAM], &SAM)).unwrap_err().contains("answers for it"));
 
-    // It proposes nothing, places nothing, and its signature counts for nothing.
+    // It proposes nothing, places nothing, and signs nothing.
     assert!(go(&with_ai, &change(&with_ai, add(&NED, "member"), &BOT, &[&BOT, &NED], &SAM)).unwrap_err().contains("An AI proposed"));
     assert!(go(&with_ai, &change(&with_ai, add(&NED, "member"), &SAM, &[&SAM, &NED], &BOT)).unwrap_err().contains("placed"));
-    assert!(go(&with_ai, &change(&with_ai, Act::EndTeam, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("1 of 2 signed"));
+    assert!(go(&with_ai, &change(&with_ai, Act::EndTeam, &SAM, &[&SAM, &BOT], &SAM)).unwrap_err().contains("not a person in the team signed"));
     assert!(with_ai.holders(May::Read).iter().all(|m| m.kind == Kind::Person));
 
     // Any person in the team pauses it; it then may do nothing here.
@@ -1580,7 +1586,7 @@ fn someone_who_cannot_act_is_replaced_by_each_of_the_choices() {
     assert!(go(&cancelled, &finish_after_cancel).unwrap_err().contains("No such wait"));
 
     // Choice 2: a named person, who is not in the team, takes over a team with one owner.
-    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 7 } }));
+    let (_, _, start) = team(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "phrase_key": phrase_key(&NED), "after_days": 7 } }));
     assert!(go(&start, &change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &ERIN, &[&ERIN], &ERIN)).unwrap_err().contains("names begins this"));
     let begin = change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &NED, &[&NED], &NED);
     let waiting = go(&start, &begin).unwrap();
@@ -3346,7 +3352,7 @@ fn a_stage_the_team_could_not_go_on_under_waits_until_it_can() {
 
     // A stage that names someone to take over from an owner does not come while that person is an owner under it.
     let mut names = stage("registered", by_an_owner(), with_a_say());
-    names["blocks"][1]["custom"]["if_someone_cannot_act"] = json!({ "named": did(&ERIN), "after_days": 30 });
+    names["blocks"][1]["custom"]["if_someone_cannot_act"] = json!({ "named": did(&ERIN), "phrase_key": phrase_key(&ERIN), "after_days": 30 });
     let state = team_with_later(&[&SAM], &[&DANA], json!([names]));
     let with_erin = go(&state, &change(&state, add(&ERIN, "member"), &SAM, &[&SAM, &ERIN], &SAM)).unwrap();
     assert!(go(&with_erin, &change(&with_erin, happened(&with_erin, "registered"), &SAM, &[&SAM], &SAM)).is_err(), "every member would be an owner under it, Erin too");
@@ -4001,7 +4007,7 @@ fn rules_written_out_read_back_as_the_same_rules() {
     let mut limited = agreement_that_asks("at_most_one", &|_| {});
     limited["blocks"][2]["custom"]["limits"] = json!({ "ops": { PROD: { "per_day": 2, "tell": ["lead"] } } });
     limited["blocks"][2]["custom"]["pause"]["for"] = json!({ "app:your-own-ai": { "people": [did(&NED)] }, "app:your-own-ai:gcloud": "every_person" });
-    let mut staged = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "after_days": 7 } }));
+    let mut staged = agreement(&[&SAM, &DANA], &[&ERIN], json!({ "if_someone_cannot_act": { "named": did(&NED), "phrase_key": phrase_key(&NED), "after_days": 7 } }));
     staged["blocks"][2]["custom"]["later"] = json!([
         stage("grown", json!({ "people": 5 }), with_a_say()),
         stage("dated", json!({ "from": T0 + 90 * DAY_MS }), with_a_say()),
@@ -5830,10 +5836,10 @@ fn a_removal_is_shown_to_the_team_with_its_reason_where_the_agreement_gives_noti
 #[test]
 fn a_tie_is_settled_by_the_person_the_agreement_names() {
     let half = json!({ "remove_member": "more_than_half", "change_agreement": "more_than_half", "tighten": "more_than_half" });
-    let (document, _, start) = team(&[&SAM, &DANA, &ERIN, &NED], &[&BOT], json!({ "needed": half, "tie_breaker": { "who": did(&MIA), "after_days": 7 } }));
-    assert_eq!(start.rules.tie_breaker, Some(crate::rules::TieBreaker { who: did(&MIA), after_days: 7 }));
+    let (document, _, start) = team(&[&SAM, &DANA, &ERIN, &NED], &[&BOT], json!({ "needed": half, "tie_breaker": { "who": did(&MIA), "phrase_key": phrase_key(&MIA), "after_days": 7 } }));
+    assert_eq!(start.rules.tie_breaker, Some(crate::rules::TieBreaker { who: did(&MIA), phrase_key: Some(public_key(&phrase_of(&MIA))), after_days: 7 }));
     let blocks = start.rules.blocks(&|_, _| "As set out here.".into());
-    assert_eq!(blocks[1]["custom"]["tie_breaker"], json!({ "who": did(&MIA), "after_days": 7 }));
+    assert_eq!(blocks[1]["custom"]["tie_breaker"], json!({ "who": did(&MIA), "phrase_key": phrase_key(&MIA), "after_days": 7 }));
     let mut other = document.clone();
     other["blocks"][2]["custom"]["tie_breaker"] = json!({ "who": did(&MIA), "after_days": 0 });
     assert!(rules(&other).unwrap_err().iter().any(|problem| problem.to_string().contains("tie_breaker")));
@@ -6657,4 +6663,85 @@ fn a_note_from_a_device_that_does_not_count_vouches_for_nothing() {
     assert_eq!(wins(&[note(&SAM, &SAM, None), note(&SAM, &[90; 32], Some(bare.clone()))]), second.hash());
     // One that does not count takes nothing from one that does, whichever is read first.
     assert_eq!(wins(&[note(&SAM, &[90; 32], Some(bare)), note(&SAM, &device_of(&SAM), Some(certificate_of(&SAM)))]), first.hash());
+    // Nor does a copy of a good one with something added that its signature does not cover.
+    let good = note(&SAM, &device_of(&SAM), Some(certificate_of(&SAM)));
+    let mut spoiled = good.clone();
+    spoiled.signed.keys = Some(keys_of(&SAM));
+    assert_eq!(wins(&[spoiled.clone()]), second.hash());
+    assert_eq!(wins(&[spoiled.clone(), good.clone()]), first.hash());
+    assert_eq!(wins(&[good, spoiled]), first.hash());
+    // A certificate somebody else wrote for Sam is nobody's.
+    let mut made_up = DeviceCertificate::issue(&DANA, public_key(&[90; 32]), "laptop", &[Capability::Sign], T0 - DAY_MS);
+    made_up.identity = public_key(&SAM);
+    assert_eq!(wins(&[note(&SAM, &[90; 32], Some(made_up))]), second.hash());
+}
+
+#[test]
+fn someone_outside_the_team_acts_only_by_the_phrase_key_its_agreement_names() {
+    let named = |key: Option<String>| {
+        let mut choice = json!({ "named": did(&NED), "after_days": 7 });
+        if let Some(key) = key {
+            choice["phrase_key"] = json!(key);
+        }
+        let document = agreement(&[&SAM], &[&ERIN], json!({ "if_someone_cannot_act": choice }));
+        let records = signed_if_read(&document, &[&SAM, &ERIN]);
+        found(&document, &records, &NoRecords)
+    };
+    assert!(named(None).unwrap_err().contains("does not know them"));
+    assert!(named(Some(hex::encode(public_key(&NED)))).unwrap_err().contains("identity's own key"));
+    assert!(named(Some("AB".repeat(32))).unwrap_err().contains("public key from that person's recovery phrase"));
+    // Someone who starts the team is known already: no key is needed, and another one is refused.
+    let erin = |key: Option<&[u8; 32]>| {
+        let mut tie = json!({ "who": did(&ERIN), "after_days": 7 });
+        if let Some(seed) = key {
+            tie["phrase_key"] = json!(phrase_key(seed));
+        }
+        let document = agreement(&[&SAM], &[&ERIN], json!({ "tie_breaker": tie }));
+        found(&document, &signed(&document, &[&SAM, &ERIN]), &NoRecords)
+    };
+    assert!(erin(None).is_ok() && erin(Some(&ERIN)).is_ok());
+    assert!(erin(Some(&NED)).unwrap_err().contains("not the one the team knows them by"));
+
+    let start = named(Some(phrase_key(&NED))).unwrap();
+    let begin = change(&start, Act::ReplaceStart { who: did(&SAM), takes: None, agreement: String::new() }, &NED, &[&NED], &NED);
+    // Ned's identity key with a phrase of somebody else's: a device that leads to that one is not Ned's here.
+    let thief = [95u8; 32];
+    let certificate = DeviceCertificate::issue(&NED, public_key(&[96; 32]), "laptop", &[Capability::Sign], T0 - DAY_MS).with_enrollment(&thief);
+    let theirs = |entry: &Entry, state: &State| {
+        let mut entry = entry.clone();
+        let (proposal, at) = (entry.proposal.hash(), entry.signatures[0].at);
+        let keys = PersonKeys { phrase_key: public_key(&thief), mail_key: None, devices_off: None };
+        let text = crate::accept_text(&state.team, &proposal, &keys, &did(&NED), at);
+        entry.signatures[0] = Signature { keys: Some(keys), ..sign_with(&NED, &[96; 32], Some(certificate.clone()), &text, at) };
+        let text = place_text(&state.team, &entry.placed_as(), &entry.previous, entry.number, &did(&NED), entry.placed.at);
+        entry.placed = sign_with(&NED, &[96; 32], Some(certificate.clone()), &text, entry.placed.at);
+        entry
+    };
+    assert!(go(&start, &theirs(&begin, &start)).unwrap_err().contains("the team's agreement names"));
+    // Nor is anyone added as Ned by it.
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    let other = naming(&start, &invite, &NED, PersonKeys { phrase_key: public_key(&thief), ..keys_of(&NED) });
+    assert!(go(&start, &other).unwrap_err().contains("the team's agreement names"));
+    assert!(go(&start, &invite).is_ok());
+
+    // Whoever places a change can ask first which signatures the history takes.
+    assert!(start.would_take(&begin.proposal, &begin.signatures[0]).is_ok());
+    assert!(start.would_take(&invite.proposal, &sign(&MIA, "", T0)).unwrap_err().contains("not a person in the team"));
+    let inside = go(&start, &invite).unwrap();
+    assert!(inside.would_take(&begin.proposal, &begin.signatures[0]).unwrap_err().contains("nowhere else"), "signed from outside, and in the team since");
+    // Whoever made the agreement is one of those who start the team.
+    let mut elsewhere = agreement(&[&SAM], &[&ERIN], json!({}));
+    elsewhere["made_by"] = json!(did(&MIA));
+    assert!(found(&elsewhere, &signed(&elsewhere, &[&SAM, &ERIN, &MIA]), &NoRecords).unwrap_err().contains("one of the people who start the team"));
+
+    // Until Ned is in the team, each signature names the keys: a list from after the first is taken, and no older one.
+    let waiting = go(&start, &begin).unwrap();
+    assert!(waiting.names_keys(&begin.proposal, &did(&NED)));
+    let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &NED, &[&NED], &NED);
+    let with_cut = PersonKeys { devices_off: Some(off(&NED, 1, &[&[92; 32]])), ..keys_of(&NED) };
+    let finish = naming(&waiting, &finish, &NED, with_cut);
+    let seals = [(begin.hash(), T0 + DAY_MS), (finish.hash(), T0 + 8 * DAY_MS)];
+    let taken = apply(&waiting, &finish, &NoRecords, &sealed_at(&seals)).unwrap();
+    assert_eq!(taken.keys_of(&did(&NED)).unwrap().number, 1);
+    assert!(!taken.names_keys(&finish.proposal, &did(&NED)), "in the team, like everyone in it");
 }

@@ -754,7 +754,9 @@ pub struct Signature {
     pub device_key: Option<[u8; 32]>,
     pub certificate: Option<DeviceCertificate>,
     /// The keys the signer names, on the change that brings them into the
-    /// team and nowhere else. The signature is then over [`accept_text`].
+    /// team, and on each they sign from outside because its agreement names
+    /// them ([`crate::State::names_keys`]); nowhere else. The signature is
+    /// then over [`accept_text`].
     pub keys: Option<PersonKeys>,
     pub signature: Vec<u8>,
 }
@@ -807,11 +809,15 @@ impl Signature {
         verify_device(&claim, &keys.phrase_key, &keys.off).map_err(|why| format!("a signature does not hold: {why}"))
     }
 
-    /// Whether the key it names made this signature, and the certificate
-    /// beside it is that key's. Says nothing of whether the certificate
-    /// holds: two signatures with one certificate that pass here are alike
-    /// for [`Signature::by_device_of`].
+    /// Whether this is a signature on a note that the key it names made, the
+    /// certificate beside it being that key's. Says nothing of whether the
+    /// certificate holds: two that pass here with one certificate are alike
+    /// for [`crate::State::counts`]. So one with keys beside it does not
+    /// pass: on a note nothing covers them, and anyone could add them.
     pub(crate) fn made_with_its_key(&self, payload: &str) -> bool {
+        if self.keys.is_some() {
+            return false;
+        }
         let (Some(key), Some(certificate)) = (&self.device_key, &self.certificate) else { return false };
         certificate.device_key == *key && self.at.saturating_add(CLOCK_ALLOWANCE_MS) >= certificate.issued_at && signed_by(key, &self.signature, payload.as_bytes())
     }
