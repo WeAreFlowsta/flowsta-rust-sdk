@@ -358,6 +358,38 @@ fn a_team_exists_once_everyone_who_starts_it_has_signed() {
     assert!(found(&document, &forged, &NoRecords).is_err());
 }
 
+/// A record is dated by whoever writes it: one written today can say it is
+/// from before the team began.
+#[test]
+fn nobody_who_started_a_team_ends_it_with_a_record_dated_back() {
+    let document = agreement(&[&SAM, &DANA], &[&ERIN], json!({}));
+    let hash = format::check(&document).unwrap().hash;
+    let whole = signed(&document, &[&SAM, &DANA, &ERIN]);
+    let start = found(&document, &whole, &NoRecords).unwrap();
+    for (seed, act) in [(&SAM, format::Act::Withdraw), (&ERIN, format::Act::Decline), (&DANA, format::Act::End)] {
+        let mut record = format::Signed::from_value(&signed(&document, &[seed])[usize::from(*seed == SAM)]).unwrap();
+        (record.act, record.at) = (act, T0 + 600);
+        record.signature = SigningKey::from_bytes(seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
+        assert!(format::check_signed(&format::check(&document).unwrap(), &record.to_value(), &NoRecords).is_ok(), "{act:?}: the record itself holds");
+        for with in [[whole.clone(), vec![record.to_value()]].concat(), [vec![record.to_value()], whole.clone()].concat()] {
+            assert_eq!(found(&document, &with, &NoRecords).unwrap(), start, "{act:?}");
+        }
+    }
+}
+
+/// Two people can place one change, and both copies hold.
+#[test]
+fn of_two_copies_that_hold_everybody_reads_the_same_one() {
+    let (document, records, start) = team(&[&SAM, &DANA], &[], json!({}));
+    let first = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &SAM);
+    let second = placed(&start, &first.proposal, &[&SAM, &NED], &DANA);
+    assert_eq!(first.hash(), second.hash());
+    let read = |entries: &[Entry]| crate::read(&document, &records, entries, &[], &NoRecords, &|_| None).unwrap();
+    let (one, other) = (read(&[first.clone(), second.clone()]), read(&[second, first]));
+    assert_eq!(one.state, other.state);
+    assert_eq!(one.state.members.len(), 3);
+}
+
 #[test]
 fn a_person_joins_by_signing_and_nobody_gives_more_than_they_hold() {
     let (_, _, start) = team(&[&SAM], &[&ERIN], json!({}));

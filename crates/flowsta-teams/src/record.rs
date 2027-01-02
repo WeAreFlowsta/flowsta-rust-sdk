@@ -1963,6 +1963,13 @@ pub fn since_key(entry: &str) -> String {
 /// Works out the team a founding agreement starts, from the document and
 /// the records of the people who signed it. The team exists once every
 /// person the agreement names has signed.
+///
+/// Only the records of making and signing it are read. A record is dated by
+/// whoever writes it, so a "no" or a withdrawal dated before the last
+/// signature can be written long after the team began, by anyone who started
+/// it, and the team would be gone for everybody. Before a home is made for a
+/// new team, its founding agreement is looked at as an agreement
+/// (`flowsta_agreements::standing`), where a "no" counts.
 pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Result<State, String> {
     let (rules, founders) = rules(document).map_err(|problems| problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" "))?;
     let agreement = format::check(document).map_err(|_| "The founding agreement does not read.".to_string())?;
@@ -1972,7 +1979,7 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     if let Some(problem) = agreement.before_signing().first() {
         return Err(problem.to_string());
     }
-    let checked: Vec<format::Checked> = signed.iter().filter_map(|record| format::check_signed(&agreement, record, records).ok()).collect();
+    let checked: Vec<format::Checked> = signed.iter().filter_map(|record| format::check_signed(&agreement, record, records).ok()).filter(|checked| matches!(checked.signed.act, format::Act::Made | format::Act::Sign)).collect();
     let last = checked.iter().map(|c| c.signed.at).max().unwrap_or(0);
     let standing = format::standing(&agreement, &checked, last, &|_, _, _| None);
     if !standing.made {
@@ -3493,8 +3500,13 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
     let mut applied = Vec::new();
     let mut set_aside = Vec::new();
     loop {
-        let (here, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(_, entry)| entry.previous == state.head && Some(entry.number) == state.number.checked_add(1));
+        let (mut here, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(_, entry)| entry.previous == state.head && Some(entry.number) == state.number.checked_add(1));
         left = rest;
+        // Of several copies that hold, every reader takes the same one,
+        // whatever order they came in: copies can differ in who placed them.
+        if here.iter().map(|(hash, _)| hash).collect::<std::collections::HashSet<_>>().len() < here.len() {
+            here.sort_by_cached_key(|(hash, entry)| (hash.clone(), format::canonical_json(&entry.to_value())));
+        }
         let mut holds: Vec<(String, &Entry, State)> = Vec::new();
         let mut fails: Vec<SetAside> = Vec::new();
         for (hash, entry) in here {
