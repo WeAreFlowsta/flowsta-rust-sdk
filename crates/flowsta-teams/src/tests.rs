@@ -616,7 +616,7 @@ fn a_change_can_need_two_of_three() {
     assert!(start.progress(&Act::Leave, &[]).complete());
     // Someone who may not do it adds nothing by signing.
     let padded = change(&start, Act::Remove { member: did(&NED) }, &SAM, &[&SAM, &NED, &MIA], &SAM);
-    assert!(go(&start, &padded).unwrap_err().contains("1 of 2 signed"));
+    assert!(go(&start, &padded).unwrap_err().contains("not a person in the team signed"));
     // The person a removal is about has no say in it: two of the other two.
     let an_owner = change(&start, Act::Remove { member: did(&DANA) }, &SAM, &[&SAM, &DANA], &SAM);
     assert!(go(&start, &an_owner).unwrap_err().contains("1 of 2 signed"));
@@ -6723,6 +6723,16 @@ fn someone_outside_the_team_acts_only_by_the_phrase_key_its_agreement_names() {
     let other = naming(&start, &invite, &NED, PersonKeys { phrase_key: public_key(&thief), ..keys_of(&NED) });
     assert!(go(&start, &other).unwrap_err().contains("the team's agreement names"));
     assert!(go(&start, &invite).is_ok());
+
+    // Whoever places a change can ask first which signatures the history takes.
+    assert!(start.would_take(&begin.proposal, &begin.signatures[0]).is_ok());
+    assert!(start.would_take(&invite.proposal, &sign(&MIA, "", T0)).unwrap_err().contains("not a person in the team"));
+    let inside = go(&start, &invite).unwrap();
+    assert!(inside.would_take(&begin.proposal, &begin.signatures[0]).unwrap_err().contains("nowhere else"), "signed from outside, and in the team since");
+    // Whoever made the agreement is one of those who start the team.
+    let mut elsewhere = agreement(&[&SAM], &[&ERIN], json!({}));
+    elsewhere["made_by"] = json!(did(&MIA));
+    assert!(found(&elsewhere, &signed(&elsewhere, &[&SAM, &ERIN, &MIA]), &NoRecords).unwrap_err().contains("one of the people who start the team"));
 
     // Until Ned is in the team, each signature names the keys: a list from after the first is taken, and no older one.
     let waiting = go(&start, &begin).unwrap();

@@ -467,6 +467,61 @@ impl State {
         self.member(did).map_or(self.keys_of(did).is_some(), |member| matches!(member.kind, Kind::Person | Kind::ByLink))
     }
 
+    fn may_sign(&self, proposal: &crate::change::Proposal, did: &str) -> bool {
+        self.names_keys(proposal, did) || self.known_as_person(did)
+    }
+
+    /// Checks one signature on a change, by someone who may sign it. What
+    /// comes back is what the team knows of their keys from then on, where
+    /// they name them with it.
+    fn signed_on(&self, proposal: &crate::change::Proposal, hash: &str, signature: &Signature, records: &impl Records) -> Result<Option<KnownKeys>, String> {
+        // An invite's key says who sent an invite, to the person invited.
+        // The history takes the signature of the person themselves.
+        if signature.by_invite().is_some() {
+            return Err("A signature made with an invite's key is not one a team's history takes: whoever invited signs the change themselves.".into());
+        }
+        let who = signature.signer.as_str();
+        let text = signature.agreed_text(&self.team, hash);
+        let known = match (&signature.keys, self.names_keys(proposal, who)) {
+            (Some(named), true) => {
+                if self.phrase_key_named(who).is_some_and(|key| key != named.phrase_key) {
+                    return Err(NOT_AS_NAMED.into());
+                }
+                let known = KnownKeys::named(named, who, self.keys_of(who))?;
+                signature.by_device_of(&text, &known)?;
+                Some(known)
+            }
+            (Some(_), false) => return Err(KEYS_NOT_HERE.into()),
+            (None, true) => return Err(NO_KEYS.into()),
+            (None, false) => {
+                self.counts(signature, &text, records)?;
+                None
+            }
+        };
+        if proposal.open_until.is_some_and(|until| signature.at > until) {
+            return Err("A signature is dated after this change stopped being open.".into());
+        }
+        if signature.at.saturating_add(CLOCK_ALLOWANCE_MS) < proposal.at {
+            return Err("A signature is dated before this change was proposed.".into());
+        }
+        Ok(known)
+    }
+
+    /// Whether the team's history takes this signature on this change as
+    /// the team stands now. One that it does not take makes it refuse the
+    /// whole change, so whoever places a change asks this of each signature
+    /// they collected, and leaves out the others: one that came from
+    /// someone who is not in the team, or one that held when it was made
+    /// and no longer does because its signer joined or left since. The
+    /// person can sign again; the change stays the same. It says nothing of
+    /// whether enough have signed ([`State::progress`]).
+    pub fn would_take(&self, proposal: &crate::change::Proposal, signature: &Signature) -> Result<(), String> {
+        if !self.may_sign(proposal, &signature.signer) {
+            return Err(NOT_A_PERSON.into());
+        }
+        self.signed_on(proposal, &proposal.hash(), signature, &flowsta_certificates::NoRecords).map(|_| ())
+    }
+
     /// Whether a signature counts in this team, over `payload`. Everything
     /// a team signs is asked here: changes and who placed them, notes of
     /// where the history stands, asks, yeses and signals.
@@ -970,7 +1025,7 @@ impl State {
         };
         let stay: Vec<String> = self.members.iter().filter(|member| fits(member)).map(|member| member.did.clone()).collect();
         next.members.retain(|member| stay.contains(&member.did));
-        if next.rules.if_someone_cannot_act != self.rules.if_someone_cannot_act {
+        if !next.rules.if_someone_cannot_act.same_wait(&self.rules.if_someone_cannot_act) {
             next.replacing.clear();
         }
         let held = next.rules.app_powers.clone();
@@ -2069,6 +2124,11 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
     if let Some(problem) = agreement.before_signing().first() {
         return Err(problem.to_string());
     }
+    // Whoever made it is one of them: so every record it takes to be a team
+    // is checked by what the agreement says, and by nothing outside it.
+    if !founders.iter().any(|(did, _)| Some(did) == agreement.made_by.as_ref()) {
+        return Err("Whoever makes a team's agreement is one of the people who start the team.".into());
+    }
     // Everyone who starts it names their keys in it, and signs it with a
     // device those keys vouch for: their identity's key alone is no signature.
     let named = keys_named(document).map_err(|(_, why)| why)?;
@@ -2190,41 +2250,20 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     let mut stranger = false;
     let mut keys = state.keys.clone();
     for signature in &entry.signatures {
-        // An invite's key says who sent an invite, to the person invited.
-        // The history takes the signature of the person themselves.
-        if signature.by_invite().is_some() {
-            return Err("A signature made with an invite's key is not one a team's history takes: whoever invited signs the change themselves.".into());
-        }
         let who = signature.signer.as_str();
-        match &signature.keys {
-            Some(named) if state.names_keys(proposal, who) => {
-                if state.phrase_key_named(who).is_some_and(|key| key != named.phrase_key) {
-                    return Err(NOT_AS_NAMED.into());
-                }
-                let have = keys.iter().position(|(did, _)| did == who);
-                let known = KnownKeys::named(named, who, have.map(|at| &keys[at].1))?;
-                signature.by_device_of(&signature.agreed_text(&state.team, &hash), &known)?;
-                match have {
-                    Some(at) => keys[at].1 = known,
-                    None => keys.push((who.to_string(), known)),
-                }
-            }
-            Some(_) => return Err(KEYS_NOT_HERE.into()),
-            None if state.names_keys(proposal, who) => return Err(NO_KEYS.into()),
+        if !state.may_sign(proposal, who) {
             // Refused below, once it is said who may propose and place a
             // change. It is not checked: what it takes to check it lies
             // outside the team's history, and readers could differ on it.
-            None if !state.known_as_person(who) => stranger = true,
-            None => state.counts(signature, &signature.agreed_text(&state.team, &hash), records)?,
+            stranger = true;
+        } else if let Some(known) = state.signed_on(proposal, &hash, signature, records)? {
+            match keys.iter().position(|(did, _)| did == who) {
+                Some(at) => keys[at].1 = known,
+                None => keys.push((who.to_string(), known)),
+            }
         }
         if agreed.contains(&signature.signer) {
             return Err("Someone signed this change twice.".into());
-        }
-        if proposal.open_until.is_some_and(|until| signature.at > until) {
-            return Err("A signature is dated after this change stopped being open.".into());
-        }
-        if signature.at.saturating_add(CLOCK_ALLOWANCE_MS) < proposal.at {
-            return Err("A signature is dated before this change was proposed.".into());
         }
         agreed.push(signature.signer.clone());
     }
@@ -2302,7 +2341,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
     if state.is_suspended(placer) && !(placer == by && matches!(proposal.act, Act::Leave)) {
         return Err(SUSPENDED.into());
     }
-    if stranger {
+    // Everyone a change can be placed by is known by keys from here on.
+    if stranger || !state.known_as_person(placer) {
         return Err(NOT_A_PERSON.into());
     }
     state.counts(&entry.placed, &place_text(&state.team, &entry.placed_as(), &entry.previous, entry.number, placer, entry.placed.at), records)?;

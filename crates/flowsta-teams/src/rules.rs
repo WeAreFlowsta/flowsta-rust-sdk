@@ -452,6 +452,17 @@ pub enum IfSomeoneCannotAct {
     NobodyYet,
 }
 
+impl IfSomeoneCannotAct {
+    /// Whether a wait begun under one goes on under the other: the same way,
+    /// person and days, whether or not their phrase key is written again.
+    pub(crate) fn same_wait(&self, other: &IfSomeoneCannotAct) -> bool {
+        match (self, other) {
+            (IfSomeoneCannotAct::Named { who, days, .. }, IfSomeoneCannotAct::Named { who: other, days: as_long, .. }) => who == other && days == as_long,
+            _ => self == other,
+        }
+    }
+}
+
 /// What becomes of what a person added to the team when they leave or are
 /// removed. The team always keeps it; an agreement says whether they may
 /// keep a copy. The same however they go, unless the agreement gives its own
