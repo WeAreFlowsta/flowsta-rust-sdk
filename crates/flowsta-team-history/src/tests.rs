@@ -221,7 +221,7 @@ fn team_with(seeds: &[u8], counts: &[(&str, u32)], edit: impl Fn(&str, &mut Valu
         .chain(seeds.iter().map(|seed| (seed, flowsta_agreements::Act::Sign)))
         .map(|(seed, act)| {
             let signer = did(*seed);
-            let mut record = flowsta_agreements::Signed { act, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, device_key: Some(device(*seed).verifying_key().to_bytes()), certificate: Some(certificate(*seed)), signature: Vec::new() };
+            let mut record = flowsta_agreements::Signed { act, party: signer.clone(), signer, at: T0 + 1000, username: None, stated_name: None, note: None, covered: false, promise: None, handed: None, answers: None, asks: None, comment: None, phrase_key: None, device_key: Some(device(*seed).verifying_key().to_bytes()), certificate: Some(certificate(*seed)), signature: Vec::new() };
             record.signature = device(*seed).sign(record.statement(&hash).as_bytes()).to_bytes().to_vec();
             record.to_value()
         })

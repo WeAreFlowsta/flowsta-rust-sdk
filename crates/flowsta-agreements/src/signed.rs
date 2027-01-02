@@ -3,7 +3,7 @@
 
 use crate::check::{canonical_json, did_key, promise_id_ok, text_problem, Agreement, Block, Party};
 use base64::Engine as _;
-use flowsta_certificates::{verify, Capability, Claim, DeviceCertificate, Records, Verified, CLOCK_ALLOWANCE_MS};
+use flowsta_certificates::{verify, verify_device, Capability, Claim, DeviceCertificate, Records, Verified, CLOCK_ALLOWANCE_MS};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -236,6 +236,16 @@ pub struct Signed {
     pub asks: Option<Ask>,
     /// On `comment`: the clause it is about, and what is said.
     pub comment: Option<Comment>,
+    /// The public key from the signer's recovery phrase, where they name it.
+    /// Every device of a person holds their identity's key, also one that was
+    /// stolen, and none holds this one. With it here, a device made the
+    /// signature and its certificate leads to this key: the identity's key
+    /// alone is refused. The signature covers it, so nobody takes it out.
+    ///
+    /// A record without it is checked as ever. Whoever knows a person's
+    /// phrase key by other means says so when a record of theirs names none,
+    /// or another.
+    pub phrase_key: Option<[u8; 32]>,
     /// The key that signed, when it is a device's and not the identity's own.
     pub device_key: Option<[u8; 32]>,
     pub certificate: Option<DeviceCertificate>,
@@ -253,7 +263,8 @@ pub struct Signed {
 /// and `"covered": true` when the signature draws on the maker's cover.
 /// A record about a promise adds `promise` and, when something was handed
 /// over, `handed` ([`statement_about`]). A record that asks for a name adds
-/// `asks` ([`Signed::statement`]).
+/// `asks`, and one that names its signer's phrase key adds `phrase_key`, in
+/// base64 ([`Signed::statement`]).
 #[allow(clippy::too_many_arguments)]
 pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool) -> String {
     statement_about(act, agreement_hash, party, signer, at, username, stated_name, note, covered, None, None, None)
@@ -264,12 +275,15 @@ pub fn statement(act: Act, agreement_hash: &str, party: &str, signer: &str, at: 
 /// part, so none can be changed under the signature.
 #[allow(clippy::too_many_arguments)]
 pub fn statement_about(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>, answers: Option<&str>) -> String {
-    statement_with(act, agreement_hash, party, signer, at, username, stated_name, note, covered, promise, handed, answers, None, None)
+    statement_with(act, agreement_hash, party, signer, at, username, stated_name, note, covered, promise, handed, answers, None, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn statement_with(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>, answers: Option<&str>, asks: Option<&Ask>, comment: Option<&Comment>) -> String {
+fn statement_with(act: Act, agreement_hash: &str, party: &str, signer: &str, at: u64, username: Option<&str>, stated_name: Option<&str>, note: Option<&str>, covered: bool, promise: Option<&str>, handed: Option<&Handed>, answers: Option<&str>, asks: Option<&Ask>, comment: Option<&Comment>, phrase_key: Option<&[u8; 32]>) -> String {
     let mut rest = Map::new();
+    if let Some(key) = phrase_key {
+        rest.insert("phrase_key".into(), Value::String(base64::engine::general_purpose::STANDARD.encode(key)));
+    }
     if let Some(comment) = comment {
         rest.insert("comment".into(), comment.to_value());
     }
@@ -300,7 +314,7 @@ fn statement_with(act: Act, agreement_hash: &str, party: &str, signer: &str, at:
 impl Signed {
     /// The text this record's signature is over, for the given agreement.
     pub fn statement(&self, agreement_hash: &str) -> String {
-        statement_with(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered, self.promise.as_deref(), self.handed.as_ref(), self.answers.as_deref(), self.asks.as_ref(), self.comment.as_ref())
+        statement_with(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered, self.promise.as_deref(), self.handed.as_ref(), self.answers.as_deref(), self.asks.as_ref(), self.comment.as_ref(), self.phrase_key.as_ref())
     }
 
     /// The record as JSON, as a file carries it.
@@ -334,6 +348,9 @@ impl Signed {
         if let Some(comment) = &self.comment {
             map.insert("comment".into(), comment.to_value());
         }
+        if let Some(key) = &self.phrase_key {
+            map.insert("phrase_key".into(), json!(b64.encode(key)));
+        }
         if let Some(key) = &self.device_key {
             map.insert("device_key".into(), json!(b64.encode(key)));
         }
@@ -348,7 +365,7 @@ impl Signed {
     pub fn from_value(v: &Value) -> Result<Signed, String> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let map = v.as_object().ok_or("a signed record is an object")?;
-        const KNOWN: [&str; 16] = ["act", "party", "signer", "at", "username", "stated_name", "note", "covered", "promise", "handed", "answers", "asks", "comment", "device_key", "certificate", "signature"];
+        const KNOWN: [&str; 17] = ["phrase_key", "act", "party", "signer", "at", "username", "stated_name", "note", "covered", "promise", "handed", "answers", "asks", "comment", "device_key", "certificate", "signature"];
         if let Some(key) = map.keys().find(|key| !KNOWN.contains(&key.as_str())) {
             return Err(format!("\"{key}\" is not part of a signed record"));
         }
@@ -445,16 +462,16 @@ impl Signed {
         if act == Act::Problem && note.is_none() {
             return Err("a record of a problem says what is wrong, in \"note\"".into());
         }
-        let device_key = match map.get("device_key") {
-            None => None,
-            Some(value) => Some(value.as_str().and_then(|text| b64.decode(text).ok()).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()).ok_or("\"device_key\" must be the 32 key bytes in base64")?),
+        let key_of = |name: &str| -> Result<Option<[u8; 32]>, String> {
+            map.get(name).map(|value| value.as_str().and_then(|text| b64.decode(text).ok()).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()).ok_or(format!("\"{name}\" must be the 32 key bytes in base64"))).transpose()
         };
+        let (phrase_key, device_key) = (key_of("phrase_key")?, key_of("device_key")?);
         let certificate = match map.get("certificate") {
             None => None,
             Some(value) => Some(serde_json::from_value::<DeviceCertificate>(value.clone()).map_err(|_| "\"certificate\" is not a device certificate")?),
         };
         let signature = map.get("signature").and_then(Value::as_str).and_then(|text| b64.decode(text).ok()).filter(|bytes| bytes.len() == 64).ok_or("\"signature\" must be the 64 signature bytes in base64")?;
-        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, promise, handed, answers, asks, comment, device_key, certificate, signature })
+        Ok(Signed { act, party, signer, at, username, stated_name, note, covered, promise, handed, answers, asks, comment, phrase_key, device_key, certificate, signature })
     }
 
     /// The team this record is for, when it is for one.
@@ -625,6 +642,9 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
             if signed.username.is_some() || signed.stated_name.is_some() || signed.note.is_some() {
                 return Err("A record made with an invite's key carries no name and no note.".into());
             }
+            if signed.phrase_key.is_some() {
+                return Err("A record made with an invite's key names no recovery phrase's key: the maker does that with a record of their own.".into());
+            }
             // Dated while the agreement could be made and signed: a key
             // found later makes nothing dated now.
             let open_until = agreement.open_until.as_ref().map(|m| m.ms).unwrap_or(0);
@@ -637,6 +657,12 @@ pub fn check_signed(agreement: &Agreement, record: &Value, records: &impl Record
         _ => Capability::Sign,
     };
     let claim = Claim { identity: &identity, signer: &signer_key, payload: payload.as_bytes(), signature: &signed.signature, certificate: signed.certificate.as_ref(), needs, at_ms: signed.at };
+    if let Some(key) = &signed.phrase_key {
+        if *key == identity {
+            return Err("The key named as the one from a recovery phrase is the identity's own. Every device holds that one.".into());
+        }
+        verify_device(&claim, key, &[]).map_err(|why| format!("The signature does not hold: {why}."))?;
+    }
     let verified = verify(&claim, records).map_err(|why| format!("The signature does not hold: {why}."))?;
     Ok(Checked { signed, verified })
 }
