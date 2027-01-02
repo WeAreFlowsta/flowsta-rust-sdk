@@ -7104,6 +7104,14 @@ fn taking_a_device_off_ends_the_links_opened_as_that_person_and_no_others() {
     // Ned came in through it. His word ends no link of Sam's.
     let neds = go(&joined, &placing(&joined, &cut(&joined, &NED, 1, &[&LAPTOP], &joined), &NED)).unwrap();
     assert_eq!(neds.links.len(), 1);
+    // What a stranger brings along has an end.
+    let many: Vec<[u8; 32]> = (100..=150).map(|n| [n; 32]).collect();
+    let many: Vec<&[u8; 32]> = many.iter().collect();
+    assert!(go(&joined, &placing(&joined, &cut(&joined, &NED, 1, &many[..50], &joined), &NED)).is_ok());
+    assert!(go(&joined, &placing(&joined, &cut(&joined, &NED, 1, &many, &joined), &NED)).unwrap_err().contains("50 devices"));
+    assert!(go(&joined, &placing(&joined, &cut(&joined, &SAM, 1, &many, &joined), &SAM)).is_ok());
+    let list = PersonKeys { devices_off: Some(off(&NED, 1, &many)), mail_key: Some([9; 32]), ..keys_of(&NED) };
+    assert!(enter(&opened, &naming(&opened, &join(&opened, &LINK, &NED), &NED, list)).unwrap_err().contains("50 devices"));
     let sams = go(&joined, &placing(&joined, &cut(&joined, &SAM, 1, &[&LAPTOP], &joined), &DANA)).unwrap();
     assert!(sams.links.is_empty());
     assert_eq!(sams.member(&did(&DANA)).unwrap().last, sams.number, "whoever places it was there");

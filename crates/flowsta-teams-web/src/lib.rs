@@ -143,10 +143,10 @@ mod tests {
             changed[key] = value;
             changed.to_string()
         };
-        for wrong in ["".to_string(), "{}".into(), with("team", json!("")), with("app", json!(1)), with("now", json!("5")), with("who", json!([1])), with("known", json!({})), with("known", json!("x")), with("known", json!({ "kept": [] })), with("known", json!({ "kept": [{ "line": ["h"], "told": [], "stood": {}, "took": {}, "gave": {}, "may": {} }] })), json!({ "team": "t", "by": "b", "app": "a", "now": 5, "who": [] }).to_string(), json!({ "team": "t", "app": "a", "now": 5, "who": [], "known": null }).to_string(), with("holders", json!({}))] {
+        for wrong in ["".to_string(), "{}".into(), with("team", json!("")), with("app", json!(1)), with("now", json!("5")), with("who", json!([1])), with("known", json!({})), with("known", json!("x")), with("known", json!({ "kept": [], "keys": {} })), with("known", json!({ "kept": [{ "line": [], "told": [], "stood": {}, "took": {}, "gave": {}, "may": {} }] })), with("known", json!({ "kept": [{ "line": ["h"], "told": [], "stood": {}, "took": {}, "gave": {}, "may": {} }], "keys": {} })), json!({ "team": "t", "by": "b", "app": "a", "now": 5, "who": [] }).to_string(), json!({ "team": "t", "app": "a", "now": 5, "who": [], "known": null }).to_string(), with("holders", json!({}))] {
             assert_eq!(check("{}", &wrong)["refused"], "bad_question", "{wrong}");
         }
-        for fine in [good.to_string(), with("known", json!({ "kept": [{ "line": [], "told": [], "stood": {}, "took": {}, "gave": {}, "may": {} }] })), with("holders", Value::Null)] {
+        for fine in [good.to_string(), with("known", json!({ "kept": [{ "line": [], "told": [], "stood": {}, "took": {}, "gave": {}, "may": {} }], "keys": {} })), with("holders", Value::Null)] {
             assert_eq!(check("{}", &fine)["refused"], "not_a_team");
         }
     }

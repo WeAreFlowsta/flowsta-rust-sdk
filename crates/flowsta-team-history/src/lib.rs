@@ -57,6 +57,6 @@ pub mod times;
 
 pub use could::{Could, Did};
 pub use history::{head_about, proposal_about, Chain, History};
-pub use known::{mark, Kept, Known, May, Stands, CHOSEN, FREELY, KEPT_MAX, OUT, PUT_DOWN, PUT_OUT, ROLE, SOME_POWER, UNTIL, YES};
+pub use known::{mark, Kept, Keys, Known, May, Stands, CHOSEN, FREELY, KEPT_MAX, OUT, PUT_DOWN, PUT_OUT, ROLE, SOME_POWER, UNTIL, YES};
 pub use shown::{Answer, Person, Question, Refused, ShownTeam, ENTRIES_MAX, FILE, HEADS_MAX, KNOWN_MAX, TEXT_MAX, TIMED_MAX, WHO_MAX};
 pub use times::{Holders, Timed, Times};

@@ -1182,3 +1182,46 @@ fn days_that_began_do_not_move_when_a_device_that_saw_it_is_taken_off() {
         assert_eq!(began(said), Some(T0 + 4 * DAY), "{said:?}");
     }
 }
+
+#[test]
+fn a_device_that_is_off_in_one_line_does_not_speak_in_another() {
+    let team = group(&[1, 2, 3]);
+    let id = team_of(&team);
+    // 1 makes a change, and the word that 2's device is off follows it.
+    let first = change_after(&team, (&id, 0), nothing(1), &[1]);
+    let real = with(&team, &first, &[1], 1);
+    let off = device_off(&real, (&first.hash(), 1), 2, 1);
+    let known_off = with(&real, &off, &[1], 1);
+    // That device and 3 go on with a line that leaves the word out.
+    let theirs = change_after(&team, (&id, 0), nothing(2), &[3]);
+    let other = with(&team, &theirs, &[2, 3], 3);
+    let leads = |before: &ShownTeam| {
+        let told = ask(before, 1, &[1], None, 1).known;
+        ask(&other, 3, &[1], Some(&told), 3).known.kept[0].line[0] == theirs.hash()[..32]
+    };
+    assert!(leads(&real), "two people have moved on, against one");
+    assert!(!leads(&known_off), "one of them by a device that is off");
+    // What is kept says so without a name or a device in it.
+    let known = ask(&known_off, 1, &[1], None, 1).known;
+    let text = known.to_value().to_string();
+    let hash = flowsta_certificates::device_hash(&device(2).verifying_key().to_bytes());
+    assert_eq!(known.keys[&mark(&id, &did(2))].off.len(), 1);
+    assert!(!text.contains(&did(2)) && !text.contains(&hex::encode(hash)) && !text.contains(&hex::encode(keys(2).phrase_key)));
+    // It stays known whatever is shown next.
+    let after = ask(&real, 1, &[1], Some(&known), 4).known;
+    assert_eq!(after.keys[&mark(&id, &did(2))].off.len(), 1);
+}
+
+#[test]
+fn a_device_that_leads_to_another_phrase_does_not_speak_for_someone_known_by_theirs() {
+    let team = group(&[1, 2, 3]);
+    let id = team_of(&team);
+    let first = change_after(&team, (&id, 0), nothing(1), &[1]);
+    let told = ask(&with(&team, &first, &[1], 1), 1, &[1], None, 1).known;
+    let theirs = change_after(&team, (&id, 0), nothing(2), &[3]);
+    let other = with(&team, &theirs, &[2, 3], 3);
+    let leads = |known: &Known| ask(&other, 3, &[1], Some(known), 3).known.kept[0].line[0] == theirs.hash()[..32];
+    let mut elsewhere = told.clone();
+    elsewhere.keys.get_mut(&mark(&id, &did(2))).unwrap().phrase = mark(&id, "another");
+    assert!(leads(&told) && !leads(&elsewhere));
+}

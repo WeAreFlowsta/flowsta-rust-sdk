@@ -74,12 +74,37 @@ const TOGETHER: &str = "together";
 /// - A team of two does not settle which of two lines goes on while they
 ///   disagree.
 ///
+/// **Devices that are off.** Which devices of a person are off is kept too,
+/// out of every line shown, and holds for all of them: a stolen device does
+/// not speak in a line that leaves that out. So is the recovery phrase each
+/// person is known by in the first line: a device that leads to another one
+/// does not speak for them. What it said before the server knew holds until
+/// the person's next note. It can still sign in to the server as its owner,
+/// if the server lets an identity's key alone do that.
+///
 /// Whoever runs the server can forget what was known of a team (`None` in
 /// the next question), once they know by other means who is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Known {
     /// The line answers are read from, then the others.
     pub kept: Vec<Kept>,
+    /// What each person's word is checked against besides what a line says
+    /// itself, by their marks.
+    pub keys: BTreeMap<String, Keys>,
+}
+
+/// What a server knows of a person's keys, as marks too ([`mark`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keys {
+    /// The key from their recovery phrase.
+    pub phrase: String,
+    /// Each device of theirs that is off.
+    pub off: BTreeSet<String>,
+}
+
+/// A key or a device as [`Keys`] has it.
+fn key_mark(team: &str, key: &[u8; 32]) -> String {
+    mark(team, &hex::encode(key))
 }
 
 /// One line of a team's changes, as a server was told of it.
@@ -336,7 +361,10 @@ impl Kept {
 
 impl Known {
     pub fn to_value(&self) -> Value {
-        json!({ "kept": self.kept.iter().map(Kept::to_value).collect::<Vec<_>>() })
+        json!({
+            "kept": self.kept.iter().map(Kept::to_value).collect::<Vec<_>>(),
+            "keys": self.keys.iter().map(|(who, keys)| (who.clone(), json!({ "phrase": keys.phrase, "off": keys.off }))).collect::<serde_json::Map<_, _>>(),
+        })
     }
 
     /// Reads what [`Known::to_value`] wrote. `None` for anything else: a
@@ -344,7 +372,18 @@ impl Known {
     /// having been told.
     pub fn from_value(value: &Value) -> Option<Known> {
         let kept: Vec<Kept> = value.get("kept")?.as_array()?.iter().map(Kept::from_value).collect::<Option<_>>()?;
-        (!kept.is_empty()).then_some(Known { kept })
+        let half = |text: &str| text.len() == 32 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        let marked = |value: &Value| value.as_str().filter(|text| half(text)).map(str::to_string);
+        let keys = value.get("keys")?.as_object()?.iter().map(|(who, keys)| Some((who.clone(), Keys { phrase: marked(keys.get("phrase")?)?, off: keys.get("off")?.as_array()?.iter().map(marked).collect::<Option<_>>()? }))).collect::<Option<BTreeMap<_, _>>>()?;
+        (!kept.is_empty() && keys.keys().all(|who| half(who))).then_some(Known { kept, keys })
+    }
+
+    /// Whether what is known of the signer's keys speaks against this
+    /// signature, which holds by what the line itself says.
+    fn refuses(&self, state: &teams::State, signature: &teams::Signature) -> bool {
+        let Some(have) = self.keys.get(&mark(&state.team, &signature.signer)) else { return false };
+        let Some(known) = state.keys_of(&signature.signer) else { return true };
+        have.phrase != key_mark(&state.team, &known.phrase_key) || (!have.off.is_empty() && signature.leads_through(&known.phrase_key).iter().any(|device| have.off.contains(&key_mark(&state.team, device))))
     }
 
     /// This in at most `most` bytes as text. What is beside the first line
@@ -483,6 +522,8 @@ pub(crate) struct Line {
     /// The change that last put each person out by someone else, and who signed it.
     put_out: BTreeMap<String, (teams::Act, Vec<String>)>,
     team: String,
+    /// The keys of everyone who was ever a person in it, by its own words.
+    keys: BTreeMap<String, Keys>,
     kept: Kept,
 }
 
@@ -565,8 +606,10 @@ impl Line {
         // Whose word something is, by what the team knows of each person's
         // keys at the end of this line, those who left too: not their
         // identity's key alone, and no device that is off by now, also by a
-        // word that stands in another line only.
-        let by_them = |signature: &teams::Signature, text: &str| state.by_person(signature, text);
+        // word that stands in another line only, one the server was shown
+        // before included.
+        let by_them = |signature: &teams::Signature, text: &str| state.by_person(signature, text) && known.is_none_or(|known| !known.refuses(&state, signature));
+        let keys = ever.iter().filter_map(|(did, who)| Some((who.clone(), Keys { phrase: key_mark(&team, &state.keys_of(did)?.phrase_key), off: state.off_of(did).iter().map(|device| key_mark(&team, device)).collect() }))).collect();
         if parts.contains(&line.len()) {
             at.insert(line.len(), state.clone());
         }
@@ -608,7 +651,7 @@ impl Line {
                 *time = (*time).min(have.told_of(n as u64 + 1));
             }
         }
-        Line { people, noted, at, put_out, team, kept: Kept { line, told: runs(&times), stood, took, gave, may } }
+        Line { people, noted, at, put_out, team, keys, kept: Kept { line, told: runs(&times), stood, took, gave, may } }
     }
 
     /// Whether the change that put this person out had the signatures it
@@ -664,7 +707,7 @@ impl Line {
     /// that is known, could have made it where the lines part, and one of
     /// them stands behind it in this line.
     pub(crate) fn after(self, known: Option<&Known>, by: &str) -> (Known, Stands) {
-        let Some((known, (first, others))) = known.and_then(|known| Some((known, known.kept.split_first()?))) else { return (Known { kept: vec![self.kept] }, Stands::Newest) };
+        let Some((known, (first, others))) = known.and_then(|known| Some((known, known.kept.split_first()?))) else { return (Known { kept: vec![self.kept], keys: self.keys }, Stands::Newest) };
         let may_say = known.gives(by).is_some();
         let mut own = self.kept.clone();
         let length = own.line.len();
@@ -753,6 +796,14 @@ impl Line {
         } else {
             Stands::Newest
         };
-        (Known { kept }, stands)
+        // Who is known by which phrase goes by the first line. A device that
+        // is off is so by its owner's phrase, whoever shows it.
+        let (mut keys, heard) = if leads || wins { (self.keys, &known.keys) } else { (known.keys.clone(), &self.keys) };
+        for (who, have) in &mut keys {
+            if let Some(said) = heard.get(who).filter(|said| said.phrase == have.phrase) {
+                have.off.extend(said.off.iter().cloned());
+            }
+        }
+        (Known { kept, keys }, stands)
     }
 }
