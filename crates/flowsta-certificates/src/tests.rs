@@ -384,3 +384,90 @@ fn a_removal_names_a_device_by_the_hash_of_its_key() {
     let hex: String = device_hash(&[0xBB; 32]).iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6");
 }
+
+// ── Devices that are off ──────────────────────────────────────────────
+
+/// A payload signed by a device, checked by a reader who knows the
+/// enrollment key and what is off.
+fn check_strictly(device_seed: &[u8; 32], certificate: Option<&DeviceCertificate>, off: &[[u8; 32]]) -> Result<(), Refused> {
+    let signature = sign(device_seed, "x");
+    let claim = Claim { identity: &public_key(&IDENTITY), signer: &public_key(device_seed), payload: b"x", signature: &signature, certificate, needs: Capability::Sign, at_ms: T0 + DAY };
+    verify_device(&claim, &public_key(&ENROLLMENT), off)
+}
+
+fn hash_of(seed: &[u8; 32]) -> [u8; 32] {
+    device_hash(&public_key(seed))
+}
+
+#[test]
+fn only_a_device_that_leads_to_the_phrase_counts_for_a_strict_reader() {
+    let typed = certificate(&DEVICE, T0).with_enrollment(&ENROLLMENT);
+    let added = certificate(&SECOND, T0 + 1).with_approval(&DEVICE, typed.clone());
+    assert_eq!(check_strictly(&DEVICE, Some(&typed), &[]), Ok(()));
+    assert_eq!(check_strictly(&SECOND, Some(&added), &[]), Ok(()));
+    // Everything the identity's key can do by itself, which a stolen device can too.
+    assert_eq!(check_strictly(&IDENTITY, None, &[]), Err(Refused::IdentityAlone));
+    assert_eq!(check_strictly(&THIRD, Some(&certificate(&THIRD, T0)), &[]), Err(Refused::NeedsEnrollmentOrApproval));
+    let by_identity = certificate(&THIRD, T0 + 1).with_approval(&IDENTITY, certificate(&IDENTITY, T0).with_enrollment(&ENROLLMENT));
+    assert_eq!(check_strictly(&THIRD, Some(&by_identity), &[]), Err(Refused::Removed));
+    let made_up = certificate(&THIRD, T0).with_enrollment(&STRANGER);
+    assert_eq!(check_strictly(&THIRD, Some(&made_up), &[]), Err(Refused::NeedsEnrollmentOrApproval));
+
+    // The first device is off: what it signs, whatever the date, and every
+    // device that only it vouched for.
+    let off = [hash_of(&DEVICE)];
+    assert_eq!(check_strictly(&DEVICE, Some(&typed), &off), Err(Refused::Removed));
+    assert_eq!(check_strictly(&SECOND, Some(&added), &off), Err(Refused::Removed));
+    // The second one types the phrase, and goes on.
+    assert_eq!(check_strictly(&SECOND, Some(&certificate(&SECOND, T0 + 2).with_enrollment(&ENROLLMENT)), &off), Ok(()));
+}
+
+#[test]
+fn a_statement_that_devices_are_off_is_signed_with_the_phrase_and_reads_one_way() {
+    let (identity, key) = (public_key(&IDENTITY), public_key(&ENROLLMENT));
+    let first = DevicesOff::sign(&ENROLLMENT, identity, 1, vec![hash_of(&SECOND), hash_of(&DEVICE), hash_of(&DEVICE)]);
+    assert_eq!((first.holds(&key), first.off.len()), (Ok(()), 2));
+    // Every other checker builds this exact text.
+    let plain = DevicesOff { identity: [0xAA; 32], number: 7, off: vec![[0xBB; 32], [0xCC; 32]], signature: vec![] };
+    assert_eq!(plain.statement(), format!("flowsta-devices-off:v1:{}=:7:{}=,{}=", "qqqq".repeat(10) + "qqo", "u7u7".repeat(10) + "u7s", "zMzM".repeat(10) + "zMw"));
+    // A stolen device signs one with what it has.
+    assert!(DevicesOff::sign(&IDENTITY, identity, 2, vec![hash_of(&THIRD)]).holds(&key).is_err());
+    let changed = |change: &dyn Fn(&mut DevicesOff)| {
+        let mut said = first.clone();
+        change(&mut said);
+        said.signature = sign(&ENROLLMENT, &said.statement());
+        said.holds(&key)
+    };
+    assert_eq!(changed(&|_| ()), Ok(()));
+    assert!(changed(&|said| said.off.reverse()).is_err());
+    assert!(changed(&|said| said.off[1] = said.off[0]).is_err());
+    assert!(changed(&|said| said.off.clear()).is_err());
+    assert!(changed(&|said| said.number = 0).is_err());
+    assert!(changed(&|said| said.number = MAX_OFF_NUMBER + 1).is_err());
+    let mut other = first.clone();
+    other.number = 2;
+    assert!(other.holds(&key).is_err(), "the number is signed");
+    // As JSON, and nothing beside what it has room for.
+    let written = serde_json::to_value(&first).unwrap();
+    assert_eq!(serde_json::from_value::<DevicesOff>(written.clone()).unwrap(), first);
+    let mut more = written;
+    more["also"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<DevicesOff>(more).is_err());
+}
+
+#[test]
+fn statements_that_devices_are_off_add_up_and_never_bring_one_back() {
+    let identity = public_key(&IDENTITY);
+    let say = |number: u64, seeds: &[&[u8; 32]]| DevicesOff::sign(&ENROLLMENT, identity, number, seeds.iter().map(|seed| hash_of(seed)).collect());
+    let sorted = |seeds: &[&[u8; 32]]| {
+        let mut all: Vec<[u8; 32]> = seeds.iter().map(|seed| hash_of(seed)).collect();
+        all.sort_unstable();
+        all
+    };
+    let one = say(1, &[&DEVICE]).after(0, &[]).unwrap();
+    assert_eq!(say(2, &[&DEVICE, &SECOND]).after(1, &one), Ok(sorted(&[&DEVICE, &SECOND])));
+    assert_eq!(say(2, &[&SECOND]).after(1, &one), Err("it leaves out a device that is off"));
+    assert_eq!(say(1, &[&DEVICE]).after(2, &sorted(&[&DEVICE, &SECOND])), Err("a newer one is known"));
+    // The phrase typed on two devices at once.
+    assert_eq!(say(1, &[&THIRD]).after(1, &one), Ok(sorted(&[&DEVICE, &THIRD])));
+}

@@ -170,6 +170,14 @@ runs anywhere: pass `NoRecords` when there is nothing to ask, and the
 answer says which parts were not checked. "Could not look" is never
 treated as "not removed".
 
+A device that was lost or stolen holds the identity's key as well, so
+only the recovery phrase can take it off for good. `DevicesOff` is that
+statement: signed with the phrase's enrollment key, numbered, naming every
+device that is off. `verify_device` is the check for a reader who knows the
+enrollment key and that list: the identity's key alone is refused, and a
+device's certificate has to lead to the enrollment key through no device
+that is off.
+
 It has four small dependencies (`ed25519-dalek`, `sha2`, `base64`, `serde`)
 and no Holochain crates. The tests hold a fixed certificate, so an
 implementation in another language can be checked against this one.
