@@ -413,6 +413,9 @@ fn a_record_that_names_its_signers_phrase_key_is_held_to_it() {
     let mut unread = good;
     unread["phrase_key"] = json!("abc");
     assert!(holds(&unread).unwrap_err().contains("phrase_key"));
+    // A reader who knows the key is told what a record says of it.
+    let says = |names: Option<[u8; 32]>| Signed::from_value(&made(names, &DANA, None)).unwrap().names_key(&public_key(&PHRASE));
+    assert_eq!((says(phrase), says(None), says(Some([9; 32]))), (NamesKey::AsKnown, NamesKey::Missing, NamesKey::Another));
     // A record that names none is checked as ever.
     assert_eq!(holds(&made(None, &DANA, None)), Ok(()));
     assert_eq!(holds(&made(None, &DEVICE, Some(certificate))), Ok(()));

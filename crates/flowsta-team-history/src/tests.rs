@@ -1096,3 +1096,48 @@ fn many_questions_are_answered_in_their_order() {
     assert_eq!(could(&shown, &asked, T0 + DAY), [Could::No, Could::Yes, Could::NotKnown, Could::Yes]);
     assert!(could(&shown, &[], T0 + DAY).is_empty());
 }
+
+// ---- Whose word a note is ----
+
+/// The same note, signed with the identity's own key: what a stolen device
+/// can always make, whatever was taken off.
+fn by_the_identitys_key_alone(note: &teams::Head, by: u8) -> teams::Head {
+    let mut bare = note.clone();
+    (bare.signed.device_key, bare.signed.certificate) = (None, None);
+    bare.signed.signature = key(by).sign(note.text().as_bytes()).to_bytes().to_vec();
+    bare
+}
+
+#[test]
+fn a_note_by_an_identitys_key_alone_stands_behind_nothing() {
+    let mut shown = group(&[1, 2, 3]);
+    let first = change(&mut shown, nothing(1), &[1]);
+    let good = note(&shown, 2, &first.hash(), 1, 1);
+    let kept = |notes: &[teams::Head]| ask(&ShownTeam { heads: notes.to_vec(), ..shown.clone() }, 1, &[1], None, 2).known.to_value();
+    assert_ne!(kept(&[good.clone()]), kept(&[]));
+    assert_eq!(kept(&[by_the_identitys_key_alone(&good, 2)]), kept(&[]));
+}
+
+#[test]
+fn days_begin_by_no_note_an_identitys_key_made_alone() {
+    let mut shown = team_with(&[1, 2, 3], &[], |name, block| {
+        if name == "who_may" {
+            block["custom"]["leave_notice"] = json!({ "days": 7 });
+        }
+    });
+    let agreement = state_of(&shown).rules.hash;
+    let notice = change(&mut shown, teams::Act::Notice { agreement }, &[3]);
+    let list = holders(2, &[1, 2, 3]);
+    let held = |about: &str, day: i64| timed(about, &[(1, T0 as i64 + day * DAY as i64), (2, T0 as i64 + day * DAY as i64)]);
+    let (own, other) = (note(&shown, 3, &notice.hash(), 1, 2), note(&shown, 2, &notice.hash(), 1, 3));
+    let began = |notes: &[teams::Head]| {
+        let mut shown = ShownTeam { heads: notes.to_vec(), ..shown.clone() };
+        shown.timed = vec![held(&notice.hash(), 1)];
+        shown.timed.extend(notes.iter().map(|note| held(&crate::head_about(note), 4)));
+        let history = History { founding: &shown.founding, founding_signed: &shown.founding_signed, entries: &shown.entries, heads: &shown.heads, proposals: &[], timed: &shown.timed, holders: Some(&list) };
+        history.read(&team_of(&shown), &NoRecords).unwrap().1.get(&notice.hash()).copied()
+    };
+    assert_eq!(began(&[own.clone()]), None, "nobody else has seen it");
+    assert_eq!(began(&[own.clone(), by_the_identitys_key_alone(&other, 2)]), None);
+    assert_eq!(began(&[own, other]), Some(T0 + 4 * DAY));
+}

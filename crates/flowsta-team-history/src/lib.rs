@@ -39,8 +39,13 @@
 //!   holds a change back, and for a notice or a tie it can make a time
 //!   that ran out look as if it had not. The team's own Vaults set such a
 //!   change aside, and their count settles it.
-//! - **A removed device** still signs for its person unless the caller
-//!   says which were removed ([`flowsta_certificates::Records`]).
+//! - **A removed device** signs for its person until the team's history says
+//!   that it is off: what a person names when they start a team, join it or
+//!   come back to it ([`flowsta_teams::PersonKeys`]). The records a caller
+//!   passes ([`flowsta_certificates::Records`]) are asked about no person's
+//!   device, so that no two readers differ. And a server reads each history
+//!   by what that one says: a device that is off in one it was shown still
+//!   counts in another that does not say so.
 
 mod could;
 mod history;

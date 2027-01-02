@@ -174,9 +174,9 @@ impl ShownTeam {
 
     /// Checks the whole history and answers for the people asked about.
     ///
-    /// `records` says which devices were removed from an identity; with
-    /// [`flowsta_certificates::NoRecords`] a removed device's signature
-    /// still counts.
+    /// A person's removed device counts for nothing once the history says it
+    /// is off; `records` is asked about no person's device, and
+    /// [`flowsta_certificates::NoRecords`] gives the same answer.
     pub fn check(&self, question: &Question, records: &impl Records) -> Result<Answer, Refused> {
         if question.who.len() > WHO_MAX {
             return Err(Refused::NotATeam(format!("Ask about {WHO_MAX} people at most.")));

@@ -242,9 +242,11 @@ pub struct Signed {
     /// signature and its certificate leads to this key: the identity's key
     /// alone is refused. The signature covers it, so nobody takes it out.
     ///
-    /// A record without it is checked as ever. Whoever knows a person's
-    /// phrase key by other means says so when a record of theirs names none,
-    /// or another.
+    /// It protects this record and no other. A record without it is checked
+    /// as ever, so someone with a stolen device can still write one, a "no"
+    /// dated before this signature too. Whoever knows a person's phrase key
+    /// by other means asks [`Signed::names_key`] of each of their records,
+    /// and says so, or leaves the record out, before [`standing`] is read.
     pub phrase_key: Option<[u8; 32]>,
     /// The key that signed, when it is a device's and not the identity's own.
     pub device_key: Option<[u8; 32]>,
@@ -311,7 +313,28 @@ fn statement_with(act: Act, agreement_hash: &str, party: &str, signer: &str, at:
     format!("flowsta-agreement-{}:v1:{agreement_hash}:{party}:{signer}:{at}:{rest}", act.as_str())
 }
 
+/// What a record says of its signer's phrase key, to a reader who knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamesKey {
+    /// The one the reader knows: a device the recovery phrase vouches for made it.
+    AsKnown,
+    /// None: the identity's key, which every device holds, can have been enough.
+    Missing,
+    /// Another: made by someone else with the identity's key, or what the
+    /// reader knows is wrong.
+    Another,
+}
+
 impl Signed {
+    /// Whether this record names the phrase key its reader knows its signer by.
+    pub fn names_key(&self, known: &[u8; 32]) -> NamesKey {
+        match &self.phrase_key {
+            Some(key) if key == known => NamesKey::AsKnown,
+            Some(_) => NamesKey::Another,
+            None => NamesKey::Missing,
+        }
+    }
+
     /// The text this record's signature is over, for the given agreement.
     pub fn statement(&self, agreement_hash: &str) -> String {
         statement_with(self.act, agreement_hash, &self.party, &self.signer, self.at, self.username.as_deref(), self.stated_name.as_deref(), self.note.as_deref(), self.covered, self.promise.as_deref(), self.handed.as_ref(), self.answers.as_deref(), self.asks.as_ref(), self.comment.as_ref(), self.phrase_key.as_ref())
@@ -727,6 +750,10 @@ pub struct Standing {
 /// A record's time is its writer's own. The seal's public date is what
 /// fixes when a signature was made; this function orders by what the
 /// records say.
+///
+/// Every record given is counted. Where the caller knows a person's phrase
+/// key, what they do about records that name none or another comes before
+/// this ([`Signed::names_key`]).
 pub fn standing(agreement: &Agreement, checked: &[Checked], now: u64, team: &dyn Fn(&str, Act, &[&Checked]) -> Option<u64>) -> Standing {
     let acted = |party: &Party, act: Act| -> Option<u64> {
         match party {

@@ -40,8 +40,9 @@
 //! stays as it is, and `can_until` what they may do until a moment. A server
 //! that keeps an answer for a while stops at that moment, and at `until`.
 //!
-//! The module cannot ask which devices were removed from an identity: a
-//! removed device's signature still counts here.
+//! A device somebody removed counts for nothing here once the team's history
+//! says it is off. Of a removal the history does not know, the module knows
+//! nothing either.
 
 use flowsta_certificates::NoRecords;
 use flowsta_team_history::{Holders, Known, Question, Refused, ShownTeam};

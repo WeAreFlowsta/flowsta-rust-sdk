@@ -116,6 +116,11 @@ impl History<'_> {
     /// before anyone else knew of it. In a team of only those two there is
     /// nobody else, and the note is the owner's own: the wait counts from
     /// when their own Vault had seen it, and never starts while it has not.
+    ///
+    /// A note is somebody's by what the team knew of their keys at that
+    /// point ([`teams::State::counts`]): not by their identity's key alone,
+    /// and by no device that was off by then. One taken off later still saw
+    /// what it saw, so a wait that began does not move.
     fn began(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, Times>, records: &impl Records) -> Option<u64> {
         // A change shown to the team is timed the same way: its days count
         // from when the Vault of someone other than whoever showed it had
@@ -140,7 +145,7 @@ impl History<'_> {
             .heads
             .iter()
             .filter(|head| head.team == state.team && others.contains(&head.signed.signer.as_str()) && self.follows(chain, head, &hash, start.number))
-            .filter(|head| head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok())
+            .filter(|head| state.counts(&head.signed, &head.text(), records).is_ok())
             .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
             .min()?;
         Some(held.max(seen))
@@ -183,7 +188,7 @@ impl History<'_> {
                 self.heads
                     .iter()
                     .filter(|head| head.team == state.team && head.signed.signer == *person && self.follows(chain, head, &hash, start.number))
-                    .filter(|head| head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok())
+                    .filter(|head| state.counts(&head.signed, &head.text(), records).is_ok())
                     .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
                     .min()
             })

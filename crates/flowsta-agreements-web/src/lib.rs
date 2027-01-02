@@ -80,6 +80,7 @@ fn records(checked: &[format::Checked]) -> Value {
                 "note": c.signed.note,
                 "covered": c.signed.covered,
                 "by_device": c.signed.device_key.is_some(),
+                "phrase_key": c.signed.to_value().get("phrase_key"),
             })
         })
         .collect()
