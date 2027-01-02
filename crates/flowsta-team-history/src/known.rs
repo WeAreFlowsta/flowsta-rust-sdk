@@ -92,10 +92,10 @@ const TOGETHER: &str = "together";
 /// - What it changed before the server knew stays until it is outvoted.
 /// - Somebody who signs a change on a device and then calls that off holds up
 ///   what came after it, a removal too, until somebody else notes it.
-/// - Somebody who was alone in the team when a server last heard of it, and
-///   was put out since by someone who joined later, can hold that up for good
-///   in the same way: it looks as a thief's friend does. Showing the team
-///   when someone joins leaves no room for it.
+/// - Somebody who was put out by someone who joined after a server last heard
+///   of the team can hold that up for good in the same way, where nobody else
+///   who was in the team then still writes notes: it looks as a thief's
+///   friend does. Showing the team when someone joins leaves no room for it.
 /// - It can still sign in to the server as its owner, if the server lets an
 ///   identity's key alone do that.
 ///
