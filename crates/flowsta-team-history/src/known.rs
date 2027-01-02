@@ -568,7 +568,6 @@ pub(crate) struct Line {
     /// The change that last put each person out by someone else, and who signed it.
     put_out: BTreeMap<String, (teams::Act, Vec<String>)>,
     team: String,
-    team: String,
     /// The devices taken off with each person's phrase, by what was shown.
     off: BTreeMap<String, BTreeSet<String>>,
     /// The changes that a person's device signed or placed which is off by
