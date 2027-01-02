@@ -118,10 +118,14 @@ impl History<'_> {
     /// when their own Vault had seen it, and never starts while it has not.
     ///
     /// A note is somebody's by what the team knew of their keys at that
-    /// point ([`teams::State::counts`]): not by their identity's key alone,
-    /// and by no device that was off by then. One taken off later still saw
-    /// what it saw, so a wait that began does not move.
-    fn began(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, Times>, records: &impl Records) -> Option<u64> {
+    /// point ([`teams::State::by_person_then`]): not by their identity's key
+    /// alone, and by no device that was off by then. One taken off later
+    /// still saw what it saw, so a wait that began does not move, whatever is
+    /// said afterwards. A stolen device can so begin one from before it was
+    /// taken off, as its owner's next note would. In a team of two it can
+    /// begin the wait about its owner that way; the owner can still say that
+    /// they can act.
+    fn began(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, Times>) -> Option<u64> {
         // A change shown to the team is timed the same way: its days count
         // from when the Vault of someone other than whoever showed it had
         // seen it, so nobody runs a showing down alone.
@@ -145,7 +149,7 @@ impl History<'_> {
             .heads
             .iter()
             .filter(|head| head.team == state.team && others.contains(&head.signed.signer.as_str()) && self.follows(chain, head, &hash, start.number))
-            .filter(|head| state.counts(&head.signed, &head.text(), records).is_ok())
+            .filter(|head| state.by_person_then(&head.signed, &head.text()))
             .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
             .min()?;
         Some(held.max(seen))
@@ -173,7 +177,7 @@ impl History<'_> {
     /// a second identity of one human, counts as another person. Where
     /// the only other person never opens their Vault again, the days
     /// never start.
-    fn since(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, Times>, records: &impl Records) -> Option<u64> {
+    fn since(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, Times>) -> Option<u64> {
         let hash = start.hash();
         let held = times.get(&hash)?.from;
         let people: Vec<&str> = state.members.iter().filter(|member| member.kind == teams::Kind::Person).map(|member| member.did.as_str()).collect();
@@ -188,7 +192,7 @@ impl History<'_> {
                 self.heads
                     .iter()
                     .filter(|head| head.team == state.team && head.signed.signer == *person && self.follows(chain, head, &hash, start.number))
-                    .filter(|head| state.counts(&head.signed, &head.text(), records).is_ok())
+                    .filter(|head| state.by_person_then(&head.signed, &head.text()))
                     .filter_map(|head| times.get(&head_about(head)).map(|times| times.from))
                     .min()
             })
@@ -228,13 +232,13 @@ impl History<'_> {
             // may let the change that ends it in: read again until nothing
             // new is found.
             let mut found: BTreeMap<String, u64> = BTreeMap::new();
-            let mut state = teams::found(document, self.founding_signed, records)?;
+            let mut state = record.start.clone();
             for applied in &record.applied {
                 let Ok(next) = teams::apply(&state, &applied.entry, records, &sealed) else { break };
                 state = next;
                 let at = match applied.entry.proposal.act {
-                    teams::Act::Notice { .. } => self.since(&chain, &applied.entry, &state, &times, records),
-                    _ => self.began(&chain, &applied.entry, &state, &times, records),
+                    teams::Act::Notice { .. } => self.since(&chain, &applied.entry, &state, &times),
+                    _ => self.began(&chain, &applied.entry, &state, &times),
                 };
                 if let Some(at) = at {
                     found.insert(applied.hash.clone(), at);
@@ -242,7 +246,7 @@ impl History<'_> {
                 // The change that took the team below its number: the days
                 // count from it, under a name of their own.
                 if state.below_since.as_deref() == Some(applied.hash.as_str()) {
-                    if let Some(at) = self.since(&chain, &applied.entry, &state, &times, records) {
+                    if let Some(at) = self.since(&chain, &applied.entry, &state, &times) {
                         found.insert(teams::since_key(&applied.hash), at);
                     }
                 }

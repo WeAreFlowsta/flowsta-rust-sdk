@@ -831,6 +831,51 @@
         },
         {
           "type": "object",
+          "description": "A person's devices are off: lost, stolen, or no longer theirs. It is signed with the key from their recovery phrase, which no device holds, and carries no other signature, no note and no open_until. Any person in the team places it. From its place on nothing such a device signs counts. What is in the history stays; where two changes compete at one point, notes by such a device vouch for nothing, and a change it had a hand in after the one its owner stands behind goes last.",
+          "required": [
+            "act",
+            "devices_off",
+            "phrase_key",
+            "mail_key",
+            "after_number",
+            "after",
+            "signed"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "act": {
+              "const": "devices_off"
+            },
+            "devices_off": {
+              "type": "object",
+              "description": "The person's statement (flowsta-devices-off:v1), the same one everywhere they use their identity: every device of theirs that is off by now."
+            },
+            "phrase_key": {
+              "$ref": "#/$defs/hash",
+              "description": "The public key from their recovery phrase, in hex: the one the team knows them by."
+            },
+            "mail_key": {
+              "$ref": "#/$defs/hash",
+              "description": "The key, in hex, that what is meant for them alone is sealed to from now on. A new one: the devices that are off hold the one before."
+            },
+            "after_number": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The number of the last change of the team they stand behind. 0 for none."
+            },
+            "after": {
+              "$ref": "#/$defs/hash",
+              "description": "The hash of that change, and the team's id for none."
+            },
+            "signed": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{128}$",
+              "description": "The signature of the key from the recovery phrase, in hex."
+            }
+          }
+        },
+        {
+          "type": "object",
           "description": "A person says they will leave, where the agreement asks them for notice before leaving (leave_notice). Once it has stood for the agreement's days, by the network's time, they can leave. It obliges them to nothing.",
           "required": [
             "act",

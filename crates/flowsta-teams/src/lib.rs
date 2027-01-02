@@ -307,6 +307,7 @@
 //! [`rules`] and [`apply`] also check what a schema cannot say.
 
 mod change;
+mod cut;
 mod keys;
 mod record;
 mod rules;
@@ -314,6 +315,7 @@ mod rules;
 mod tests;
 
 pub use change::*;
+pub use cut::*;
 pub use keys::*;
 pub use record::*;
 pub use rules::*;

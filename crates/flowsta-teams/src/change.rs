@@ -3,7 +3,7 @@
 
 use flowsta_agreements as format;
 use crate::keys::{placed_as, KnownKeys, PersonKeys};
-use flowsta_certificates::{signed_by, verify, verify_device, Capability, Claim, DeviceCertificate, Records, CLOCK_ALLOWANCE_MS};
+use flowsta_certificates::{signed_by, verify, verify_device, Capability, Claim, DeviceCertificate, DevicesOff, Records, CLOCK_ALLOWANCE_MS};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -246,6 +246,25 @@ pub enum Act {
     /// agreement takes that, so nobody puts the asks of many aside alone.
     /// The asks and the mark are cleared.
     Looked { rule: String, agreement: String },
+    /// Devices of whoever proposes it are off: lost, stolen, or no longer
+    /// theirs. Signed with the key from their recovery phrase alone
+    /// ([`crate::devices_off_text`]), which no device holds, and placed by
+    /// anyone in the team. It takes back nothing that is in the history: it
+    /// decides between two lines of it, and from its place on.
+    DevicesOff {
+        /// The statement, the same one everywhere they use their identity.
+        off: DevicesOff,
+        /// The key from their recovery phrase: the one the team knows them by.
+        phrase_key: [u8; 32],
+        /// The key that what is meant for them alone is sealed to from now on.
+        mail_key: [u8; 32],
+        /// The last change of the team they stand behind, by its number and
+        /// hash: 0 and the team's id where there is none.
+        after_number: u64,
+        after: String,
+        /// The phrase's key's signature, in hex.
+        signed: String,
+    },
 }
 
 impl Act {
@@ -289,6 +308,7 @@ impl Act {
             Act::Ended { .. } => "ended",
             Act::AskAgain { .. } => "ask_again",
             Act::Looked { .. } => "looked",
+            Act::DevicesOff { .. } => "devices_off",
         }
     }
 
@@ -531,6 +551,14 @@ impl Proposal {
                 act.insert("agreement".into(), json!(agreement));
             }
             Act::Leave | Act::EndTeam | Act::Back => {}
+            Act::DevicesOff { off, phrase_key, mail_key, after_number, after, signed } => {
+                act.insert("phrase_key".into(), json!(hex::encode(phrase_key)));
+                act.insert("devices_off".into(), serde_json::to_value(off).unwrap_or(Value::Null));
+                act.insert("mail_key".into(), json!(hex::encode(mail_key)));
+                act.insert("after_number".into(), json!(after_number));
+                act.insert("after".into(), json!(after));
+                act.insert("signed".into(), json!(signed));
+            }
             Act::Notice { agreement } | Act::NoticeBack { agreement } => {
                 act.insert("agreement".into(), json!(agreement));
             }
@@ -615,6 +643,17 @@ impl Proposal {
             "remove" => Act::Remove { member: did(fields(&["member"])?, "member", what)? },
             "leave" => fields(&[]).map(|_| Act::Leave)?,
             "back" => fields(&[]).map(|_| Act::Back)?,
+            "devices_off" => {
+                let c = fields(&["devices_off", "phrase_key", "mail_key", "after_number", "after", "signed"])?;
+                Act::DevicesOff {
+                    off: c.get("devices_off").and_then(|off| serde_json::from_value(off.clone()).ok()).ok_or(format!("{what}: devices_off does not read"))?,
+                    phrase_key: c.get("phrase_key").and_then(crate::keys::key_from).ok_or(format!("{what}: phrase_key is not a key (64 characters, 0-9 and a-f)"))?,
+                    mail_key: c.get("mail_key").and_then(crate::keys::key_from).ok_or(format!("{what}: mail_key is not a key (64 characters, 0-9 and a-f)"))?,
+                    after_number: whole(c, "after_number", what)?,
+                    after: hash_of(c, "after", what)?,
+                    signed: Some(text(c, "signed", what)?).filter(|signed| signed.len() == 128 && signed.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(str::to_string).ok_or(format!("{what}: signed is not a signature (128 characters, 0-9 and a-f)"))?,
+                }
+            }
             "open_link" => {
                 let c = fields(&["key", "until", "agreement"])?;
                 Act::OpenLink { key: hash_of(c, "key", what)?, until: whole(c, "until", what)?, agreement: hash_of(c, "agreement", what)? }
@@ -746,7 +785,7 @@ impl Proposal {
 
 /// A signature, made with one of a person's devices, which shows its
 /// certificate, or with an AI's own key.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
     pub signer: String,
     /// The signer's own time, Unix milliseconds.

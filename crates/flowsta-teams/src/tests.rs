@@ -2220,6 +2220,8 @@ fn the_schemas_name_what_the_checker_reads() {
         "event" => json!("we_are_registered"),
         "agreement" => json!("ab".repeat(32)),
         "signed" => json!("ab".repeat(64)),
+        "devices_off" => serde_json::to_value(off(&SAM, 1, &[&LAPTOP])).unwrap(),
+        "after_number" => json!(1),
         _ => json!("ab".repeat(32)),
     };
     let kinds = change_schema["properties"]["change"]["oneOf"].as_array().unwrap();
@@ -2236,7 +2238,7 @@ fn the_schemas_name_what_the_checker_reads() {
             assert!(Proposal::from_value(&proposal).is_ok(), "{member} is in the schema and refused by the checker");
         }
     }
-    assert_eq!(kinds.len(), 38);
+    assert_eq!(kinds.len(), 39);
     assert_eq!(change_schema["properties"]["change"]["oneOf"][0]["properties"]["roles"]["maxItems"], MAX_ROLES_HELD);
     assert_eq!(list(&kinds.last().unwrap()["properties"]["does"]["enum"]), TEAM_ACTS.map(|act| act.as_str().to_string()));
 }
@@ -6587,9 +6589,12 @@ fn a_team_starts_with_everyones_keys_and_their_devices_signatures() {
     assert!(found(&document, &alone, &NoRecords).unwrap_err().contains("not everyone who starts it has signed"));
     // A founder who took devices off before: one of those signs nothing here.
     let mut cut = document.clone();
-    name_keys(&mut cut, &did(&DANA), &PersonKeys { devices_off: Some(off(&DANA, 1, &[&device_of(&DANA)])), ..keys_of(&DANA) });
+    name_keys(&mut cut, &did(&DANA), &PersonKeys { devices_off: Some(off(&DANA, 1, &[&device_of(&DANA)])), mail_key: Some([9; 32]), ..keys_of(&DANA) });
     assert!(found(&cut, &signed(&cut, &[&SAM, &DANA]), &NoRecords).unwrap_err().contains("not everyone who starts it has signed"));
+    // With devices off comes a new key for what is meant for her alone.
     name_keys(&mut cut, &did(&DANA), &PersonKeys { devices_off: Some(off(&DANA, 1, &[&[90; 32]])), ..keys_of(&DANA) });
+    assert!(found(&cut, &signed_if_read(&cut, &[&SAM, &DANA]), &NoRecords).unwrap_err().contains("names a new mail_key too"));
+    name_keys(&mut cut, &did(&DANA), &PersonKeys { devices_off: Some(off(&DANA, 1, &[&[90; 32]])), mail_key: Some([9; 32]), ..keys_of(&DANA) });
     let with_cut = found(&cut, &signed(&cut, &[&SAM, &DANA]), &NoRecords).unwrap();
     assert_eq!((with_cut.keys_of(&did(&DANA)).unwrap().number, with_cut.keys_of(&did(&DANA)).unwrap().off.len()), (1, 1));
 }
@@ -6625,7 +6630,7 @@ fn whoever_joins_names_their_keys_and_is_held_to_them_when_they_come_back() {
 
     // Ned leaves, loses a device, and comes back: the same phrase, and a statement no older than the one known.
     let lost = [92u8; 32];
-    let with_cut = |number: u64, devices: &[&[u8; 32]]| PersonKeys { devices_off: Some(off(&NED, number, devices)), ..keys_of(&NED) };
+    let with_cut = |number: u64, devices: &[&[u8; 32]]| PersonKeys { devices_off: Some(off(&NED, number, devices)), mail_key: Some(key_of(&NED, &format!("mail {number} {devices:?}"))), ..keys_of(&NED) };
     let back = |state: &State, keys: PersonKeys| go(state, &naming(state, &change(state, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED), &NED, keys));
     let leave = |state: &State| go(state, &change(state, Act::Leave, &NED, &[&NED], &NED)).unwrap();
     let gone = leave(&joined);
@@ -6738,10 +6743,386 @@ fn someone_outside_the_team_acts_only_by_the_phrase_key_its_agreement_names() {
     let waiting = go(&start, &begin).unwrap();
     assert!(waiting.names_keys(&begin.proposal, &did(&NED)));
     let finish = change(&waiting, Act::ReplaceFinish { start: begin.proposal.hash() }, &NED, &[&NED], &NED);
-    let with_cut = PersonKeys { devices_off: Some(off(&NED, 1, &[&[92; 32]])), ..keys_of(&NED) };
+    let with_cut = PersonKeys { devices_off: Some(off(&NED, 1, &[&[92; 32]])), mail_key: Some([9; 32]), ..keys_of(&NED) };
     let finish = naming(&waiting, &finish, &NED, with_cut);
     let seals = [(begin.hash(), T0 + DAY_MS), (finish.hash(), T0 + 8 * DAY_MS)];
     let taken = apply(&waiting, &finish, &NoRecords, &sealed_at(&seals)).unwrap();
     assert_eq!(taken.keys_of(&did(&NED)).unwrap().number, 1);
     assert!(!taken.names_keys(&finish.proposal, &did(&NED)), "in the team, like everyone in it");
+}
+
+// ---- Devices taken off with the recovery phrase ----
+
+/// A device somebody stole. Its certificate leads to its owner's phrase.
+const LAPTOP: [u8; 32] = [90; 32];
+
+/// The change that takes these devices of theirs off. They stand behind the
+/// team's history up to `after`.
+fn cut(state: &State, by: &[u8; 32], number: u64, devices: &[&[u8; 32]], after: &State) -> Proposal {
+    let at = T0 + 10_000 + state.number * 1000;
+    let (off, mail_key) = (off(by, number, devices), key_of(by, &format!("mail {number} {devices:?}")));
+    let signed = hex::encode(SigningKey::from_bytes(&phrase_of(by)).sign(devices_off_text(&state.team, &did(by), at, &off, &mail_key, after.number, &after.head).as_bytes()).to_bytes());
+    let act = Act::DevicesOff { off, phrase_key: public_key(&phrase_of(by)), mail_key, after_number: after.number, after: after.head.clone(), signed };
+    Proposal { team: state.team.clone(), act, by: did(by), at, open_until: None, note: None, using: None, rests_on: None }
+}
+
+/// The same word about Sam, signed with another phrase, of this one device.
+fn with_phrase(proposal: &mut Proposal, phrase: &[u8; 32], device: &[u8; 32]) {
+    let (team, by, at) = (proposal.team.clone(), proposal.by.clone(), proposal.at);
+    let Act::DevicesOff { off, phrase_key, mail_key, after_number, after, signed } = &mut proposal.act else { unreachable!() };
+    *phrase_key = public_key(phrase);
+    *off = flowsta_certificates::DevicesOff::sign(phrase, public_key(&SAM), 1, vec![flowsta_certificates::device_hash(&public_key(device))]);
+    *signed = hex::encode(SigningKey::from_bytes(phrase).sign(devices_off_text(&team, &by, at, off, mail_key, *after_number, after).as_bytes()).to_bytes());
+}
+
+fn placing(state: &State, proposal: &Proposal, placer: &[u8; 32]) -> Entry {
+    let at = proposal.at + 2;
+    let placed = sign(placer, &place_text(&state.team, &placed_as(&proposal.hash(), &[]), &state.head, state.number + 1, &did(placer), at), at);
+    Entry { proposal: proposal.clone(), signatures: Vec::new(), previous: state.head.clone(), number: state.number + 1, placed }
+}
+
+fn sign_on_laptop(who: &[u8; 32], text: &str, at: u64) -> Signature {
+    sign_with(who, &LAPTOP, Some(certified(who, &LAPTOP)), text, at)
+}
+
+/// The same change, signed and placed on the stolen laptop as `who`.
+fn on_laptop(state: &State, act: Act, who: &[u8; 32]) -> Entry {
+    let mut entry = change(state, act, who, &[who], who);
+    let (hash, at) = (entry.proposal.hash(), entry.signatures[0].at);
+    entry.signatures = vec![sign_on_laptop(who, &sign_text(&state.team, &hash, &did(who), at), at)];
+    placed_on_laptop(state, entry, who)
+}
+
+fn placed_on_laptop(state: &State, mut entry: Entry, who: &[u8; 32]) -> Entry {
+    let at = entry.placed.at;
+    entry.placed = sign_on_laptop(who, &place_text(&state.team, &entry.placed_as(), &entry.previous, entry.number, &did(who), at), at);
+    entry
+}
+
+fn note_on_laptop(state: &State, who: &[u8; 32]) -> Head {
+    let good = vouch(state, who);
+    Head { signed: sign_on_laptop(who, &good.text(), good.signed.at), ..good }
+}
+
+/// A team of three owners and a member, with what reads its history.
+fn three_owners() -> (State, impl Fn(&[&Entry], &[Head]) -> Record) {
+    let (document, records, start) = team(&[&SAM, &DANA, &MIA], &[&ERIN], json!({}));
+    let read_with = move |entries: &[&Entry], heads: &[Head]| {
+        let entries: Vec<Entry> = entries.iter().map(|entry| (*entry).clone()).collect();
+        let record = read(&document, &records, &entries, heads, &NoRecords, &|_| None).unwrap();
+        let (entries, heads): (Vec<Entry>, Vec<Head>) = (entries.into_iter().rev().collect(), heads.iter().rev().cloned().collect());
+        let other_way = read(&document, &records, &entries, &heads, &NoRecords, &|_| None).unwrap();
+        assert_eq!((&other_way.state, &other_way.applied), (&record.state, &record.applied), "in any order of arrival");
+        record
+    };
+    (start, read_with)
+}
+
+fn hashes(record: &Record) -> Vec<String> {
+    record.applied.iter().map(|applied| applied.hash.clone()).collect()
+}
+
+#[test]
+fn a_persons_devices_are_taken_off_with_their_phrase_alone() {
+    let (_, _, start) = team(&[&SAM, &DANA, &MIA], &[&ERIN], json!({}));
+    let said = cut(&start, &SAM, 1, &[&LAPTOP], &start);
+    let entry = placing(&start, &said, &ERIN);
+    assert_eq!(Entry::from_value(&entry.to_value()).unwrap(), entry);
+    assert!(go(&start, &on_laptop(&start, give(&ERIN, "editor"), &SAM)).is_ok());
+    let off_now = go(&start, &entry).expect("anyone in the team places it");
+    let known = off_now.keys_of(&did(&SAM)).unwrap();
+    assert_eq!((known.number, known.off.len(), known.mail_key), (1, 1, Some(key_of(&SAM, &format!("mail 1 {:?}", [&LAPTOP])))));
+    assert_eq!(off_now.asks_from, start.asks_from, "what was asked goes on");
+    // From here the laptop signs nothing, and Sam's own device goes on.
+    assert!(go(&off_now, &on_laptop(&off_now, give(&ERIN, "editor"), &SAM)).unwrap_err().contains("removed"));
+    assert!(go(&off_now, &change(&off_now, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM)).is_ok());
+    assert!(!off_now.by_person(&note_on_laptop(&start, &SAM).signed, &vouch(&start, &SAM).text()));
+
+    // Nobody outside the team places it, nor the laptop itself.
+    assert!(go(&start, &placing(&start, &said, &NED)).unwrap_err().contains("not a person in the team"));
+    assert!(go(&start, &placed_on_laptop(&start, placing(&start, &said, &SAM), &SAM)).unwrap_err().contains("removed"));
+    // It takes no other signature, and nothing on it is left out of its own.
+    let mut signed_too = entry.clone();
+    signed_too.signatures = vec![agree(&start, &said, &SAM, said.at + 1)];
+    signed_too.placed = sign(&ERIN, &place_text(&start.team, &signed_too.placed_as(), &start.head, 1, &did(&ERIN), said.at + 2), said.at + 2);
+    assert!(go(&start, &signed_too).unwrap_err().contains("key alone"));
+    let altered = |edit: &dyn Fn(&mut Proposal)| {
+        let mut other = said.clone();
+        edit(&mut other);
+        go(&start, &placing(&start, &other, &DANA)).unwrap_err()
+    };
+    assert!(altered(&|other| other.note = Some("Lost on a train".into())).contains("carries nothing"));
+    assert!(altered(&|other| other.at += 1).contains("not signed for this team"));
+    assert!(altered(&|other| other.by = did(&DANA)).contains("another identity's"));
+    assert!(altered(&|other| if let Act::DevicesOff { mail_key, .. } = &mut other.act { *mail_key = [9; 32] }).contains("not signed for this team"));
+    assert!(altered(&|other| if let Act::DevicesOff { after_number, .. } = &mut other.act { *after_number = 1 }).contains("not signed for this team"));
+    // Dana's phrase takes nothing of Sam's off.
+    let mut by_dana = said.clone();
+    with_phrase(&mut by_dana, &phrase_of(&DANA), &LAPTOP);
+    assert!(go(&start, &placing(&start, &by_dana, &DANA)).unwrap_err().contains("the recovery phrase the team knows"));
+
+    // Said once: again is nothing new, an older word is old, and two of one number add up.
+    assert!(go(&off_now, &placing(&off_now, &cut(&off_now, &SAM, 1, &[&LAPTOP], &off_now), &DANA)).unwrap_err().contains("knows already"));
+    assert!(go(&off_now, &placing(&off_now, &cut(&off_now, &SAM, 2, &[&LAPTOP], &off_now), &DANA)).unwrap_err().contains("knows already"), "a higher number that names no new device");
+    let two = go(&off_now, &placing(&off_now, &cut(&off_now, &SAM, 1, &[&[91; 32]], &off_now), &DANA)).unwrap();
+    assert_eq!(two.keys_of(&did(&SAM)).unwrap().off.len(), 2);
+    let later = go(&off_now, &placing(&off_now, &cut(&off_now, &SAM, 2, &[&LAPTOP, &[91; 32]], &off_now), &DANA)).unwrap();
+    assert!(go(&later, &placing(&later, &cut(&later, &SAM, 1, &[&LAPTOP, &[92; 32]], &later), &DANA)).unwrap_err().contains("a newer one is known"));
+    // The laptop cannot take it back.
+    let taken_back = go(&start, &on_laptop(&start, Act::TakeBack { proposal: said.hash() }, &SAM)).unwrap();
+    assert!(go(&taken_back, &placing(&taken_back, &said, &DANA)).is_ok());
+}
+
+#[test]
+fn a_word_that_a_device_is_off_is_heard_from_any_line() {
+    let (start, read_with) = three_owners();
+    let own = change(&start, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM);
+    let one = go(&start, &own).unwrap();
+    let said = cut(&one, &SAM, 1, &[&LAPTOP], &one);
+    let off = placing(&one, &said, &DANA);
+    // The laptop puts Dana out, beside the first change. By the rule alone that goes first.
+    let theirs = on_laptop(&start, Act::Remove { member: did(&DANA) }, &SAM);
+    assert_eq!(hashes(&read_with(&[&own, &theirs], &[])), [theirs.hash()]);
+    assert_eq!(hashes(&read_with(&[&own, &off, &theirs], &[])), [own.hash(), off.hash()]);
+    // Also where the word stands in the laptop's own line only, or in a line that loses.
+    let after_theirs = go(&start, &theirs).unwrap();
+    for placer in [&MIA, &ERIN] {
+        let copied = placing(&after_theirs, &said, placer);
+        assert_eq!(hashes(&read_with(&[&own, &theirs, &copied], &[])), [own.hash()]);
+    }
+    // Its notes stand behind nothing.
+    let notes = [note_on_laptop(&after_theirs, &SAM)];
+    assert_eq!(hashes(&read_with(&[&own, &theirs], &[notes.to_vec(), vec![vouch(&one, &ERIN)]].concat())), [theirs.hash()]);
+    assert_eq!(hashes(&read_with(&[&own, &off, &theirs], &notes)), [own.hash(), off.hash()]);
+    // Nor does one person helping whoever has the laptop turn a point where as many stand on the other side.
+    let helped = [vouch(&after_theirs, &MIA), vouch(&one, &ERIN)];
+    assert_eq!(hashes(&read_with(&[&own, &theirs], &helped)), [theirs.hash()]);
+    assert_eq!(hashes(&read_with(&[&own, &off, &theirs], &helped)), [own.hash(), off.hash()]);
+    // A word signed with another phrase says nothing of Sam, wherever it is.
+    let mut made_up = said.clone();
+    with_phrase(&mut made_up, &[95; 32], &device_of(&SAM));
+    assert!(made_up.holds_by_phrase().is_ok());
+    assert_eq!(hashes(&read_with(&[&own, &placing(&one, &made_up, &DANA)], &[])), [own.hash()]);
+}
+
+#[test]
+fn taking_a_device_off_takes_nothing_out_of_the_history_by_itself() {
+    let (start, read_with) = three_owners();
+    let early = on_laptop(&start, give(&ERIN, "editor"), &SAM);
+    let one = go(&start, &early).unwrap();
+    let next = change(&one, take(&ERIN, "editor"), &DANA, &[&DANA], &DANA);
+    let two = go(&one, &next).unwrap();
+    // Whether or not Sam stands behind what the laptop signed.
+    for after in [&two, &start] {
+        let off = placing(&two, &cut(&two, &SAM, 1, &[&LAPTOP], after), &MIA);
+        let record = read_with(&[&early, &next, &off], &[]);
+        assert_eq!(hashes(&record), [early.hash(), next.hash(), off.hash()]);
+        assert!(!record.start.by_person(&note_on_laptop(&start, &SAM).signed, &vouch(&start, &SAM).text()));
+        assert!(record.start.by_person_then(&note_on_laptop(&start, &SAM).signed, &vouch(&start, &SAM).text()));
+    }
+    // Beside another change: what Sam stands behind is as good as any, and the rest goes last.
+    let other = change(&start, add(&NED, "member"), &DANA, &[&DANA, &NED], &DANA);
+    let plain = read_with(&[&early, &other], &[]).applied[0].hash.clone();
+    let stood = placing(&two, &cut(&two, &SAM, 1, &[&LAPTOP], &two), &MIA);
+    assert_eq!(read_with(&[&early, &next, &other, &stood], &[]).applied[0].hash, plain);
+    let doubted = placing(&two, &cut(&two, &SAM, 1, &[&LAPTOP], &start), &MIA);
+    assert_eq!(read_with(&[&early, &next, &other, &doubted], &[]).applied[0].hash, other.hash());
+    // More people who saw it decide, as ever.
+    assert_eq!(hashes(&read_with(&[&early, &next, &other, &doubted], &[vouch(&two, &ERIN)])), [early.hash(), next.hash(), doubted.hash()]);
+    // Right after the last change Sam stands behind, the word itself is enough.
+    let beside = placing(&start, &cut(&start, &SAM, 1, &[&LAPTOP], &start), &SAM);
+    assert_eq!(hashes(&read_with(&[&early, &beside], &[])), [beside.hash()]);
+}
+
+#[test]
+fn a_copy_with_a_hand_of_the_device_that_is_off_is_not_the_one_read() {
+    let (start, read_with) = three_owners();
+    let own = change(&start, give(&ERIN, "editor"), &DANA, &[&DANA], &DANA);
+    let one = go(&start, &own).unwrap();
+    let off = placing(&one, &cut(&one, &SAM, 1, &[&LAPTOP], &start), &MIA);
+    // The same change, placed by the laptop, and with a signature of the laptop's added.
+    let mut copy = own.clone();
+    copy.placed.at -= 1;
+    let copy = placed_on_laptop(&start, copy, &SAM);
+    let mut added = own.clone();
+    let at = added.signatures[0].at;
+    added.signatures.insert(0, sign_on_laptop(&SAM, &sign_text(&start.team, &own.proposal.hash(), &did(&SAM), at), at));
+    assert!(copy.hash() == own.hash() && added.hash() == own.hash() && go(&start, &copy).is_ok() && go(&start, &added).is_ok());
+    for entries in [[&own, &copy, &added, &off], [&added, &copy, &off, &own]] {
+        assert_eq!(read_with(&entries, &[]).applied[0].entry, own);
+    }
+}
+
+#[test]
+fn whoever_was_put_out_undoes_nothing_by_taking_their_own_device_off() {
+    let (start, read_with) = three_owners();
+    let invite = on_laptop(&start, give(&ERIN, "editor"), &SAM);
+    let one = go(&start, &invite).unwrap();
+    let put_out = change(&one, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA);
+    let two = go(&one, &put_out).unwrap();
+    // Sam says the device used back then is off, stands behind nothing, and places that beside the first change.
+    let off = placing(&start, &cut(&start, &SAM, 1, &[&LAPTOP], &start), &SAM);
+    let sams = go(&start, &off).unwrap();
+    let even = [vouch(&two, &DANA), note_on_laptop(&one, &SAM), vouch(&sams, &SAM)];
+    assert_eq!(hashes(&read_with(&[&invite, &put_out, &off], &even)), [invite.hash(), put_out.hash()]);
+    // Nor with a removal the laptop signed: that puts nobody on the way out.
+    let theirs = on_laptop(&start, Act::Remove { member: did(&DANA) }, &SAM);
+    let honest = change(&start, give(&ERIN, "editor"), &DANA, &[&DANA], &DANA);
+    let after = go(&start, &honest).unwrap();
+    let said = placing(&after, &cut(&after, &SAM, 1, &[&LAPTOP], &after), &DANA);
+    let helped = [vouch(&go(&start, &theirs).unwrap(), &MIA), vouch(&after, &ERIN)];
+    assert_eq!(hashes(&read_with(&[&theirs, &honest, &said], &helped)), [honest.hash(), said.hash()]);
+}
+
+#[test]
+fn a_copy_placed_later_in_a_line_hides_no_removal_in_it() {
+    let (start, read_with) = three_owners();
+    let first = on_laptop(&start, give(&ERIN, "editor"), &SAM);
+    let one = go(&start, &first).unwrap();
+    let put_out = change(&one, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA);
+    let two = go(&one, &put_out).unwrap();
+    // Sam places a copy of the removal as well, with the device he then says is off.
+    let mut copy = put_out.clone();
+    copy.placed.at -= 1;
+    let copy = placed_on_laptop(&one, copy, &SAM);
+    assert!(copy.hash() == put_out.hash() && go(&one, &copy).is_ok());
+    let off = placing(&start, &cut(&start, &SAM, 1, &[&LAPTOP], &start), &SAM);
+    let even = [vouch(&two, &DANA), vouch(&go(&start, &off).unwrap(), &SAM)];
+    for entries in [[&copy, &put_out, &first, &off], [&off, &put_out, &copy, &first]] {
+        let record = read_with(&entries, &even);
+        assert_eq!(hashes(&record), [first.hash(), put_out.hash()]);
+        assert_eq!(record.applied[1].entry, put_out);
+    }
+}
+
+#[test]
+fn a_friend_the_laptop_brought_in_helps_it_only_against_its_owner() {
+    let (start, read_with) = three_owners();
+    let mut theirs = change(&start, add(&NED, "owner"), &SAM, &[&SAM, &NED], &SAM);
+    let (hash, at) = (theirs.proposal.hash(), theirs.signatures[0].at);
+    theirs.signatures[0] = sign_on_laptop(&SAM, &sign_text(&start.team, &hash, &did(&SAM), at), at);
+    let theirs = placed_on_laptop(&start, theirs, &SAM);
+    let a_friend = go(&start, &theirs).unwrap();
+    // Mia's device noted the laptop's line, and Dana's the other, which Dana
+    // made, or Sam. The friend puts Dana out, or Sam.
+    for (maker, who) in [(&DANA, &DANA), (&DANA, &SAM), (&SAM, &DANA), (&SAM, &SAM)] {
+        let honest = change(&start, give(&ERIN, "editor"), maker, &[maker], maker);
+        let after = go(&start, &honest).unwrap();
+        let said = placing(&after, &cut(&after, &SAM, 1, &[&LAPTOP], &after), &DANA);
+        let even = [vouch(&a_friend, &MIA), vouch(&after, &DANA)];
+        let put_out = change(&a_friend, Act::Remove { member: did(who) }, &NED, &[&NED], &NED);
+        assert_eq!(hashes(&read_with(&[&theirs, &put_out, &honest, &said], &even)), [honest.hash(), said.hash()]);
+    }
+}
+
+#[test]
+fn a_list_placed_again_elsewhere_moves_nothing() {
+    let (start, read_with) = three_owners();
+    let invite = change(&start, add(&NED, "editor"), &SAM, &[&SAM, &NED], &NED);
+    let joined = go(&start, &invite).unwrap();
+    // Ned left, on the device he says is off when he comes back.
+    let left = on_laptop(&joined, Act::Leave, &NED);
+    let two = go(&joined, &left).unwrap();
+    let keys = PersonKeys { devices_off: Some(off(&NED, 1, &[&LAPTOP])), mail_key: Some([9; 32]), ..keys_of(&NED) };
+    let back = naming(&two, &change(&two, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED), &NED, keys);
+    let mut again = back.clone();
+    (again.previous, again.number) = (start.team.clone(), 1);
+    let line = [invite.hash(), left.hash(), back.hash()];
+    assert_eq!(hashes(&read_with(&[&invite, &left, &back], &[])), line);
+    assert_eq!(hashes(&read_with(&[&invite, &left, &back, &again], &[])), line);
+}
+
+#[test]
+fn a_thief_does_not_begin_a_team_again_that_one_person_started() {
+    let (document, records, start) = team(&[&SAM], &[], json!({}));
+    let own = change(&start, add(&DANA, "owner"), &SAM, &[&SAM, &DANA], &SAM);
+    let one = go(&start, &own).unwrap();
+    let off = placing(&one, &cut(&one, &SAM, 1, &[&LAPTOP], &one), &DANA);
+    // The laptop brings in a friend as an owner, who brings in another and puts Sam out.
+    let mut theirs = change(&start, add(&MIA, "owner"), &SAM, &[&SAM, &MIA], &SAM);
+    let (hash, at) = (theirs.proposal.hash(), theirs.signatures[0].at);
+    theirs.signatures[0] = sign_on_laptop(&SAM, &sign_text(&start.team, &hash, &did(&SAM), at), at);
+    let theirs = placed_on_laptop(&start, theirs, &SAM);
+    let a_friend = go(&start, &theirs).unwrap();
+    let another = change(&a_friend, add(&NED, "owner"), &MIA, &[&MIA, &NED], &MIA);
+    let friends = go(&a_friend, &another).unwrap();
+    let put_out = change(&friends, Act::Remove { member: did(&SAM) }, &MIA, &[&MIA], &MIA);
+    let last = go(&friends, &put_out).unwrap();
+    let entries = [own.clone(), off.clone(), theirs.clone(), another, put_out];
+    let read_with = |heads: &[Head]| hashes(&read(&document, &records, &entries, heads, &NoRecords, &|_| None).unwrap());
+    let theirs_noted = [note_on_laptop(&a_friend, &SAM), vouch(&last, &MIA)];
+    assert_eq!(read_with(&theirs_noted), [own.hash(), off.hash()]);
+    assert_eq!(read_with(&[theirs_noted.to_vec(), vec![vouch(&go(&one, &off).unwrap(), &SAM)]].concat()), [own.hash(), off.hash()]);
+}
+
+#[test]
+fn a_later_word_brings_back_nothing_an_earlier_one_left_out() {
+    let (start, read_with) = three_owners();
+    let own = change(&start, give(&ERIN, "editor"), &SAM, &[&SAM], &SAM);
+    let one = go(&start, &own).unwrap();
+    let theirs = on_laptop(&one, Act::Remove { member: did(&ERIN) }, &SAM);
+    let after_theirs = go(&one, &theirs).unwrap();
+    let first = placing(&one, &cut(&one, &SAM, 1, &[&LAPTOP], &one), &DANA);
+    let two = go(&one, &first).unwrap();
+    assert_eq!(hashes(&read_with(&[&own, &first, &theirs], &[])), [own.hash(), first.hash()]);
+    // A second word, whose signer was shown the laptop's line as the team's.
+    let second = placing(&two, &cut(&two, &SAM, 2, &[&LAPTOP, &[91; 32]], &after_theirs), &DANA);
+    assert_eq!(hashes(&read_with(&[&own, &first, &theirs, &second], &[])), [own.hash(), first.hash(), second.hash()]);
+}
+
+#[test]
+fn whoever_lost_a_device_can_say_so_suspended_away_or_gone() {
+    let (_, _, start) = team(&[&SAM, &DANA, &MIA], &[&ERIN], json!({}));
+    // Erin is suspended: she places her own word, and nobody else's.
+    let out = go(&start, &change(&start, Act::Suspend { member: did(&ERIN), agreement: String::new() }, &SAM, &[&SAM], &SAM)).unwrap();
+    let own = go(&out, &placing(&out, &cut(&out, &ERIN, 1, &[&LAPTOP], &out), &ERIN)).unwrap();
+    assert_eq!((own.keys_of(&did(&ERIN)).unwrap().number, own.is_suspended(&did(&ERIN))), (1, true));
+    assert!(go(&out, &placing(&out, &cut(&out, &SAM, 1, &[&LAPTOP], &out), &ERIN)).unwrap_err().contains("not a person in the team"));
+    // Sam was put out: somebody in the team places it, and Sam is held to it on coming back.
+    let gone = go(&start, &change(&start, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA)).unwrap();
+    let said = cut(&gone, &SAM, 1, &[&LAPTOP], &gone);
+    assert!(go(&gone, &placing(&gone, &said, &SAM)).unwrap_err().contains("not a person in the team"));
+    let held = go(&gone, &placing(&gone, &said, &DANA)).unwrap();
+    assert!(go(&held, &change(&held, add(&SAM, "member"), &DANA, &[&DANA, &SAM], &DANA)).unwrap_err().contains("leaves that out"));
+    // Nobody the team never knew.
+    assert!(go(&start, &placing(&start, &cut(&start, &NED, 1, &[&LAPTOP], &start), &SAM)).unwrap_err().contains("does not know whose"));
+}
+
+#[test]
+fn someone_put_out_gets_no_part_of_the_history_back_by_taking_a_device_off() {
+    let (start, read_with) = three_owners();
+    let put_out = change(&start, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA);
+    let off = placing(&start, &cut(&start, &SAM, 1, &[&LAPTOP], &start), &SAM);
+    assert_eq!(hashes(&read_with(&[&put_out, &off], &[])), [put_out.hash()]);
+}
+
+#[test]
+fn taking_a_device_off_ends_the_links_opened_as_that_person_and_no_others() {
+    let open = json!({ "join": { "by_link": true, "let_in": ["owner"], "anyone_as": "member" } });
+    let (_, _, start) = team(&[&SAM, &DANA], &[&ERIN], open);
+    let opened = go(&start, &change(&start, Act::OpenLink { key: hex::encode(public_key(&LINK)), until: T0 + 90 * DAY_MS, agreement: start.rules.hash.clone() }, &SAM, &[&SAM], &SAM)).unwrap();
+    let joined = enter(&opened, &join(&opened, &LINK, &NED)).unwrap();
+    // Ned came in through it. His word ends no link of Sam's.
+    let neds = go(&joined, &placing(&joined, &cut(&joined, &NED, 1, &[&LAPTOP], &joined), &NED)).unwrap();
+    assert_eq!(neds.links.len(), 1);
+    let sams = go(&joined, &placing(&joined, &cut(&joined, &SAM, 1, &[&LAPTOP], &joined), &DANA)).unwrap();
+    assert!(sams.links.is_empty());
+    assert_eq!(sams.member(&did(&DANA)).unwrap().last, sams.number, "whoever places it was there");
+}
+
+#[test]
+fn a_list_named_on_coming_back_is_heard_everywhere_too() {
+    let (start, read_with) = three_owners();
+    let invite = change(&start, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED);
+    let joined = go(&start, &invite).unwrap();
+    let more = change(&joined, give(&NED, "editor"), &SAM, &[&SAM], &SAM);
+    let two = go(&joined, &more).unwrap();
+    let leaves = change(&two, Act::Leave, &NED, &[&NED], &NED);
+    let gone = go(&two, &leaves).unwrap();
+    let keys = PersonKeys { devices_off: Some(off(&NED, 1, &[&LAPTOP])), mail_key: Some([9; 32]), ..keys_of(&NED) };
+    let back = naming(&gone, &change(&gone, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED), &NED, keys);
+    // The laptop leaves for Ned at the point where he was given a role.
+    let theirs = on_laptop(&joined, Act::Leave, &NED);
+    assert_eq!(hashes(&read_with(&[&invite, &more, &leaves, &theirs], &[])), [invite.hash(), theirs.hash()]);
+    assert_eq!(hashes(&read_with(&[&invite, &more, &leaves, &back, &theirs], &[])), [&invite, &more, &leaves, &back].map(Entry::hash));
 }

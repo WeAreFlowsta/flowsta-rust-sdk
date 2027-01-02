@@ -112,7 +112,7 @@ impl History<'_> {
             }
         }
         let sealed = |hash: &str| times.get(hash).copied();
-        let mut state = teams::found(self.founding, self.founding_signed, records)?;
+        let mut state = record.start.clone();
         if state.team != team {
             return Err("This is another team's history.".into());
         }

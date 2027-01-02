@@ -1141,3 +1141,44 @@ fn days_begin_by_no_note_an_identitys_key_made_alone() {
     assert_eq!(began(&[own.clone(), by_the_identitys_key_alone(&other, 2)]), None);
     assert_eq!(began(&[own, other]), Some(T0 + 4 * DAY));
 }
+
+/// The change that takes this person's only device off, standing behind the
+/// team up to this point, placed by another after it.
+fn device_off(shown: &ShownTeam, after: (&str, u64), who: u8, placer: u8) -> teams::Entry {
+    let (team, at) = (team_of(shown), T0 + 10_000 + after.1 * 1000);
+    let off = flowsta_certificates::DevicesOff::sign(&phrase(who), key(who).verifying_key().to_bytes(), 1, vec![flowsta_certificates::device_hash(&device(who).verifying_key().to_bytes())]);
+    let text = teams::devices_off_text(&team, &did(who), at, &off, &[9; 32], after.1, after.0);
+    let signed = hex::encode(SigningKey::from_bytes(&phrase(who)).sign(text.as_bytes()).to_bytes());
+    let act = teams::Act::DevicesOff { off, phrase_key: keys(who).phrase_key, mail_key: [9; 32], after_number: after.1, after: after.0.to_string(), signed };
+    let proposal = teams::Proposal { team: team.clone(), act, by: did(who), at, open_until: None, note: None, using: None, rests_on: None };
+    let placed = sign(placer, &teams::place_text(&team, &teams::placed_as(&proposal.hash(), &[]), after.0, after.1 + 1, &did(placer), at + 2), at + 2);
+    teams::Entry { proposal, signatures: Vec::new(), previous: after.0.to_string(), number: after.1 + 1, placed }
+}
+
+#[test]
+fn days_that_began_do_not_move_when_a_device_that_saw_it_is_taken_off() {
+    let mut shown = team_with(&[1, 2, 3], &[], |name, block| {
+        if name == "who_may" {
+            block["custom"]["leave_notice"] = json!({ "days": 7 });
+        }
+    });
+    let agreement = state_of(&shown).rules.hash;
+    let notice = change(&mut shown, teams::Act::Notice { agreement }, &[3]);
+    let off = device_off(&shown, (&notice.hash(), 1), 2, 1);
+    shown.entries.push(off.clone());
+    assert_eq!(state_of(&shown).number, 2);
+    let list = holders(2, &[1, 2, 3]);
+    let held = |about: &str, day: i64| timed(about, &[(1, T0 as i64 + day * DAY as i64), (2, T0 as i64 + day * DAY as i64)]);
+    shown.heads = vec![note(&shown, 3, &notice.hash(), 1, 2), note(&shown, 2, &notice.hash(), 1, 3)];
+    let began = |said: Option<i64>| {
+        let mut shown = shown.clone();
+        shown.timed = vec![held(&notice.hash(), 1), held(&crate::head_about(&shown.heads[0]), 4), held(&crate::head_about(&shown.heads[1]), 4)];
+        shown.timed.extend(said.map(|day| held(&off.hash(), day)));
+        let history = History { founding: &shown.founding, founding_signed: &shown.founding_signed, entries: &shown.entries, heads: &shown.heads, proposals: &[], timed: &shown.timed, holders: Some(&list) };
+        history.read(&team_of(&shown), &NoRecords).unwrap().1.get(&notice.hash()).copied()
+    };
+    // Whenever that was said, and whenever its time turns up.
+    for said in [None, Some(5), Some(3)] {
+        assert_eq!(began(said), Some(T0 + 4 * DAY), "{said:?}");
+    }
+}

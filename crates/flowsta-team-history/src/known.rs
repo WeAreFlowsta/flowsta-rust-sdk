@@ -490,7 +490,8 @@ impl Line {
     /// `ours` starts each power of the app's own; `may` is what each person
     /// may do in it now, by this history.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn of(history: &History, founded: teams::State, record: &teams::Record, sealed: &dyn Fn(&str) -> Option<u64>, records: &impl Records, ours: &str, may: BTreeMap<String, May>, known: Option<&Known>, now: u64) -> Line {
+    pub(crate) fn of(history: &History, record: &teams::Record, sealed: &dyn Fn(&str) -> Option<u64>, records: &impl Records, ours: &str, may: BTreeMap<String, May>, known: Option<&Known>, now: u64) -> Line {
+        let founded = record.start.clone();
         let team = founded.team.clone();
         let taking_part = |state: &teams::State| -> BTreeSet<String> { state.members.iter().filter(|m| m.kind == teams::Kind::Person && !state.is_suspended(&m.did)).map(|m| mark(&team, &m.did)).collect() };
         // Whoever was ever a person in it. Notes by anyone else are nobody's.
@@ -563,11 +564,11 @@ impl Line {
         }
         // Whose word something is, by what the team knows of each person's
         // keys at the end of this line, those who left too: not their
-        // identity's key alone, and no device that is off by now.
-        let keys: BTreeMap<String, teams::KnownKeys> = state.keys.iter().cloned().collect();
-        let by_them = |signature: &teams::Signature, text: &str| keys.get(&signature.signer).is_some_and(|keys| signature.by_device_of(text, keys).is_ok());
+        // identity's key alone, and no device that is off by now, also by a
+        // word that stands in another line only.
+        let by_them = |signature: &teams::Signature, text: &str| state.by_person(signature, text);
         if parts.contains(&line.len()) {
-            at.insert(line.len(), state);
+            at.insert(line.len(), state.clone());
         }
 
         let mine = &record.applied[..line.len()];
