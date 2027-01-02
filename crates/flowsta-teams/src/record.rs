@@ -3734,9 +3734,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // whatever order they came in: copies can differ in who signed and
         // placed them. First one that no device that is off had a hand in:
         // such a device can put its own name beside anything.
-        if here.iter().map(|(hash, _)| hash).collect::<std::collections::HashSet<_>>().len() < here.len() {
-            here.sort_by_cached_key(|(hash, entry)| (hash.clone(), state.hand_in(entry), format::canonical_json(&entry.to_value())));
-        }
+        state.order_copies(&mut here);
         let mut holds: Vec<(String, &Entry, State)> = Vec::new();
         let mut fails: Vec<SetAside> = Vec::new();
         for (hash, entry) in here {
@@ -3808,12 +3806,26 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // Only among those that can win, and each later change is read once.
         let level: Vec<&(String, &Entry, State)> = holds.iter().filter(|(hash, _, _)| vouched(hash) == most).collect();
         let mut by_one_going: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        // A change that a device that is off signed or placed, and that its
+        // owner does not stand behind, goes after one without such a hand in
+        // it. Where others vouched for it, that is not for the owner to use:
+        // what they made themselves, or what they alone vouched for, does not
+        // put a line last that puts them out.
+        let mut doubted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         if level.len() > 1 {
             let mut follow: Follows = Follows::new();
             for (hash, entry) in &left {
                 follow.entry(entry.previous.as_str()).or_default().push((hash.as_str(), *entry));
             }
             let out: Vec<(&str, std::collections::BTreeSet<String>)> = level.iter().map(|(hash, entry, next)| (hash.as_str(), taken_out(&state, entry, next, &follow, records, sealed))).filter(|(_, out)| !out.is_empty()).collect();
+            let hands: Vec<(&str, std::collections::BTreeSet<&str>)> = level.iter().map(|(hash, entry, _)| (hash.as_str(), state.hands_in(entry).into_iter().filter(|(hand, _)| *hand == Hand::Doubted).map(|(_, who)| who).collect())).collect();
+            for (hash, doubting) in hands.iter().filter(|(_, doubting)| !doubting.is_empty()) {
+                let gone = |did: &str| doubting.contains(did) && out.iter().any(|(line, out)| line == hash && out.contains(did));
+                let theirs = |rival: &str, entry: &Entry| gone(&entry.proposal.by) || (!behind[rival].is_empty() && behind[rival].iter().all(|did| gone(did)));
+                if most == 0 || level.iter().zip(&hands).any(|((rival, entry, _), (_, other))| other.is_empty() && !theirs(rival, entry)) {
+                    doubted.insert(hash.to_string());
+                }
+            }
             for (hash, entry, _) in &level {
                 let people = &behind[hash];
                 if out.iter().any(|(other, out)| *other != hash.as_str() && (out.contains(&entry.proposal.by) || (!people.is_empty() && people.iter().all(|did| out.contains(*did))))) {
@@ -3825,16 +3837,10 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // well vouched for: it is final, and having too few people is
         // true only for a while, so the change that brought the team
         // back above its number wins the point. It can be said again.
-        // Before all of that, a change that a device that is off signed or
-        // placed, and that its owner does not stand behind, goes after one
-        // without such a hand in it: where as many people stand on either
-        // side, one of them helping a thief is not enough. But whoever was
-        // put out casts no doubt on that by what they say of a device of
-        // their own: where others vouched for it, a change by somebody it
-        // takes out is not enough to put it last.
-        let doubted: std::collections::BTreeSet<String> = if level.len() > 1 { level.iter().filter(|(_, entry, _)| state.hand_in(entry) == Hand::Doubted).map(|(hash, _, _)| hash.clone()).collect() } else { Default::default() };
-        let doubts = most == 0 || level.iter().any(|(hash, _, _)| !doubted.contains(hash) && !by_one_going.contains(hash));
-        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), doubts && doubted.contains(hash), through_a_link(entry), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), by_one_going.contains(hash), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. } | Act::Notice { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
+        // Before all of that, a doubted change goes after the others: where as
+        // many people stand on either side, one of them helping a thief is
+        // not enough.
+        let order = |hash: &str, entry: &Entry| (std::cmp::Reverse(vouched(hash)), doubted.contains(hash), through_a_link(entry), matches!(&entry.proposal.act, Act::Ended { rule, .. } if ends_team(rule)), !matches!(entry.proposal.act, Act::ReplaceCancel { .. }), by_one_going.contains(hash), !matches!(entry.proposal.act, Act::Remove { .. } | Act::Leave | Act::Suspend { .. } | Act::Notice { .. }), !timed(&entry.proposal.act), !entry.proposal.act.reduces_trust(), hash.to_string());
         holds.sort_by(|a, b| order(&a.0, a.1).cmp(&order(&b.0, b.1)));
         let mut holds = holds.into_iter();
         let Some((hash, entry, next)) = holds.next() else { break };
@@ -3857,7 +3863,7 @@ type Follows<'a> = std::collections::BTreeMap<&'a str, Vec<(&'a str, &'a Entry)>
 /// is not their own. Not by a change that a device that is off had a hand in
 /// without its owner standing behind it.
 fn takes_out(state: &State, entry: &Entry) -> Option<String> {
-    if state.hand_in(entry) == Hand::Doubted {
+    if state.doubted(entry) {
         return None;
     }
     let who = match &entry.proposal.act {
@@ -3875,7 +3881,9 @@ fn taken_out(state: &State, entry: &Entry, next: &State, follow: &Follows, recor
     let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     let mut points = vec![next.clone()];
     while let Some(at) = points.pop() {
-        for (hash, entry) in follow.get(at.head.as_str()).into_iter().flatten().filter(|(_, entry)| Some(entry.number) == at.number.checked_add(1)) {
+        let mut next: Vec<(&str, &Entry)> = follow.get(at.head.as_str()).into_iter().flatten().filter(|(_, entry)| Some(entry.number) == at.number.checked_add(1)).copied().collect();
+        at.order_copies(&mut next);
+        for (hash, entry) in next {
             if seen.contains(hash) {
                 continue;
             }

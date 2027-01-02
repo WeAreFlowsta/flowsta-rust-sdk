@@ -6975,6 +6975,63 @@ fn whoever_was_put_out_undoes_nothing_by_taking_their_own_device_off() {
 }
 
 #[test]
+fn a_copy_placed_later_in_a_line_hides_no_removal_in_it() {
+    let (start, read_with) = three_owners();
+    let first = on_laptop(&start, give(&ERIN, "editor"), &SAM);
+    let one = go(&start, &first).unwrap();
+    let put_out = change(&one, Act::Remove { member: did(&SAM) }, &DANA, &[&DANA], &DANA);
+    let two = go(&one, &put_out).unwrap();
+    // Sam places a copy of the removal as well, with the device he then says is off.
+    let mut copy = put_out.clone();
+    copy.placed.at -= 1;
+    let copy = placed_on_laptop(&one, copy, &SAM);
+    assert!(copy.hash() == put_out.hash() && go(&one, &copy).is_ok());
+    let off = placing(&start, &cut(&start, &SAM, 1, &[&LAPTOP], &start), &SAM);
+    let even = [vouch(&two, &DANA), vouch(&go(&start, &off).unwrap(), &SAM)];
+    for entries in [[&copy, &put_out, &first, &off], [&off, &put_out, &copy, &first]] {
+        let record = read_with(&entries, &even);
+        assert_eq!(hashes(&record), [first.hash(), put_out.hash()]);
+        assert_eq!(record.applied[1].entry, put_out);
+    }
+}
+
+#[test]
+fn a_friend_the_laptop_brought_in_helps_it_only_against_its_owner() {
+    let (start, read_with) = three_owners();
+    let honest = change(&start, give(&ERIN, "editor"), &DANA, &[&DANA], &DANA);
+    let after = go(&start, &honest).unwrap();
+    let said = placing(&after, &cut(&after, &SAM, 1, &[&LAPTOP], &after), &DANA);
+    let mut theirs = change(&start, add(&NED, "owner"), &SAM, &[&SAM, &NED], &SAM);
+    let (hash, at) = (theirs.proposal.hash(), theirs.signatures[0].at);
+    theirs.signatures[0] = sign_on_laptop(&SAM, &sign_text(&start.team, &hash, &did(&SAM), at), at);
+    let theirs = placed_on_laptop(&start, theirs, &SAM);
+    let a_friend = go(&start, &theirs).unwrap();
+    // Mia's device noted the laptop's line, and Dana's the other. The friend puts Dana out, or Sam.
+    let even = [vouch(&a_friend, &MIA), vouch(&after, &DANA)];
+    for who in [&DANA, &SAM] {
+        let put_out = change(&a_friend, Act::Remove { member: did(who) }, &NED, &[&NED], &NED);
+        assert_eq!(hashes(&read_with(&[&theirs, &put_out, &honest, &said], &even)), [honest.hash(), said.hash()]);
+    }
+}
+
+#[test]
+fn a_list_placed_again_elsewhere_moves_nothing() {
+    let (start, read_with) = three_owners();
+    let invite = change(&start, add(&NED, "editor"), &SAM, &[&SAM, &NED], &NED);
+    let joined = go(&start, &invite).unwrap();
+    // Ned left, on the device he says is off when he comes back.
+    let left = on_laptop(&joined, Act::Leave, &NED);
+    let two = go(&joined, &left).unwrap();
+    let keys = PersonKeys { devices_off: Some(off(&NED, 1, &[&LAPTOP])), mail_key: Some([9; 32]), ..keys_of(&NED) };
+    let back = naming(&two, &change(&two, add(&NED, "member"), &SAM, &[&SAM, &NED], &NED), &NED, keys);
+    let mut again = back.clone();
+    (again.previous, again.number) = (start.team.clone(), 1);
+    let line = [invite.hash(), left.hash(), back.hash()];
+    assert_eq!(hashes(&read_with(&[&invite, &left, &back], &[])), line);
+    assert_eq!(hashes(&read_with(&[&invite, &left, &back, &again], &[])), line);
+}
+
+#[test]
 fn a_thief_does_not_begin_a_team_again_that_one_person_started() {
     let (document, records, start) = team(&[&SAM], &[], json!({}));
     let own = change(&start, add(&DANA, "owner"), &SAM, &[&SAM, &DANA], &SAM);

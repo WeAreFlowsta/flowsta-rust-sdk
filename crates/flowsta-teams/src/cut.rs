@@ -19,15 +19,25 @@
 //! - Notes by such a device vouch for nothing ([`crate::read`]).
 //! - Between changes at one point that as many people vouched for, one that a
 //!   device signed or placed after the change its owner stands behind
-//!   (`after`) goes last.
+//!   (`after`) goes last. Not where others vouched for it and what it is up
+//!   against is its owner's own, whom that line puts out.
 //! - Of several copies of one change, the one no such device had a hand in is
 //!   the one that is read.
 //!
-//! A limit: where its owner was the only person in the team, as at the start
-//! of most teams, no one else's note counts there. With the phrase and a
-//! device of theirs they can begin the team again from that point, also after
-//! they were put out, if they can still write where the team keeps its
-//! history. The history alone does not tell that from a thief who did it.
+//! Limits. The history alone does not tell a thief from an owner who calls
+//! their own device stolen, so each of these protects one of the two:
+//!
+//! - Where nobody else's note counts, the owner is protected. Somebody who
+//!   was put out can begin the team again from such a point with their phrase
+//!   and a device of theirs, if they can still write where the team keeps its
+//!   history. The start of most teams is one: one person was alone in it. A
+//!   change nobody has noted yet is another, so a program writes a note right
+//!   after someone is put out.
+//! - Where somebody else did vouch, the team is protected. If the stolen
+//!   device brought in a friend, somebody's note followed, and the friend put
+//!   the owner out, the owner's word does not undo that. Others in the team do.
+//! - A removal that needed the signature of the device puts nobody on the way
+//!   out once its owner says that they do not stand behind it.
 //!
 //! Once the statement is placed in the history, nothing such a device signs
 //! after it counts at all.
@@ -248,11 +258,11 @@ impl State {
         signature.keys.is_none() && self.keys_of(&signature.signer).is_some_and(|known| signature.by_device_of(payload, known).is_ok())
     }
 
-    /// Whether a device that is off had a hand in a placed change that holds
-    /// at this point.
-    pub(crate) fn hand_in(&self, entry: &Entry) -> Hand {
+    /// Who had a hand in a placed change that holds at this point with a
+    /// device that is off: each signature, and the placing, the worst first.
+    pub(crate) fn hands_in<'a>(&self, entry: &'a Entry) -> Vec<(Hand, &'a str)> {
         if self.cuts.is_empty() {
-            return Hand::Good;
+            return Vec::new();
         }
         let hash = entry.hash();
         let of = |signature: &Signature| {
@@ -263,7 +273,24 @@ impl State {
         // the change themselves.
         let placer = entry.signatures.iter().filter(|signature| signature.signer == entry.placed.signer).find_map(|signature| signature.keys.as_ref()).map(|keys| keys.phrase_key);
         let placed = placer.map_or_else(|| of(&entry.placed), |phrase_key| self.cuts.device_on(&entry.placed, &phrase_key, &hash));
-        entry.signatures.iter().map(of).max().unwrap_or(Hand::Good).max(placed)
+        let mut hands: Vec<(Hand, &str)> = entry.signatures.iter().map(|signature| (of(signature), signature.signer.as_str())).chain([(placed, entry.placed.signer.as_str())]).filter(|(hand, _)| *hand != Hand::Good).collect();
+        hands.sort_by(|a, b| b.cmp(a));
+        hands
+    }
+
+    /// Whether such a device had a hand in it without its owner standing
+    /// behind it.
+    pub(crate) fn doubted(&self, entry: &Entry) -> bool {
+        self.hands_in(entry).first().is_some_and(|(hand, _)| *hand == Hand::Doubted)
+    }
+
+    /// Puts copies of one change in the order they are taken in: first with
+    /// the fewest and least doubtful hands in it. They have one hash, as who
+    /// signed and placed a change is not in it.
+    pub(crate) fn order_copies<H: AsRef<str>>(&self, entries: &mut [(H, &Entry)]) {
+        if entries.iter().map(|(hash, _)| hash.as_ref()).collect::<BTreeSet<_>>().len() < entries.len() {
+            entries.sort_by_cached_key(|(hash, entry)| (hash.as_ref().to_string(), self.hands_in(entry).into_iter().map(|(hand, who)| (hand, who.to_string())).collect::<Vec<_>>(), format::canonical_json(&entry.to_value())));
+        }
     }
 
     /// The team once devices of someone are off ([`Act::DevicesOff`]).

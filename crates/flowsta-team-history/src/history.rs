@@ -122,7 +122,9 @@ impl History<'_> {
     /// alone, and by no device that was off by then. One taken off later
     /// still saw what it saw, so a wait that began does not move, whatever is
     /// said afterwards. A stolen device can so begin one from before it was
-    /// taken off. That is no more than its owner's next note does.
+    /// taken off, as its owner's next note would. In a team of two it can
+    /// begin the wait about its owner that way; the owner can still say that
+    /// they can act.
     fn began(&self, chain: &Chain, start: &teams::Entry, state: &teams::State, times: &BTreeMap<String, Times>) -> Option<u64> {
         // A change shown to the team is timed the same way: its days count
         // from when the Vault of someone other than whoever showed it had
