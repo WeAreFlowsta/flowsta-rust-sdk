@@ -12,6 +12,12 @@
 //! founding agreement (`roles.custom.keys`), so in the team's id; for
 //! everyone else beside their own signature ([`crate::Signature::keys`]),
 //! which covers them, as the hash of the change does ([`placed_as`]).
+//!
+//! Someone outside the team can be named by its agreement, to take over or
+//! to settle a tie. Where the team does not know them yet, the agreement
+//! names their phrase key too, so nobody acts in their place with their
+//! identity's key. They name their keys with each signature until they are
+//! in the team: it is how a team hears of devices they took off meanwhile.
 
 use flowsta_agreements as format;
 use flowsta_certificates::{device_hash, DevicesOff, Lookup, Records};
@@ -50,11 +56,8 @@ impl PersonKeys {
             return Err(format!("hold \"{key}\", which is not part of them"));
         }
         let key = |name: &str| -> Result<Option<[u8; 32]>, String> {
-            let Some(text) = map.get(name) else { return Ok(None) };
-            let mut key = [0u8; 32];
-            let text = text.as_str().filter(|text| text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-            text.and_then(|text| hex::decode_to_slice(text, &mut key).ok()).ok_or(format!("have a {name} that is not a key (64 characters, 0-9 and a-f)"))?;
-            Ok(Some(key))
+            let Some(written) = map.get(name) else { return Ok(None) };
+            key_from(written).map(Some).ok_or(format!("have a {name} that is not a key (64 characters, 0-9 and a-f)"))
         };
         Ok(PersonKeys {
             phrase_key: key("phrase_key")?.ok_or("have no phrase_key: the public key from their recovery phrase")?,
@@ -67,6 +70,14 @@ impl PersonKeys {
     pub fn hash(&self) -> String {
         hex::encode(Sha256::digest(format::canonical_json(&self.to_value()).as_bytes()))
     }
+}
+
+/// A key as it is written in what a team signs: one spelling only.
+pub(crate) fn key_from(written: &Value) -> Option<[u8; 32]> {
+    let text = written.as_str().filter(|text| text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))?;
+    let mut key = [0u8; 32];
+    hex::decode_to_slice(text, &mut key).ok()?;
+    Some(key)
 }
 
 /// What a team knows of a person's keys.
