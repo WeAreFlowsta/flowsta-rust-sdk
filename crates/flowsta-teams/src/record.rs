@@ -2230,7 +2230,10 @@ pub fn found(document: &Value, signed: &[Value], records: &impl Records) -> Resu
 /// be that of the entry that holds and was placed: never of a copy that
 /// was set aside, or a wait could be run down before anyone was shown
 /// anything.
-pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<State, String> {
+///
+/// Whose signatures hold is read from the team's history alone. `records`
+/// is taken as by every other check here, and asked nothing.
+pub fn apply(state: &State, entry: &Entry, _records: &impl Records, sealed: &dyn Fn(&str) -> Option<u64>) -> Result<State, String> {
     let proposal = &entry.proposal;
     // A version that calls a role by another name is read against the
     // team with the role called so already: whoever holds it holds it

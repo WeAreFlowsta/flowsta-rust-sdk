@@ -6766,6 +6766,15 @@ fn cut(state: &State, by: &[u8; 32], number: u64, devices: &[&[u8; 32]], after: 
     Proposal { team: state.team.clone(), act, by: did(by), at, open_until: None, note: None, using: None, rests_on: None }
 }
 
+/// The same word about Sam, signed with another phrase, of this one device.
+fn with_phrase(proposal: &mut Proposal, phrase: &[u8; 32], device: &[u8; 32]) {
+    let (team, by, at) = (proposal.team.clone(), proposal.by.clone(), proposal.at);
+    let Act::DevicesOff { off, phrase_key, mail_key, after_number, after, signed } = &mut proposal.act else { unreachable!() };
+    *phrase_key = public_key(phrase);
+    *off = flowsta_certificates::DevicesOff::sign(phrase, public_key(&SAM), 1, vec![flowsta_certificates::device_hash(&public_key(device))]);
+    *signed = hex::encode(SigningKey::from_bytes(phrase).sign(devices_off_text(&team, &by, at, off, mail_key, *after_number, after).as_bytes()).to_bytes());
+}
+
 fn placing(state: &State, proposal: &Proposal, placer: &[u8; 32]) -> Entry {
     let at = proposal.at + 2;
     let placed = sign(placer, &place_text(&state.team, &placed_as(&proposal.hash(), &[]), &state.head, state.number + 1, &did(placer), at), at);
@@ -6849,10 +6858,7 @@ fn a_persons_devices_are_taken_off_with_their_phrase_alone() {
     assert!(altered(&|other| if let Act::DevicesOff { after_number, .. } = &mut other.act { *after_number = 1 }).contains("not signed for this team"));
     // Dana's phrase takes nothing of Sam's off.
     let mut by_dana = said.clone();
-    if let Act::DevicesOff { off, phrase_key, .. } = &mut by_dana.act {
-        *phrase_key = public_key(&phrase_of(&DANA));
-        *off = flowsta_certificates::DevicesOff::sign(&phrase_of(&DANA), public_key(&SAM), 1, off.off.clone());
-    }
+    with_phrase(&mut by_dana, &phrase_of(&DANA), &LAPTOP);
     assert!(go(&start, &placing(&start, &by_dana, &DANA)).unwrap_err().contains("the recovery phrase the team knows"));
 
     // Said once: again is nothing new, an older word is old, and two of one number add up.
@@ -6893,12 +6899,7 @@ fn a_word_that_a_device_is_off_is_heard_from_any_line() {
     assert_eq!(hashes(&read_with(&[&own, &off, &theirs], &helped)), [own.hash(), off.hash()]);
     // A word signed with another phrase says nothing of Sam, wherever it is.
     let mut made_up = said.clone();
-    if let Act::DevicesOff { off, phrase_key, mail_key, signed, .. } = &mut made_up.act {
-        let other = [95u8; 32];
-        *phrase_key = public_key(&other);
-        *off = flowsta_certificates::DevicesOff::sign(&other, public_key(&SAM), 1, vec![flowsta_certificates::device_hash(&public_key(&device_of(&SAM)))]);
-        *signed = hex::encode(SigningKey::from_bytes(&other).sign(devices_off_text(&one.team, &did(&SAM), made_up.at, off, mail_key, one.number, &one.head).as_bytes()).to_bytes());
-    }
+    with_phrase(&mut made_up, &[95; 32], &device_of(&SAM));
     assert!(made_up.holds_by_phrase().is_ok());
     assert_eq!(hashes(&read_with(&[&own, &placing(&one, &made_up, &DANA)], &[])), [own.hash()]);
 }
