@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const KEPT_MAX: usize = 4;
 /// How far ahead of the server's clock a note may be dated.
 const AHEAD_MS: u64 = 10 * 60 * 1000;
+/// Which form [`Known::to_value`] writes, so that a later one can be told apart.
+const VERSION: u64 = 1;
 /// What ends a line that stands for several put together: no change has it.
 const TOGETHER: &str = "together";
 
@@ -88,6 +90,12 @@ const TOGETHER: &str = "together";
 ///   next note, and for good where they write no more. It can date a note ten
 ///   minutes ahead, so it can take the note after that.
 /// - What it changed before the server knew stays until it is outvoted.
+/// - Somebody who signs a change on a device and then calls that off holds up
+///   what came after it, a removal too, until somebody else notes it.
+/// - Somebody who was alone in the team when a server last heard of it, and
+///   was put out since by someone who joined later, can hold that up for good
+///   in the same way: it looks as a thief's friend does. Showing the team
+///   when someone joins leaves no room for it.
 /// - It can still sign in to the server as its owner, if the server lets an
 ///   identity's key alone do that.
 ///
@@ -387,6 +395,7 @@ impl Kept {
 impl Known {
     pub fn to_value(&self) -> Value {
         json!({
+            "version": VERSION,
             "kept": self.kept.iter().map(Kept::to_value).collect::<Vec<_>>(),
             "off": self.off,
         })
@@ -396,6 +405,9 @@ impl Known {
     /// server then has lost what it knew, which is not the same as never
     /// having been told.
     pub fn from_value(value: &Value) -> Option<Known> {
+        if value.get("version")?.as_u64() != Some(VERSION) {
+            return None;
+        }
         let kept: Vec<Kept> = value.get("kept")?.as_array()?.iter().map(Kept::from_value).collect::<Option<_>>()?;
         let half = |text: &str| text.len() == 32 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
         let marked = |value: &Value| value.as_str().filter(|text| half(text)).map(str::to_string);
@@ -494,8 +506,9 @@ pub enum Stands {
     /// again and shows it again.
     Older,
     /// The server was told of another change at a point where this has one
-    /// of its own, or this goes on by a device that is off and nobody else
-    /// has noted it. Until it is settled nobody has what either took, or what
+    /// of its own, or this goes on by what a device that is off changed and
+    /// nobody has noted since: then nothing new in it is taken on yet, a
+    /// removal neither. Until it is settled nobody has what either took, or what
     /// only the one told of later gave. A Vault helps by writing a new note on
     /// where its team stands, and showing the team again once others have too.
     Parted,
@@ -571,7 +584,8 @@ pub(crate) struct Line {
     /// The devices taken off with each person's phrase, by what was shown.
     off: BTreeMap<String, BTreeSet<String>>,
     /// The changes that a person's device signed or placed which is off by
-    /// now, by what was shown or by what the server knew.
+    /// now, by what was shown or by what the server knew; or that someone did
+    /// who is known by another recovery phrase in the first line it keeps.
     by_one_off: Vec<u64>,
     kept: Kept,
 }
@@ -612,8 +626,12 @@ impl Line {
             }
             let Ok(next) = teams::apply(&state, &applied.entry, records, sealed) else { break };
             // By the keys each person had then: whoever comes back later can
-            // be known by another phrase.
-            if applied.entry.signatures.iter().chain([&applied.entry.placed]).any(|signature| state.person(&signature.signer).is_some() && by_one_off_now(&state, signature)) {
+            // be known by another phrase. And whoever holds an identity's key
+            // can join as them with a phrase of their own, by the same invite:
+            // no device of theirs is off by that one. Not what someone does
+            // who came by a link: that gives and takes nothing of others.
+            let other_phrase = |did: &str| known.and_then(|known| known.kept.first()?.phrases.get(&mark(&team, did))).is_some_and(|phrase| state.keys_of(did).is_some_and(|keys| *phrase != key_mark(&team, &keys.phrase_key)));
+            if applied.entry.signatures.iter().chain([&applied.entry.placed]).any(|signature| state.member(&signature.signer).is_none_or(|member| member.kind == teams::Kind::Person) && (by_one_off_now(&state, signature) || other_phrase(&signature.signer))) {
                 by_one_off.push(applied.entry.number);
             }
             meet(&next);
@@ -763,15 +781,17 @@ impl Line {
     }
 
     /// Whether it goes on from everything the server knew with a change by a
-    /// device that is off, which nobody has gone on from or noted who was in
-    /// the team where this parts from the first line, with a device that is
-    /// not off. A thief can show a server such a change again and again, and
-    /// the team's own people never see it.
+    /// device that is off ([`Line::by_one_off`]), which nobody has gone on
+    /// from or noted who was in the team where this parts from the first line,
+    /// with a device that is not off. A thief can show a server such a change
+    /// again and again, and the team's own people never see it. Nor does the
+    /// note of somebody count who has stood behind the first line since.
     fn goes_on_by_one_off(&self, known: &Known, first: &Kept) -> bool {
         let told = known.kept.iter().map(|have| shared(&have.line, &self.kept.line)).max().unwrap_or(0) as u64;
         let Some(last) = self.by_one_off.iter().filter(|number| **number > told).max() else { return false };
-        let there = &self.people[shared(&first.line, &self.kept.line)];
-        !self.noted.iter().any(|(who, (number, _))| number >= last && there.contains(who) && self.kept.one_phrase(first, who))
+        let split = shared(&first.line, &self.kept.line);
+        let moved_on = |who: &str, at: u64| first.stood.get(who).is_some_and(|(number, stood)| *number > split as u64 && *stood > at);
+        !self.noted.iter().any(|(who, (number, at))| number >= last && self.people[split].contains(who) && self.kept.one_phrase(first, who) && !moved_on(who, *at))
     }
 
     /// What to keep now that this line was shown by `by` (a mark), and how
