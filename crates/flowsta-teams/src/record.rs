@@ -2396,6 +2396,8 @@ pub fn apply(state: &State, entry: &Entry, records: &impl Records, sealed: &dyn 
         member.last = entry.number;
     }
     match &proposal.act {
+        // Told apart above: nothing else here is asked of it.
+        Act::DevicesOff { .. } => return state.devices_off(entry),
         Act::Add { member, kind, roles, answers_to, answers_to_role, until, agreement } => {
             // Whoever accepted read one version of the agreement: they
             // are not added under another.

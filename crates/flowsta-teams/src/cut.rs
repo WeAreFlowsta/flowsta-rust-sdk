@@ -21,9 +21,9 @@
 //! rests only on the second of those goes last. Once the statement is placed
 //! in the history, nothing such a device signs after it counts at all.
 
-use crate::change::{place_text, Act, Entry, Proposal, Signature};
+use crate::change::{place_text, Act, Entry, Kind, Proposal, Signature};
 use crate::keys::KnownKeys;
-use crate::record::{Head, Kind, State};
+use crate::record::{Head, State};
 use flowsta_agreements as format;
 use flowsta_certificates::{signed_by, DevicesOff};
 use sha2::{Digest, Sha256};
@@ -238,9 +238,10 @@ impl State {
     }
 
     /// What a signature on the change `entry` is worth, by someone with
-    /// these keys, which it holds by: that is checked before. Where several statements take the device off, its owner
-    /// stood behind a change only if each of them says so: a later one does
-    /// not bring back what an earlier one left out.
+    /// these keys, which it holds by: that is checked before. Where several
+    /// statements take the device off, its owner stood behind a change only
+    /// if each of them says so: a later one does not bring back what an
+    /// earlier one left out.
     fn worth(&self, signature: &Signature, payload: &str, keys: &KnownKeys, entry: &str) -> Worth {
         if self.cuts.of_person(&signature.signer, keys).is_none() {
             return Worth::Full;
