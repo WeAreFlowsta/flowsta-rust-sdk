@@ -3812,8 +3812,8 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
         // A change that a device that is off signed or placed, and that its
         // owner does not stand behind, goes after one without such a hand in
         // it. Where others vouched for it, that is not for the owner to use:
-        // what they made themselves, or what they alone vouched for, does not
-        // put a line last that puts them out.
+        // what they alone vouched for does not put a line last that puts them
+        // out. What somebody else vouched for too does, whoever made it.
         let mut doubted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         if level.len() > 1 {
             let mut follow: Follows = Follows::new();
@@ -3824,8 +3824,7 @@ pub fn read(document: &Value, signed: &[Value], entries: &[Entry], heads: &[Head
             let hands: Vec<(&str, std::collections::BTreeSet<&str>)> = level.iter().map(|(hash, entry, _)| (hash.as_str(), state.hands_in(entry).into_iter().filter(|(hand, _)| *hand == Hand::Doubted).map(|(_, who)| who).collect())).collect();
             for (hash, doubting) in hands.iter().filter(|(_, doubting)| !doubting.is_empty()) {
                 let gone = |did: &str| doubting.contains(did) && out.iter().any(|(line, out)| line == hash && out.contains(did));
-                let theirs = |rival: &str, entry: &Entry| gone(&entry.proposal.by) || (!behind[rival].is_empty() && behind[rival].iter().all(|did| gone(did)));
-                if most == 0 || level.iter().zip(&hands).any(|((rival, entry, _), (_, other))| other.is_empty() && !theirs(rival, entry)) {
+                if most == 0 || level.iter().zip(&hands).any(|((rival, _, _), (_, other))| other.is_empty() && !behind[rival].iter().all(|did| gone(did))) {
                     doubted.insert(hash.to_string());
                 }
             }

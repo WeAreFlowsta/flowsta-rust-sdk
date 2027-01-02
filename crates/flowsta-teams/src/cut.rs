@@ -19,8 +19,8 @@
 //! - Notes by such a device vouch for nothing ([`crate::read`]).
 //! - Between changes at one point that as many people vouched for, one that a
 //!   device signed or placed after the change its owner stands behind
-//!   (`after`) goes last. Not where others vouched for it and what it is up
-//!   against is its owner's own, whom that line puts out.
+//!   (`after`) goes last. Not where others vouched for it and only its owner,
+//!   whom that line puts out, vouched for what it is up against.
 //! - Of several copies of one change, the one no such device had a hand in is
 //!   the one that is read.
 //!
@@ -35,7 +35,9 @@
 //!   after someone is put out.
 //! - Where somebody else did vouch, the team is protected. If the stolen
 //!   device brought in a friend, somebody's note followed, and the friend put
-//!   the owner out, the owner's word does not undo that. Others in the team do.
+//!   the owner out, the owner's word does not undo that. Others in the team
+//!   do, and one is enough where as many stand on either side: also somebody
+//!   that line put out as well.
 //! - A removal that needed the signature of the device puts nobody on the way
 //!   out once its owner says that they do not stand behind it.
 //!
