@@ -561,6 +561,11 @@ impl Line {
             people.push(taking_part(&next));
             state = next;
         }
+        // Whose word something is, by what the team knows of each person's
+        // keys at the end of this line, those who left too: not their
+        // identity's key alone, and no device that is off by now.
+        let keys: BTreeMap<String, teams::KnownKeys> = state.keys.iter().cloned().collect();
+        let by_them = |signature: &teams::Signature, text: &str| keys.get(&signature.signer).is_some_and(|keys| signature.by_device_of(text, keys).is_ok());
         if parts.contains(&line.len()) {
             at.insert(line.len(), state);
         }
@@ -570,14 +575,14 @@ impl Line {
             let (entry, number) = (&applied.entry, applied.entry.number);
             let proposal = entry.proposal.hash();
             if let Some(who) = ever.get(&entry.placed.signer) {
-                if entry.placed.at <= now.saturating_add(AHEAD_MS) && entry.placed.holds(&teams::place_text(&entry.proposal.team, &entry.placed_as(), &entry.previous, number, &entry.placed.signer, entry.placed.at), records).is_ok() {
+                if entry.placed.at <= now.saturating_add(AHEAD_MS) && by_them(&entry.placed, &teams::place_text(&entry.proposal.team, &entry.placed_as(), &entry.previous, number, &entry.placed.signer, entry.placed.at)) {
                     newest(&mut noted, who, (number, entry.placed.at));
                     stands(&mut stood, who.clone(), (number, entry.placed.at));
                 }
             }
             for signature in &entry.signatures {
                 let Some(who) = ever.get(&signature.signer) else { continue };
-                if signature.holds(&signature.agreed_text(&entry.proposal.team, &proposal), records).is_ok() {
+                if by_them(signature, &signature.agreed_text(&entry.proposal.team, &proposal)) {
                     stands(&mut stood, who.clone(), (number, signature.at.min(now)));
                 }
             }
@@ -590,7 +595,7 @@ impl Line {
             let Some(who) = ever.get(&head.signed.signer) else { continue };
             let here = head.number.checked_sub(1).and_then(|n| usize::try_from(n).ok()).and_then(|n| mine.get(n)).is_some_and(|applied| applied.hash == head.head);
             let adds = noted.get(who).is_none_or(|have| head.signed.at > have.1) || stood.get(who).is_none_or(|have| head.number > have.0);
-            if here && adds && head.signed.holds(&teams::head_text(&head.team, head.number, &head.head, &head.signed.signer, head.signed.at), records).is_ok() {
+            if here && adds && by_them(&head.signed, &head.text()) {
                 newest(&mut noted, who, (head.number, head.signed.at));
                 stands(&mut stood, who.clone(), (head.number, head.signed.at));
             }
